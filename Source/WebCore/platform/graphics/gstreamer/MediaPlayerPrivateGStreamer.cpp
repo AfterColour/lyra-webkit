@@ -2315,6 +2315,14 @@ void MediaPlayerPrivateGStreamer::handleMessage(GstMessage* message)
     switch (GST_MESSAGE_TYPE(message)) {
     case GST_MESSAGE_ERROR: {
         gst_message_parse_error(message, &err.outPtr(), nullptr);
+#if OS(WINDOWS)
+        {
+            GUniqueOutPtr<GError> traceError;
+            GUniqueOutPtr<gchar> traceDebug;
+            gst_message_parse_error(message, &traceError.outPtr(), &traceDebug.outPtr());
+            MEDIA_TRACE("pipeline error from %s: %s | %s", GST_MESSAGE_SRC_NAME(message), traceError ? traceError->message : "?", traceDebug ? traceDebug.get() : "");
+        }
+#endif
 
         if (m_shouldResetPipeline || m_didErrorOccur) {
             GST_WARNING_OBJECT(pipeline(), "Ignoring error: %s (url=%s) (code=%d)", err->message, m_url.string().utf8(), err->code);
@@ -3888,13 +3896,16 @@ void MediaPlayerPrivateGStreamer::createGSTPlayBin(const URL& url)
             GUniqueOutPtr<GError> error;
             // An explicit capsfilter: gst_parse does not accept caps with features at the end of a
             // description ("no element D3D11Memory").
-            const char* description = "d3d11convert ! capsfilter caps=\"video/x-raw(memory:D3D11Memory),format=BGRA\" ! d3d11download";
+            // d3d11upload first: software decoders (VP8, AV1 through dav1d, Theora...) give frames in
+            // system memory, and d3d11convert alone would refuse them (not-negotiated); frames already
+            // in D3D11 memory (the hardware decoders) pass through it untouched.
+            const char* description = "d3d11upload ! d3d11convert ! capsfilter caps=\"video/x-raw(memory:D3D11Memory),format=BGRA\" ! d3d11download";
 #if USE(GRAPHICS_LAYER_WC)
             if (m_d3d11VideoLayer)
                 // Lyra: two optional halving steps before the final scale. One bilinear pass from a
                 // 4K frame down to a ~1800 px player skips source pixels (aliasing, lost detail);
                 // halving first averages them. Unused steps pass the frames through.
-                description = "d3d11convert name=lyrahalve0 ! capsfilter name=lyrahalvecaps0 caps=\"video/x-raw(memory:D3D11Memory)\" ! "
+                description = "d3d11upload ! d3d11convert name=lyrahalve0 ! capsfilter name=lyrahalvecaps0 caps=\"video/x-raw(memory:D3D11Memory)\" ! "
                     "d3d11convert name=lyrahalve1 ! capsfilter name=lyrahalvecaps1 caps=\"video/x-raw(memory:D3D11Memory)\" ! "
                     "d3d11convert name=lyraconvert ! capsfilter name=lyrascale caps=\"video/x-raw(memory:D3D11Memory),format=BGRA\"";
 #endif

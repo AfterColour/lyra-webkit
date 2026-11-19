@@ -32,7 +32,11 @@
             "plugins-base",
             "plugins-good",
             "plugins-bad",
-            "libav"
+            "libav",
+            "ogg",
+            "opus-base",
+            "vorbis",
+            "vpx"
           ]
         },
         {

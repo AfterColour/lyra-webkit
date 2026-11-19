@@ -4314,6 +4314,16 @@ bool MediaPlayerPrivateGStreamer::updateVideoSizeAndOrientationFromCaps(GstCaps*
     if (tagsEvent)
         gst_event_parse_tag(tagsEvent.get(), &tagList);
 
+#if OS(WINDOWS) && USE(GRAPHICS_LAYER_WC)
+    // Lyra: with the D3D11 video layer the sink gets frames already scaled to their size on screen,
+    // so its caps (the sink pad's notify::caps, the first sample's) would report that size to the
+    // page as videoWidth/videoHeight. The video's own size is the decoder output, d3d11convert's input.
+    if (m_d3d11ConvertSinkPad) {
+        if (GRefPtr decoderCaps = adoptGRef(gst_pad_get_current_caps(m_d3d11ConvertSinkPad.get())))
+            return updateVideoSizeAndOrientationFromCapsAndTags(decoderCaps, GRefPtr(tagList));
+    }
+#endif
+
     return updateVideoSizeAndOrientationFromCapsAndTags(GRefPtr(caps), GRefPtr(tagList));
 }
 

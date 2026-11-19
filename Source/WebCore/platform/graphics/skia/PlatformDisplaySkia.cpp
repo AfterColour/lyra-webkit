@@ -363,6 +363,18 @@ private:
 #endif
         if (auto bytes = glyphCacheTextureMaximumBytes())
             options.fGlyphCacheTextureMaximumBytes = *bytes;
+#if PLATFORM(WIN)
+        // Lyra: no stencil buffers and no internal MSAA. With them Skia draws complex paths (rounded
+        // boxes, borders, large glyphs) as triangle fans into a stencil, then covers it; on some GPUs
+        // and drivers behind ANGLE/D3D11 the fans themselves reached the page: white and black
+        // wedges across tiles, broken large text. Coverage AA, triangulated and software paths are
+        // used instead (as Chrome does for drivers with stencil bugs). MYBROWSER_SKIA_STENCIL=1
+        // brings the old paths back.
+        if (const char* stencil = std::getenv("MYBROWSER_SKIA_STENCIL"); !(stencil && *stencil == '1')) {
+            options.fAvoidStencilBuffers = true;
+            options.fInternalMultisampleCount = 0;
+        }
+#endif
 
         if (auto grContext = GrDirectContexts::MakeGL(skiaGLInterface(), options)) {
             m_skiaGLContext = WTF::move(glContext);

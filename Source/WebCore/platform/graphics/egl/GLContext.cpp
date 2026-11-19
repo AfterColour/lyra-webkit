@@ -499,6 +499,22 @@ EGLContext GLContext::createEGLContext(GLDisplay& display, EGLConfig config, EGL
     }
 #endif
 
+#if OS(WINDOWS)
+    // Lyra: new textures and buffers start zeroed (ANGLE's robust resource initialization). Without
+    // it, D3D11 hands out video memory as it was left: a page tile drawn before its pixels arrived
+    // showed whatever was there before - parts of another page, black or garbage blocks.
+    {
+        static const bool robustInit = [&display] {
+            const char* extensions = eglQueryString(display.eglDisplay(), EGL_EXTENSIONS);
+            return extensions && strstr(extensions, "EGL_ANGLE_robust_resource_initialization");
+        }();
+        if (robustInit) {
+            constexpr EGLint robustResourceInitializationANGLE = 0x3453; // EGL_ROBUST_RESOURCE_INITIALIZATION_ANGLE
+            contextAttributes.append(robustResourceInitializationANGLE);
+            contextAttributes.append(EGL_TRUE);
+        }
+    }
+#endif
     contextAttributes.append(EGL_NONE);
     return eglCreateContext(display.eglDisplay(), config, sharingContext, contextAttributes.span().data());
 }

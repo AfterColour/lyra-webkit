@@ -1404,6 +1404,13 @@ bool EventHandler::panScrollInProgress() const
     return m_autoscrollController->panScrollInProgress();
 }
 
+#if ENABLE(PAN_SCROLLING)
+bool EventHandler::servicePanScrollForRenderingUpdate()
+{
+    return m_autoscrollController->servicePanScroll();
+}
+#endif
+
 #if ENABLE(DRAG_SUPPORT)
 OptionSet<DragSourceAction> EventHandler::updateDragSourceActionsAllowed() const
 {

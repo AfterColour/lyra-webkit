@@ -306,6 +306,23 @@ void AutoscrollController::autoscrollTimerFired()
     }
 }
 
+#if ENABLE(PAN_SCROLLING)
+bool AutoscrollController::servicePanScroll()
+{
+    if (!m_autoscrollRenderer || (m_autoscrollType != AutoscrollType::Pan && m_autoscrollType != AutoscrollType::PanCanStop))
+        return false;
+    Ref frame = m_autoscrollRenderer->frame();
+    if (RefPtr mainFrame = getMainFrame(frame.ptr())) {
+        if (!mainFrame->eventHandler().panScrollInProgress())
+            return false;
+    }
+    if (RefPtr view = frame->view())
+        updatePanScrollState(view.get(), flooredIntPoint(frame->eventHandler().lastKnownMousePosition()));
+    CheckedRef { *m_autoscrollRenderer }->panScroll(m_panScrollStartPos);
+    return true;
+}
+#endif
+
 void AutoscrollController::startAutoscrollTimer()
 {
 #if ENABLE(PAN_SCROLLING)

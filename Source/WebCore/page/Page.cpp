@@ -2478,12 +2478,33 @@ void Page::enumerateLocalFrameGeometry(NOESCAPE const Function<void(LocalFrame&,
 }
 
 // https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering
+#if ENABLE(PAN_SCROLLING)
+// Pages with a middle-click autoscroll going on (Lyra; kept out of Page.h to spare rebuilding everything).
+static HashSet<const Page*>& panScrollingPages()
+{
+    static NeverDestroyed<HashSet<const Page*>> pages;
+    return pages;
+}
+#endif
+
 void Page::updateRendering()
 {
     LOG(EventLoop, "Page %p updateRendering() - re-entering %d", this, !m_renderingUpdateRemainingSteps.isEmpty());
 
     if (m_renderingUpdateRemainingSteps.isEmpty())
         m_unfulfilledRequestedSteps = { };
+
+#if ENABLE(PAN_SCROLLING)
+    // Middle-click autoscroll: one step per frame (smooth at any display rate); the next frame is
+    // asked for in doAfterUpdateRendering.
+    if (m_renderingUpdateRemainingSteps.isEmpty()) {
+        panScrollingPages().remove(this);
+        forEachRenderableDocument([&](Document& document) {
+            if (RefPtr frame = document.frame(); frame && frame->eventHandler().servicePanScrollForRenderingUpdate())
+                panScrollingPages().add(this);
+        });
+    }
+#endif
 
     m_renderingUpdateRemainingSteps.append(allRenderingUpdateSteps);
 
@@ -2670,6 +2691,11 @@ void Page::doAfterUpdateRendering()
         if (RefPtr frame = document.frame())
             frame->eventHandler().updateCursorIfNeeded();
     });
+
+#if ENABLE(PAN_SCROLLING)
+    if (panScrollingPages().contains(this))
+        scheduleRenderingUpdate(RenderingUpdateStep::Scroll);   // the next autoscroll step, next frame
+#endif
 
     runProcessingStep(RenderingUpdateStep::PaintTiming, [] (Document& document) {
         document.enqueuePaintTimingEntryIfNeeded();

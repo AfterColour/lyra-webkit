@@ -58,8 +58,9 @@ class AutoscrollController final : public CanMakeCheckedPtr<AutoscrollController
 public:
     // When the autoscroll or the panScroll is triggered when do the scroll every 50ms to make it smooth.
     constexpr static Seconds autoscrollInterval = 50_ms;
-    // Middle-click autoscroll: small steps at about the display's rate, the same speed as before.
-    constexpr static Seconds panScrollInterval = 4_ms;
+    // Middle-click autoscroll moves once per rendering update (Page::updateRendering calls
+    // servicePanScroll); the timer only keeps it going when no frames come.
+    constexpr static Seconds panScrollInterval = 100_ms;
 
     // The band, in root-view points, within which a selection-extend drag autoscrolls.
     constexpr static float selectionAutoscrollEdgeDistance = 100;
@@ -89,6 +90,11 @@ public:
     void handleMouseReleaseEvent(const PlatformMouseEvent&);
     void setPanScrollInProgress(bool);
     void startPanScrolling(RenderBox&, const IntPoint&);
+#endif
+
+#if ENABLE(PAN_SCROLLING)
+    // A rendering update: one step of a pan scroll in progress. Returns whether one is.
+    bool servicePanScroll();
 #endif
 
 private:

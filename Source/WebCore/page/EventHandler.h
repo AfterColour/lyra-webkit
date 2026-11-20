@@ -183,6 +183,9 @@ public:
     NODELETE bool autoscrollInProgress() const;
     bool mouseDownWasInSubframe() const { return m_mouseDownWasInSubframe; }
     NODELETE bool panScrollInProgress() const;
+#if ENABLE(PAN_SCROLLING)
+    bool servicePanScrollForRenderingUpdate();
+#endif
 
     WEBCORE_EXPORT void dispatchFakeMouseMoveEventSoon();
     void dispatchFakeMouseMoveEventSoonInQuad(const FloatQuad&);

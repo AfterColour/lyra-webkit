@@ -1897,8 +1897,10 @@ void RenderLayerScrollableArea::panScrollFromPoint(const IntPoint& sourcePoint)
     static FloatSize carried;
     const auto now = MonotonicTime::now();
     Seconds elapsed = now - lastStep;
+    if (elapsed < 2_ms)
+        return;                          // called again within the same frame: the time is still to come
     lastStep = now;
-    if (elapsed > 100_ms || elapsed <= 0_s) {
+    if (elapsed > 100_ms) {
         elapsed = 16_ms;
         carried = { };
     }

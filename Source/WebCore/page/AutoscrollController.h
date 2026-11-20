@@ -58,6 +58,8 @@ class AutoscrollController final : public CanMakeCheckedPtr<AutoscrollController
 public:
     // When the autoscroll or the panScroll is triggered when do the scroll every 50ms to make it smooth.
     constexpr static Seconds autoscrollInterval = 50_ms;
+    // Middle-click autoscroll: small steps at about the display's rate, the same speed as before.
+    constexpr static Seconds panScrollInterval = 4_ms;
 
     // The band, in root-view points, within which a selection-extend drag autoscrolls.
     constexpr static float selectionAutoscrollEdgeDistance = 100;

@@ -1890,7 +1890,29 @@ void RenderLayerScrollableArea::panScrollFromPoint(const IntPoint& sourcePoint)
     if (std::abs(delta.height()) <= ScrollView::noPanScrollRadius)
         delta.setHeight(0);
 
-    scrollByRecursively(adjustedScrollDelta(delta));
+    // The speed was meant per 50 ms step (AutoscrollController::autoscrollInterval); the steps now
+    // come much more often, so each one moves by the share of that distance its time covers, the
+    // fractions carried over to the next step.
+    static MonotonicTime lastStep;
+    static FloatSize carried;
+    const auto now = MonotonicTime::now();
+    Seconds elapsed = now - lastStep;
+    lastStep = now;
+    if (elapsed > 100_ms || elapsed <= 0_s) {
+        elapsed = 16_ms;
+        carried = { };
+    }
+    const IntSize full = adjustedScrollDelta(delta);
+    const float share = static_cast<float>(elapsed / 50_ms);
+    FloatSize step = FloatSize(full.width() * share, full.height() * share) + carried;
+    if (!full.width())
+        step.setWidth(0);
+    if (!full.height())
+        step.setHeight(0);
+    const IntSize whole(static_cast<int>(step.width()), static_cast<int>(step.height()));
+    carried = step - FloatSize(whole);
+    if (!whole.isZero())
+        scrollByRecursively(whole);
 }
 
 static LayoutRect computeLocalExposeRect(const LayoutRect& absoluteRect, RenderBox* box)

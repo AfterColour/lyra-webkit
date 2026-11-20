@@ -308,6 +308,14 @@ void AutoscrollController::autoscrollTimerFired()
 
 void AutoscrollController::startAutoscrollTimer()
 {
+#if ENABLE(PAN_SCROLLING)
+    // Middle-click autoscroll moves a little every display frame instead of a jump every 50 ms
+    // (RenderLayerScrollableArea::panScrollFromPoint scales each step by the time it covers).
+    if (m_autoscrollType == AutoscrollType::Pan || m_autoscrollType == AutoscrollType::PanCanStop) {
+        m_autoscrollTimer.startRepeating(panScrollInterval);
+        return;
+    }
+#endif
     m_autoscrollTimer.startRepeating(autoscrollInterval);
 }
 

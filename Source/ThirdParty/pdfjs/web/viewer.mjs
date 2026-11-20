@@ -9802,8 +9802,21 @@ class Menu {
 const DRAW_UPSCALE_FACTOR = 2;
 const MAX_NUM_SCALING_STEPS = 3;
 const THUMBNAIL_WIDTH = 126;
+// WebKit (Windows): builds without OffscreenCanvas get an ordinary canvas instead.
+function makeScratchCanvas(width, height) {
+  if (typeof OffscreenCanvas !== "undefined") {
+    return new OffscreenCanvas(width, height);
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+async function scratchCanvasToBitmap(canvas) {
+  return typeof canvas.transferToImageBitmap === "function" ? canvas.transferToImageBitmap() : createImageBitmap(canvas);
+}
 function getTempCanvas(width, height) {
-  const canvas = new OffscreenCanvas(width, height);
+  const canvas = makeScratchCanvas(width, height);
   const ctx = canvas.getContext("2d", {
     alpha: false
   });
@@ -10695,11 +10708,11 @@ class PDFThumbnailViewer {
       if (width === bitmap.width && height === bitmap.height) {
         return bitmap;
       }
-      const canvas = new OffscreenCanvas(width, height);
+      const canvas = makeScratchCanvas(width, height);
       const ctx = canvas.getContext("2d");
       ctx.drawImage(bitmap, 0, 0, width, height);
       bitmap.close();
-      return canvas.transferToImageBitmap();
+      return scratchCanvasToBitmap(canvas);
     }
     const url = URL.createObjectURL(file);
     try {
@@ -10713,10 +10726,10 @@ class PDFThumbnailViewer {
         minSide: MIN_RASTER_SIDE,
         maxSide: MAX_RASTER_SIDE
       });
-      const canvas = new OffscreenCanvas(width, height);
+      const canvas = makeScratchCanvas(width, height);
       const ctx = canvas.getContext("2d");
       ctx.drawImage(image, 0, 0, width, height);
-      return canvas.transferToImageBitmap();
+      return await scratchCanvasToBitmap(canvas);
     } finally {
       URL.revokeObjectURL(url);
     }

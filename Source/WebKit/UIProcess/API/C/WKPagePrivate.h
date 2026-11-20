@@ -102,6 +102,11 @@ WK_EXPORT void WKPageSetVideoPictureInPictureWindow(WKPageRef page, uint64_t win
 
 WK_EXPORT void WKPageDrawPageToImageForPrinting(WKPageRef page, WKFrameRef frame, WKPrintInfo printInfo, uint32_t pageIndex, float scale, WKPageDrawPageToImageForPrintingFunction callback, void* context);
 
+// A picture of what the page shows now (its visible part), painted by the web process, scaled to fit
+// maxWidth x maxHeight. The callback gets 32-bit BGRA pixels, or null when there is no picture.
+typedef void (*WKPageTakeSnapshotFunction)(const void* pixels, uint32_t width, uint32_t height, uint32_t bytesPerRow, void* context);
+WK_EXPORT void WKPageTakeSnapshot(WKPageRef page, uint32_t maxWidth, uint32_t maxHeight, WKPageTakeSnapshotFunction callback, void* context);
+
 WK_EXPORT bool WKPageGetIsControlledByAutomation(WKPageRef page);
 WK_EXPORT void WKPageSetControlledByAutomation(WKPageRef page, bool controlled);
 

@@ -505,6 +505,9 @@ EGLContext GLContext::createEGLContext(GLDisplay& display, EGLConfig config, EGL
     // showed whatever was there before - parts of another page, black or garbage blocks.
     {
         static const bool robustInit = [&display] {
+            // MYBROWSER_EGL_ROBUST_INIT=0 turns it off (to compare).
+            if (const char* env = getenv("MYBROWSER_EGL_ROBUST_INIT"); env && !strcmp(env, "0"))
+                return false;
             const char* extensions = eglQueryString(display.eglDisplay(), EGL_EXTENSIONS);
             return extensions && strstr(extensions, "EGL_ANGLE_robust_resource_initialization");
         }();

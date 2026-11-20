@@ -224,6 +224,14 @@ set(iconFiles
     Resources/missingImage@2x.png
     Resources/missingImage@3x.png
     Resources/panIcon.png
+    Resources/panEastCursor.png
+    Resources/panNorthCursor.png
+    Resources/panNorthEastCursor.png
+    Resources/panNorthWestCursor.png
+    Resources/panSouthCursor.png
+    Resources/panSouthEastCursor.png
+    Resources/panSouthWestCursor.png
+    Resources/panWestCursor.png
     Resources/textAreaResizeCorner.png
     Resources/textAreaResizeCorner@2x.png
 )

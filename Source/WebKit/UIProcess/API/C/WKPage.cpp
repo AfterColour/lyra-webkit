@@ -3030,6 +3030,30 @@ void WKPageSetVideoPictureInPictureWindow(WKPageRef pageRef, uint64_t window, bo
 #endif
 }
 
+void WKPageTakeSnapshot(WKPageRef pageRef, uint32_t maxWidth, uint32_t maxHeight, WKPageTakeSnapshotFunction callback, void* context)
+{
+    CRASH_IF_SUSPENDED;
+    Ref page = *toImpl(pageRef);
+    const WebCore::IntSize view = page->viewSize();
+    if (view.isEmpty() || !maxWidth || !maxHeight || !page->hasRunningProcess()) {
+        callback(nullptr, 0, 0, 0, context);
+        return;
+    }
+    const double scale = std::min({ 1.0, (double)maxWidth / view.width(), (double)maxHeight / view.height() });
+    const WebCore::IntSize bitmapSize(std::max(1, (int)std::lround(view.width() * scale)), std::max(1, (int)std::lround(view.height() * scale)));
+    SnapshotOptions options { SnapshotOption::VisibleContentRect, SnapshotOption::ExcludeSelectionHighlighting, SnapshotOption::ExcludeDeviceScaleFactor };
+    page->takeSnapshotLegacy({ }, bitmapSize, options, [context, callback](std::optional<WebCore::ShareableBitmapHandle>&& handle) {
+        RefPtr<WebCore::ShareableBitmap> bitmap;
+        if (handle)
+            bitmap = WebCore::ShareableBitmap::create(WTF::move(*handle), WebCore::SharedMemory::Protection::ReadOnly);
+        if (!bitmap) {
+            callback(nullptr, 0, 0, 0, context);
+            return;
+        }
+        callback(bitmap->span().data(), bitmap->size().width(), bitmap->size().height(), bitmap->bytesPerRow(), context);
+    });
+}
+
 void WKPageDrawPageToImageForPrinting(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo printInfo, uint32_t pageIndex, float scale, WKPageDrawPageToImageForPrintingFunction callback, void* context)
 {
 #if PLATFORM(WIN)

@@ -47,9 +47,51 @@
 #include <WebCore/TextureMapperSparseBackingStore.h>
 #include <WebCore/MediaTraceWin.h>
 #include <wtf/RunLoop.h>
+#include <cstdio>
+#include <cstdlib>
+#include <windows.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
+
+// Developer tool (Lyra): MYBROWSER_DUMP_FRAME=<prefix> writes what the window shows (the frame just
+// composited, read back from the swap chain) to <prefix>-<scene>.bmp, at most ten times a second.
+// Only Lyra's own picture is read: nothing else on the screen.
+static void dumpFrameIfAsked(uint64_t sceneID, const WebCore::IntSize& size)
+{
+    static const char* prefix = getenv("MYBROWSER_DUMP_FRAME");
+    if (!prefix || !*prefix || size.isEmpty())
+        return;
+    static HashMap<uint64_t, MonotonicTime> lastDump;
+    auto now = MonotonicTime::now();
+    auto it = lastDump.find(sceneID + 1);
+    if (it != lastDump.end() && now - it->value < 100_ms)
+        return;
+    lastDump.set(sceneID + 1, now);
+    const int w = size.width(), h = size.height();
+    Vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4);
+    glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, pixels.mutableSpan().data());
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%s-%llu.bmp", prefix, static_cast<unsigned long long>(sceneID));
+    FILE* f = fopen(path, "wb");
+    if (!f)
+        return;
+    BITMAPFILEHEADER fh { };
+    BITMAPINFOHEADER ih { };
+    ih.biSize = sizeof(ih);
+    ih.biWidth = w;
+    ih.biHeight = h; // GL rows go bottom-up, like a bottom-up BMP
+    ih.biPlanes = 1;
+    ih.biBitCount = 32;
+    ih.biCompression = BI_RGB;
+    fh.bfType = 0x4D42;
+    fh.bfOffBits = sizeof(fh) + sizeof(ih);
+    fh.bfSize = fh.bfOffBits + static_cast<DWORD>(pixels.size());
+    fwrite(&fh, sizeof(fh), 1, f);
+    fwrite(&ih, sizeof(ih), 1, f);
+    fwrite(pixels.span().data(), 1, pixels.size(), f);
+    fclose(f);
+}
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WCScene);
 
@@ -394,6 +436,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
             result->bitmapHandle = WTF::move(*handle);
         }
     } else {
+        dumpFrameIfAsked(m_sceneID, update.viewport);
         MEDIA_TRACE_TIME("GPU: swapBuffers (vsync wait)");
         m_context->swapBuffers();
     }

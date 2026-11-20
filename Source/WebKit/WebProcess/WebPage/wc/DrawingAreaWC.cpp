@@ -59,6 +59,9 @@
 #include <WebCore/ScrollingLayerSinkWC.h>
 #endif
 #include <wtf/Borrow.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/RunLoop.h>
+#include <wtf/WorkQueue.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebKit {
@@ -159,6 +162,28 @@ void DrawingAreaWC::attachViewOverlayGraphicsLayer(WebCore::FrameIdentifier fram
 
 static bool gpuPaintedTiles();
 
+#if OS(WINDOWS)
+// Lyra: a wait shorter than the system timer tick (15.6 ms; WebCore timers and RunLoop delays round
+// up to it, which made a 60 fps cap 32 fps). A high-resolution waitable timer on a queue of its
+// own, then the main run loop.
+static void dispatchAfterPrecisely(Seconds delay, Function<void()>&& function)
+{
+    static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("Lyra frame pacing"_s);
+    queue.get()->dispatch([delay, function = WTF::move(function)]() mutable {
+        static HANDLE timer = [] {
+            constexpr DWORD highResolution = 0x00000002; // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803)
+            HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, highResolution, TIMER_ALL_ACCESS);
+            return t ? t : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        }();
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(delay.microseconds() * 10));
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            WaitForSingleObject(timer, 100);
+        RunLoop::mainSingleton().dispatch(WTF::move(function));
+    });
+}
+#endif
+
 void DrawingAreaWC::updatePreferences(const WebPreferencesStore& store)
 {
     Settings& settings = m_webPage->corePage()->settings();
@@ -174,9 +199,9 @@ void DrawingAreaWC::updatePreferences(const WebPreferencesStore& store)
     // Lyra: the UI process never reports the display's refresh rate on Windows, so pages assumed
     // 60 Hz (requestAnimationFrame, animations, smooth scrolling). Tell the page the real one; the
     // display refresh monitor ticks at the display's vblank (DisplayRefreshMonitorWin).
-    // Rendering updates follow that rate, not the nearest 60 fps divisor (the preference is on by
-    // default everywhere but visionOS, and the UI process's setting did not reach here).
-    settings.setPreferPageRenderingUpdatesNear60FPSEnabled(false);
+    // Rendering updates follow that rate unless the app asks for the nearest 60 fps divisor with
+    // PreferPageRenderingUpdatesNear60FPSEnabled (Lyra's power saving: on battery, or chosen).
+    settings.setPreferPageRenderingUpdatesNear60FPSEnabled(store.getBoolValueForKey(WebPreferencesKey::preferPageRenderingUpdatesNear60FPSEnabledKey()));
     DEVMODEW mode { };
     mode.dmSize = sizeof(mode);
     if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
@@ -275,6 +300,25 @@ void DrawingAreaWC::triggerRenderingUpdate()
     if (m_updateRenderingTimer.isActive() || m_updateRenderingPosted)
         return;
 #if OS(WINDOWS)
+    // Lyra's power saving (PreferPageRenderingUpdatesNear60FPSEnabled): frames come right after the
+    // previous one is shown, so the display's refresh (up to 240 Hz) set the pace. With the
+    // preference a frame waits until a 60th of a second has passed since the last one started.
+    if (m_webPage->corePage()->settings().preferPageRenderingUpdatesNear60FPSEnabled()) {
+        constexpr Seconds frameInterval = 1_s / 60;
+        const Seconds since = MonotonicTime::now() - m_lastRenderingUpdateStart;
+        if (since < frameInterval - 1_ms) {
+            if (!m_pacedUpdatePending) {
+                m_pacedUpdatePending = true;
+                dispatchAfterPrecisely(frameInterval - since, [weakThis = WeakPtr { *this }] {
+                    if (!weakThis)
+                        return;
+                    weakThis->m_pacedUpdatePending = false;
+                    weakThis->triggerRenderingUpdate();
+                });
+            }
+            return;
+        }
+    }
     // A zero-delay WebCore::Timer on Windows fires at the next system timer tick, up to 15.6 ms
     // later: every frame waited for it, which held pages near 60 fps whatever the display's rate.
     // Posting to the run loop starts the update right away.
@@ -313,6 +357,7 @@ void DrawingAreaWC::updateRendering()
         m_hasDeferredRenderingUpdate = true;
         return;
     }
+    m_lastRenderingUpdateStart = MonotonicTime::now();
 
     // This function is not reentrant, e.g. a rAF callback may force repaint.
     if (m_inUpdateRendering)

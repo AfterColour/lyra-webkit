@@ -106,6 +106,10 @@ WK_EXPORT void WKPageDrawPageToImageForPrinting(WKPageRef page, WKFrameRef frame
 // maxWidth x maxHeight. The callback gets 32-bit BGRA pixels, or null when there is no picture.
 typedef void (*WKPageTakeSnapshotFunction)(const void* pixels, uint32_t width, uint32_t height, uint32_t bytesPerRow, void* context);
 WK_EXPORT void WKPageTakeSnapshot(WKPageRef page, uint32_t maxWidth, uint32_t maxHeight, WKPageTakeSnapshotFunction callback, void* context);
+// A full-resolution picture: the visible part, or with fullPage the whole document. width x height
+// is the bitmap's size (the picture is scaled to it); 0 x 0 gives the natural size at the display's
+// scale.
+WK_EXPORT void WKPageTakeSnapshotOfPage(WKPageRef page, bool fullPage, uint32_t width, uint32_t height, WKPageTakeSnapshotFunction callback, void* context);
 
 WK_EXPORT bool WKPageGetIsControlledByAutomation(WKPageRef page);
 WK_EXPORT void WKPageSetControlledByAutomation(WKPageRef page, bool controlled);

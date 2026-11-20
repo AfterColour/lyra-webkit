@@ -3054,6 +3054,28 @@ void WKPageTakeSnapshot(WKPageRef pageRef, uint32_t maxWidth, uint32_t maxHeight
     });
 }
 
+void WKPageTakeSnapshotOfPage(WKPageRef pageRef, bool fullPage, uint32_t width, uint32_t height, WKPageTakeSnapshotFunction callback, void* context)
+{
+    CRASH_IF_SUSPENDED;
+    Ref page = *toImpl(pageRef);
+    if (!page->hasRunningProcess()) {
+        callback(nullptr, 0, 0, 0, context);
+        return;
+    }
+    SnapshotOptions options { fullPage ? SnapshotOption::FullContentRect : SnapshotOption::VisibleContentRect, SnapshotOption::ExcludeSelectionHighlighting };
+    const WebCore::IntSize bitmapSize = (width && height) ? WebCore::IntSize(width, height) : WebCore::IntSize();
+    page->takeSnapshotLegacy({ }, bitmapSize, options, [context, callback](std::optional<WebCore::ShareableBitmapHandle>&& handle) {
+        RefPtr<WebCore::ShareableBitmap> bitmap;
+        if (handle)
+            bitmap = WebCore::ShareableBitmap::create(WTF::move(*handle), WebCore::SharedMemory::Protection::ReadOnly);
+        if (!bitmap) {
+            callback(nullptr, 0, 0, 0, context);
+            return;
+        }
+        callback(bitmap->span().data(), bitmap->size().width(), bitmap->size().height(), bitmap->bytesPerRow(), context);
+    });
+}
+
 void WKPageDrawPageToImageForPrinting(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo printInfo, uint32_t pageIndex, float scale, WKPageDrawPageToImageForPrintingFunction callback, void* context)
 {
 #if PLATFORM(WIN)

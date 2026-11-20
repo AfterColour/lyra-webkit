@@ -114,6 +114,8 @@ private:
     bool m_inUpdateRendering { false };
     bool m_waitDidUpdate { false };
     bool m_updateRenderingPosted { false };   // Windows: an update posted to the run loop
+    MonotonicTime m_lastRenderingUpdateStart;   // Windows: for the ~60 fps cap (power saving)
+    bool m_pacedUpdatePending { false };        // Windows: a capped frame waits on the pacing timer
     bool m_isForceRepaintCompletionHandlerDeferred { false };
     WCUpdateInfo m_updateInfo;
     Vector<RootLayerInfo, 1> m_rootLayers;

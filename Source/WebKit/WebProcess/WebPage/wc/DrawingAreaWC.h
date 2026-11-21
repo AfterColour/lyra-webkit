@@ -117,6 +117,7 @@ private:
     MonotonicTime m_lastRenderingUpdateStart;   // Windows: for the ~60 fps cap (power saving)
     bool m_pacedUpdatePending { false };        // Windows: a capped frame waits on the pacing timer
     bool m_capNear60FPS { false };              // Windows: the app's PreferPageRenderingUpdatesNear60FPSEnabled
+    Seconds m_displayFrameInterval { 1_s / 60 }; // Windows: one refresh of the display
     bool m_isForceRepaintCompletionHandlerDeferred { false };
     WCUpdateInfo m_updateInfo;
     Vector<RootLayerInfo, 1> m_rootLayers;

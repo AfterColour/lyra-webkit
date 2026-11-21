@@ -210,6 +210,7 @@ void DrawingAreaWC::updatePreferences(const WebPreferencesStore& store)
     DEVMODEW mode { };
     mode.dmSize = sizeof(mode);
     if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
+        m_displayFrameInterval = 1_s / mode.dmDisplayFrequency;
         Ref page = *m_webPage->corePage();
         if (page->displayNominalFramesPerSecond() != std::optional<WebCore::FramesPerSecond> { mode.dmDisplayFrequency })
             Ref { m_webPage.get() }->windowScreenDidChange(page->displayID(), mode.dmDisplayFrequency);
@@ -305,16 +306,21 @@ void DrawingAreaWC::triggerRenderingUpdate()
     if (m_updateRenderingTimer.isActive() || m_updateRenderingPosted)
         return;
 #if OS(WINDOWS)
-    // Lyra's power saving (PreferPageRenderingUpdatesNear60FPSEnabled): frames come right after the
-    // previous one is shown, so the display's refresh (up to 240 Hz) set the pace. With the
-    // preference a frame waits until a 60th of a second has passed since the last one started.
-    if (m_capNear60FPS) {
-        constexpr Seconds frameInterval = 1_s / 60;
+    // Lyra: frames no closer together than one refresh of the display - presenting does not wait for
+    // its vblank (WCSceneContext), and updates asked for by scroll animations and the like came at
+    // 300-480 fps on a 240 Hz display. With the power saving preference
+    // (PreferPageRenderingUpdatesNear60FPSEnabled) no closer than a 60th of a second. A little slack
+    // keeps updates started by the display's vblank (a hair early) from waiting for the next one.
+    {
+        const Seconds frameInterval = m_capNear60FPS ? 1_s / 60 : m_displayFrameInterval;
+        const Seconds slack = m_capNear60FPS ? 1_ms : frameInterval * 0.15;
         const Seconds since = MonotonicTime::now() - m_lastRenderingUpdateStart;
-        if (since < frameInterval - 1_ms) {
+        if (since < frameInterval - slack) {
             if (!m_pacedUpdatePending) {
                 m_pacedUpdatePending = true;
-                dispatchAfterPrecisely(frameInterval - since, [weakThis = WeakPtr { *this }] {
+                // (until the earliest allowed start: waiting a full interval, plus the timer's and
+                // the run loop's delay, held pages at ~210 fps on a 240 Hz display)
+                dispatchAfterPrecisely(frameInterval - slack - since, [weakThis = WeakPtr { *this }] {
                     if (!weakThis)
                         return;
                     weakThis->m_pacedUpdatePending = false;

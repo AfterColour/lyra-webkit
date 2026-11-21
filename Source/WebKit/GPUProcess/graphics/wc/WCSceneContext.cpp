@@ -47,6 +47,19 @@ WCSceneContext::WCSceneContext(uint64_t nativeWindow)
     : m_glContext(WebCore::GLContext::create(WebCore::PlatformDisplay::sharedDisplay(), reinterpret_cast<GLNativeWindowType>(nativeWindow)))
     , m_nativeWindow(nativeWindow)
 {
+    // Lyra: presenting does not wait for the display's vertical blank. The web process starts a
+    // frame only after the previous one was presented (DrawingAreaWC), and with a blocking present
+    // that round trip (main thread, IPC, the GPU's paint, then a whole vblank wait) no longer fit
+    // in one refresh at high rates: pages ran at about half of a 240 Hz display (110-150 fps).
+    // Frames still follow the display: rendering updates are started by its vblanks
+    // (DisplayRefreshMonitorWin), and DWM shows the newest frame at each refresh without tearing.
+    // MYBROWSER_VSYNC_PRESENT=1 brings the blocking present back (for comparing).
+    static const bool vsyncPresent = [] {
+        const char* v = getenv("MYBROWSER_VSYNC_PRESENT");
+        return v && *v == '1';
+    }();
+    if (!vsyncPresent && m_glContext && m_glContext->makeContextCurrent())
+        eglSwapInterval(eglGetCurrentDisplay(), 0);
 }
 
 WCSceneContext::~WCSceneContext() = default;

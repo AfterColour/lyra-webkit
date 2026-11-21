@@ -73,6 +73,10 @@ public:
     void setUsesOffscreenRendering(bool);
     // Lyra: the page's color appearance (prefers-color-scheme, dark form controls).
     void setUseDarkAppearance(bool);
+    // Lyra: a wheel event with exact pixel deltas (device pixels, positive = towards the top/left
+    // of the page) at `clientPoint` (device pixels in this window): touchpad gestures.
+    void sendPreciseWheelEvent(POINT clientPoint, float deltaX, float deltaY, unsigned modifiers);
+    void scalePageAroundPoint(double scale, POINT clientPoint);
     bool useDarkAppearance() const { return m_useDarkAppearance; }
     bool usesOffscreenRendering() const;
 

@@ -147,6 +147,7 @@ LRESULT WebView::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         lResult = onMouseEvent(hWnd, message, wParam, lParam, handled);
         break;
     case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL: // Lyra: horizontal wheels and touchpads scroll sideways
         lResult = onWheelEvent(hWnd, message, wParam, lParam, handled);
         break;
     case WM_HSCROLL:
@@ -381,6 +382,59 @@ LRESULT WebView::onMouseEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
 
     handled = true;
     return 0;
+}
+
+void WebView::sendPreciseWheelEvent(POINT clientPoint, float deltaX, float deltaY, unsigned modifiers)
+{
+    if (!m_page || !m_window)
+        return;
+    const float scale = m_page->intrinsicDeviceScaleFactor();
+    POINT screenPoint = clientPoint;
+    ::ClientToScreen(m_window, &screenPoint);
+    OptionSet<WebEventModifier> eventModifiers;
+    if (modifiers & 1)
+        eventModifiers.add(WebEventModifier::ShiftKey);
+    if (modifiers & 2)
+        eventModifiers.add(WebEventModifier::ControlKey);
+    if (modifiers & 4)
+        eventModifiers.add(WebEventModifier::AltKey);
+    // One wheel notch scrolls 150 px (3 lines of 40 px, x1.25: WebEventFactory).
+    constexpr float pixelsPerNotch = 150;
+    WebWheelEventInit init {
+        { WebEventType::Wheel, eventModifiers, MonotonicTime::now() },
+        {
+            .position = flooredIntPoint(WebCore::FloatPoint(clientPoint.x / scale, clientPoint.y / scale)),
+            .globalPosition = flooredIntPoint(WebCore::FloatPoint(screenPoint.x / scale, screenPoint.y / scale)),
+            .delta = WebCore::FloatSize(deltaX / scale, deltaY / scale),
+            .wheelTicks = WebCore::FloatSize(deltaX / scale / pixelsPerNotch, deltaY / scale / pixelsPerNotch),
+            .granularity = WebWheelEvent::Granularity::ScrollByPixelWheelEvent,
+            .hasPreciseScrollingDeltas = true,
+        }
+    };
+    MSG nativeEvent = { };
+    nativeEvent.hwnd = m_window;
+    nativeEvent.message = WM_MOUSEWHEEL;
+    nativeEvent.lParam = MAKELPARAM(screenPoint.x, screenPoint.y);
+    nativeEvent.time = ::GetMessageTime();
+    nativeEvent.pt = screenPoint;
+    m_page->handleNativeWheelEvent(NativeWebWheelEvent::create(WTF::move(init), nativeEvent));
+}
+
+void WebView::scalePageAroundPoint(double scale, POINT clientPoint)
+{
+    if (!m_page)
+        return;
+    const float deviceScale = m_page->intrinsicDeviceScaleFactor();
+    const double current = m_page->pageScaleFactor();
+    if (current <= 0 || scale <= 0)
+        return;
+    // WebPage::didScalePageInViewCoordinates puts the new scroll position at
+    // (scroll - origin) * ratio. Keeping the point c (view coordinates) still needs
+    // (scroll + c) * ratio - c, which is that with origin = c * (1 / ratio - 1).
+    const double ratio = scale / current;
+    const double cx = clientPoint.x / deviceScale, cy = clientPoint.y / deviceScale;
+    const WebCore::IntPoint origin(static_cast<int>(std::lround(cx * (1 / ratio - 1))), static_cast<int>(std::lround(cy * (1 / ratio - 1))));
+    protect(m_page)->scalePageInViewCoordinates(scale, origin);
 }
 
 LRESULT WebView::onWheelEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam, bool& handled)

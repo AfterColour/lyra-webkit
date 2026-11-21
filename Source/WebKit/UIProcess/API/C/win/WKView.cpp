@@ -73,6 +73,16 @@ void WKViewSetUseDarkAppearance(WKViewRef viewRef, bool useDarkAppearance)
     toImpl(viewRef)->setUseDarkAppearance(useDarkAppearance);
 }
 
+void WKViewSendPreciseWheelEvent(WKViewRef viewRef, POINT clientPoint, float deltaX, float deltaY, unsigned modifiers)
+{
+    toImpl(viewRef)->sendPreciseWheelEvent(clientPoint, deltaX, deltaY, modifiers);
+}
+
+void WKViewScalePageAroundPoint(WKViewRef viewRef, double scale, POINT clientPoint)
+{
+    toImpl(viewRef)->scalePageAroundPoint(scale, clientPoint);
+}
+
 void WKViewSetScrollOffsetOnNextResize(WKViewRef viewRef, WKSize scrollOffset)
 {
     toImpl(viewRef)->setScrollOffsetOnNextResize(toIntSize(scrollOffset));

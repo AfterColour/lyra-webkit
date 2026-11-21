@@ -45,6 +45,13 @@ WK_EXPORT void WKViewSetUsesOffscreenRendering(WKViewRef view, bool enabled);
 WK_EXPORT void WKViewSetScrollOffsetOnNextResize(WKViewRef view, WKSize scrollOffset);
 // Lyra: dark color appearance for the page (prefers-color-scheme: dark); kept across process swaps.
 WK_EXPORT void WKViewSetUseDarkAppearance(WKViewRef view, bool useDarkAppearance);
+// Lyra: scrolls by exact amounts, like a touchpad: `deltaX`/`deltaY` in device pixels (positive
+// moves the page's content right/down, i.e. scrolls towards its left/top), at `clientPoint`
+// (device pixels in the view's window). `modifiers`: 1 Shift, 2 Ctrl, 4 Alt. Not animated.
+WK_EXPORT void WKViewSendPreciseWheelEvent(WKViewRef view, POINT clientPoint, float deltaX, float deltaY, unsigned modifiers);
+// Lyra: pinch zoom. Sets the page scale (1 = none; the page is magnified without a new layout)
+// keeping the point under `clientPoint` (device pixels in the view's window) where it is.
+WK_EXPORT void WKViewScalePageAroundPoint(WKViewRef view, double scale, POINT clientPoint);
 
 #ifdef __cplusplus
 }

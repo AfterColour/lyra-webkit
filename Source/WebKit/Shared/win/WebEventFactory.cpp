@@ -497,6 +497,9 @@ WebWheelEventInit WebEventFactory::createWebWheelEvent(HWND hWnd, UINT message, 
             .delta = FloatSize(deltaX, deltaY),
             .wheelTicks = FloatSize(wheelTicksX, wheelTicksY),
             .granularity = granularity,
+            // Lyra: a precision touchpad without DirectManipulation sends small steps (not whole
+            // notches of 120): scrolled at once, not animated.
+            .hasPreciseScrollingDeltas = (GET_WHEEL_DELTA_WPARAM(wParam) % WHEEL_DELTA) != 0,
         }
     };
 }

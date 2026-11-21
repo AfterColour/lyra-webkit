@@ -273,7 +273,7 @@ enum class WebKit::WebWheelEventMomentumEndType : uint8_t {
 #if PLATFORM(COCOA)
     bool directionInvertedFromDevice;
 #endif
-#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM) || PLATFORM(WIN)
     WebKit::WebEventPhase phase;
     WebKit::WebEventPhase momentumPhase;
     bool hasPreciseScrollingDeltas;

@@ -78,6 +78,8 @@ public:
     static Ref<NativeWebWheelEvent> create(struct wpe_input_axis_event*, float deviceScaleFactor, WebWheelEvent::Phase, WebWheelEvent::Phase momentumPhase);
 #elif PLATFORM(WIN)
     static Ref<NativeWebWheelEvent> create(HWND, UINT message, WPARAM, LPARAM, float deviceScaleFactor);
+    // Lyra: an event made by the view itself (touchpad gestures); `nativeEvent` stands in for it.
+    static Ref<NativeWebWheelEvent> create(WebWheelEventInit&&, const MSG& nativeEvent);
 #endif
 
 #if USE(APPKIT)

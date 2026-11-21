@@ -110,7 +110,7 @@ WTF::TextStream& operator<<(WTF::TextStream& ts, const WebWheelEvent& event)
     ts.dumpProperty("phase"_s, event.phase());
     ts.dumpProperty("momentumPhase"_s, event.momentumPhase());
     ts.dumpProperty("momentumEndType"_s, event.momentumEndType());
-#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM) || PLATFORM(WIN)
     ts.dumpProperty("hasPreciseScrollingDeltas"_s, event.hasPreciseScrollingDeltas());
 #endif
 #if PLATFORM(COCOA)

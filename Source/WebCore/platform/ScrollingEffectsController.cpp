@@ -415,6 +415,11 @@ void ScrollingEffectsController::updateGestureInProgressState(const PlatformWhee
 {
 #if ENABLE(KINETIC_SCROLLING)
     m_inScrollGesture = wheelEvent.hasPreciseScrollingDeltas() && !wheelEvent.isEndOfNonMomentumScroll() && !wheelEvent.isTransitioningToMomentumScroll();
+#elif PLATFORM(WIN)
+    // Lyra: touchpad scrolling (precise deltas: DirectManipulation through WKViewSendPreciseWheelEvent,
+    // or a precision touchpad's small WM_MOUSEWHEEL steps) follows the fingers at once, without the
+    // animation that smooths mouse-wheel notches.
+    m_inScrollGesture = wheelEvent.hasPreciseScrollingDeltas();
 #else
     UNUSED_PARAM(wheelEvent);
 #endif

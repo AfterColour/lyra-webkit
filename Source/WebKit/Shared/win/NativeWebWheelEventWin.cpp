@@ -40,6 +40,11 @@ Ref<NativeWebWheelEvent> NativeWebWheelEvent::create(HWND hwnd, UINT message, WP
         createNativeEvent(hwnd, message, wParam, lParam)));
 }
 
+Ref<NativeWebWheelEvent> NativeWebWheelEvent::create(WebWheelEventInit&& init, const MSG& nativeEvent)
+{
+    return adoptRef(*new NativeWebWheelEvent(WTF::move(init), nativeEvent));
+}
+
 NativeWebWheelEvent::NativeWebWheelEvent(WebWheelEventInit&& init, const MSG& nativeEvent)
     : WebWheelEvent(WTF::move(init.event), WTF::move(init.wheel))
     , m_nativeEvent(nativeEvent)

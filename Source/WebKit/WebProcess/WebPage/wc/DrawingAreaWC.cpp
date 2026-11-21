@@ -199,9 +199,14 @@ void DrawingAreaWC::updatePreferences(const WebPreferencesStore& store)
     // Lyra: the UI process never reports the display's refresh rate on Windows, so pages assumed
     // 60 Hz (requestAnimationFrame, animations, smooth scrolling). Tell the page the real one; the
     // display refresh monitor ticks at the display's vblank (DisplayRefreshMonitorWin).
-    // Rendering updates follow that rate unless the app asks for the nearest 60 fps divisor with
+    // Rendering updates follow that rate unless the app asks for about 60 fps with
     // PreferPageRenderingUpdatesNear60FPSEnabled (Lyra's power saving: on battery, or chosen).
-    settings.setPreferPageRenderingUpdatesNear60FPSEnabled(store.getBoolValueForKey(WebPreferencesKey::preferPageRenderingUpdatesNear60FPSEnabledKey()));
+    // Only this drawing area paces the frames (triggerRenderingUpdate). WebCore's own setting stays
+    // off: with it on, pages stopped updating after their first frames (a page resized after it
+    // was created showed nothing; Lyra's settings page froze) - and the preference is on by
+    // default, so every page made with fresh preferences got it.
+    m_capNear60FPS = store.getBoolValueForKey(WebPreferencesKey::preferPageRenderingUpdatesNear60FPSEnabledKey());
+    settings.setPreferPageRenderingUpdatesNear60FPSEnabled(false);
     DEVMODEW mode { };
     mode.dmSize = sizeof(mode);
     if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
@@ -303,7 +308,7 @@ void DrawingAreaWC::triggerRenderingUpdate()
     // Lyra's power saving (PreferPageRenderingUpdatesNear60FPSEnabled): frames come right after the
     // previous one is shown, so the display's refresh (up to 240 Hz) set the pace. With the
     // preference a frame waits until a 60th of a second has passed since the last one started.
-    if (m_webPage->corePage()->settings().preferPageRenderingUpdatesNear60FPSEnabled()) {
+    if (m_capNear60FPS) {
         constexpr Seconds frameInterval = 1_s / 60;
         const Seconds since = MonotonicTime::now() - m_lastRenderingUpdateStart;
         if (since < frameInterval - 1_ms) {

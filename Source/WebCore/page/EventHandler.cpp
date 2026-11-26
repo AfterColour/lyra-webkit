@@ -4152,7 +4152,7 @@ bool EventHandler::sendContextMenuEvent(const PlatformMouseEvent& event)
     // Lyra: a right-click on a misspelled (underlined) word in an editable field selects that word,
     // like Chrome and Edge on Windows, so the context menu offers its corrections (without a
     // selection WebCore has no word to suggest corrections for on Windows).
-    else if (event.inputSource() == MouseEventInputSource::UserDriven && !selection->contains(viewportPos)
+    else if (event.inputSource() == MouseEventInputSource::Default && !selection->contains(viewportPos)
         && protect(frame->editor())->isContinuousSpellCheckingEnabled()) {
         RefPtr target = mouseEvent.hitTestResult().targetNode();
         if (target && target->renderer()) {

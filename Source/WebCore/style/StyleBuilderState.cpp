@@ -39,6 +39,7 @@
 #include "CSSCursorImageValue.h"
 #include "CSSFilterImageValue.h"
 #include "CSSFontSelector.h"
+#include "CSSFreeformGradientValue.h"
 #include "CSSFunctionValue.h"
 #include "CSSGradientValue.h"
 #include "CSSImageSetValue.h"
@@ -80,8 +81,7 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleScope.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BuilderState);
 
@@ -153,6 +153,8 @@ RefPtr<Image> BuilderState::createStyleImage(const CSSValue& value) const
         return gradientValue->createStyleImage(*this);
     if (auto* meshGradientValue = dynamicDowncast<CSSMeshGradientValue>(value))
         return meshGradientValue->createStyleImage(*this);
+    if (auto* freeformGradientValue = dynamicDowncast<CSSFreeformGradientValue>(value))
+        return freeformGradientValue->createStyleImage(*this);
     if (auto* colorImageValue = dynamicDowncast<CSSColorImageValue>(value))
         return colorImageValue->createStyleImage(*this);
     if (auto* lightDarkImageValue = dynamicDowncast<CSSLightDarkImageValue>(value))
@@ -194,7 +196,7 @@ void BuilderState::updateFont()
     updateFontForOrientationChange();
     updateFontForSizeChange();
 
-    m_style->fontCascade().update(fontSelector.ptr());
+    protect(m_style->fontCascade())->update(fontSelector.ptr());
 
     m_fontDirty = false;
 }
@@ -411,6 +413,4 @@ void BuilderState::didApplyAuthorProperty(CSSPropertyID propertyID)
         style().setHasAuthorHighlightColors();
 }
 
-
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

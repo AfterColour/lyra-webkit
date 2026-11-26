@@ -27,6 +27,7 @@
 #include "FilterImage.h"
 #include "FilterResults.h"
 #include "GeometryUtilities.h"
+#include "GraphicsContext.h"
 #include "Logging.h"
 #include "SVGFilterEffectGraph.h"
 #include "SVGFilterElement.h"
@@ -53,6 +54,9 @@ RefPtr<SVGFilterRenderer> SVGFilterRenderer::create(SVGElement *contextElement, 
     ASSERT(!effects.isEmpty());
     filter->setExpression(WTF::move(expression));
     filter->setEffects(WTF::move(effects));
+
+    if (destinationContext.colorSpace() != ColorSpace::SRGB())
+        preferredRenderingModes.remove(FilterRenderingMode::GraphicsContext);
 
     filter->setFilterRenderingModes(preferredRenderingModes);
 
@@ -277,6 +281,11 @@ OptionSet<FilterRenderingMode> SVGFilterRenderer::supportedFilterRenderingModes(
         auto& effect = m_effects[term.index];
 
         OptionSet<FilterRenderingMode> effectModes = preferredFilterRenderingModes;
+
+        // FIXME: rdar://193025821 CoreGraphics filters should be able to operate in the linearSRGB color space.
+        if (effect->operatingColorSpace() != ColorSpace::SRGB())
+            effectModes.remove(FilterRenderingMode::GraphicsContext);
+
         for (unsigned i = 0; i < effect->numberOfEffectInputs(); ++i)
             effectModes = effectModes & stack.takeLast();
 

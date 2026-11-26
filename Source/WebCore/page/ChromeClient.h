@@ -267,6 +267,13 @@ public:
 
     virtual bool isPopup() const = 0;
 
+    // https://wicg.github.io/document-picture-in-picture/#pip-support
+#if ENABLE(DOCUMENT_PIP)
+    virtual bool supportsDocumentPictureInPicture() const { return false; }
+    // Moves a document picture-in-picture window along with the current mouse drag.
+    virtual void startDocumentPictureInPictureWindowDrag() { }
+#endif
+
     virtual void setResizable(bool) = 0;
 
     virtual void addMessageToConsole(JSC::MessageSource, JSC::MessageLevel, const String& message, unsigned lineNumber, unsigned columnNumber, const String& sourceID) = 0;
@@ -397,7 +404,7 @@ public:
     virtual Seconds eventThrottlingDelay() { return 0_s; };
 
 #if PLATFORM(IOS_FAMILY)
-    virtual void didReceiveMobileDocType(bool) = 0;
+    virtual void updateViewportDefaultConfiguration(bool hasMobileDoctype) = 0;
     virtual void setNeedsScrollNotifications(LocalFrame&, bool) = 0;
     virtual void notifyRevealedSelectionByScrollingFrame(LocalFrame&) = 0;
 

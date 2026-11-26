@@ -148,7 +148,7 @@ private:
 
 NODELETE static HashMap<FrameIdentifier, WeakRef<WebFrameProxy>>& allFrames()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     static NeverDestroyed<HashMap<FrameIdentifier, WeakRef<WebFrameProxy>>> map;
     return map.get();
 }
@@ -191,7 +191,7 @@ WebFrameProxy::WebFrameProxy(WebPageProxy& page, FrameProcess& process, FrameIde
 
     // The initial about:blank document is as secure as its creator and in its agent cluster.
     if (RefPtr creator = parent ? parent : opener; creator && creator->m_documentSecurityPolicy)
-        m_documentSecurityPolicy = DocumentSecurityPolicy { { }, { }, creator->m_documentSecurityPolicy->isSecureContext, creator->m_documentSecurityPolicy->agentClusterIdentifier };
+        m_documentSecurityPolicy = DocumentSecurityPolicy { { }, { }, creator->m_documentSecurityPolicy->isSecureContext, creator->m_documentSecurityPolicy->agentClusterIdentifier, m_effectiveSandboxFlags.contains(WebCore::SandboxFlag::Origin) };
 }
 
 WebFrameProxy::~WebFrameProxy()
@@ -404,6 +404,8 @@ void WebFrameProxy::didCommitLoad(const String& contentType, bool containsPlugin
     m_hasPDFPlugin = false;
 #endif
     m_documentSecurityPolicy = WTF::move(documentSecurityPolicy);
+    if ((m_effectiveSandboxFlags | responseSandboxFlags).contains(WebCore::SandboxFlag::Origin))
+        m_documentSecurityPolicy->isSandboxedOrigin = true;
     m_cspOriginsThatUpgradeInsecureNavigations = WTF::move(cspOriginsThatUpgradeInsecureNavigations);
     m_lastActivationTimestamp = -MonotonicTime::infinity();
 
@@ -696,7 +698,7 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
 
     page->inspectorController().didCreateProvisionalFrame(provisionalFrame);
 
-    auto continuation = [page = Ref { *page }, process = Ref { process }, mainFrameFirstPartySite, weakProvisionalFrame = WeakPtr { m_provisionalFrame }, pageID = page->webPageIDInProcess(process), completionHandler = WTF::move(completionHandler)] () mutable {
+    auto continuation = [page = Ref { *page }, process = Ref { process }, mainFrameSite, mainFrameFirstPartySite, weakProvisionalFrame = WeakPtr { m_provisionalFrame }, pageID = page->webPageIDInProcess(process), completionHandler = WTF::move(completionHandler)] mutable {
         RefPtr provisionalFrame = weakProvisionalFrame.get();
         bool cancelled = !provisionalFrame || !protect(provisionalFrame->frame())->isConnected();
         if (cancelled) {
@@ -704,15 +706,21 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
             return;
         }
 
-        page->addAllowedFirstPartyForCookies(process, mainFrameFirstPartySite, LoadedWebArchive::No, [weakProvisionalFrame = WTF::move(weakProvisionalFrame), pageID, completionHandler = WTF::move(completionHandler)] mutable {
-            RefPtr provisionalFrame = weakProvisionalFrame.get();
-            bool cancelled = !provisionalFrame || !protect(provisionalFrame->frame())->isConnected();
-            if (cancelled) {
-                completionHandler(std::nullopt);
-                return;
-            }
+        // FIXME: Ideally we'd only add one first party here, but sometimes we use Document::topOrigin and sometimes we use mainFrameURL, and they differ in edge cases.
+        // Covered by imported/w3c/web-platform-tests/content-security-policy/inheritance/about-blank-from-javascript-url-inherits-csp-from-initiator.sub.html
+        // and imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/about-blank-popup-insecure-opener.tentative.sub.html
+        // with site isolation on, and SiteIsolation.CrossSiteIframeOfOpaqueOriginCustomSchemeMainFrame
+        page->addAllowedFirstPartyForCookies(process, mainFrameSite, LoadedWebArchive::No, [weakProvisionalFrame = WTF::move(weakProvisionalFrame), mainFrameFirstPartySite, page, process, pageID, completionHandler = WTF::move(completionHandler)] mutable {
+            page->addAllowedFirstPartyForCookies(process, mainFrameFirstPartySite, LoadedWebArchive::No, [weakProvisionalFrame = WTF::move(weakProvisionalFrame), mainFrameFirstPartySite, pageID, completionHandler = WTF::move(completionHandler)] mutable {
+                RefPtr provisionalFrame = weakProvisionalFrame;
+                bool cancelled = !provisionalFrame || !protect(provisionalFrame->frame())->isConnected();
+                if (cancelled) {
+                    completionHandler(std::nullopt);
+                    return;
+                }
 
-            completionHandler(pageID);
+                completionHandler(pageID);
+            });
         });
     };
 
@@ -914,7 +922,7 @@ Ref<FrameTreeSyncData> WebFrameProxy::calculateFrameTreeSyncData() const
     bool isSecureForPaymentSession = false;
 #endif
 
-    return FrameTreeSyncData::create(isSecureForPaymentSession, securityOrigin(), m_documentSecurityPolicy, m_effectiveSandboxFlags.contains(WebCore::SandboxFlag::Origin), url().protocol().toString(), IntRect { }, FrameGeometrySyncData { m_frameGeometry }, FrameViewportInfo { m_frameViewportInfo });
+    return FrameTreeSyncData::create(isSecureForPaymentSession, securityOrigin(), m_documentSecurityPolicy, url().protocol().toString(), IntRect { }, FrameGeometrySyncData { m_frameGeometry }, FrameViewportInfo { m_frameViewportInfo });
 }
 
 Ref<SecurityOrigin> WebFrameProxy::securityOrigin() const
@@ -1180,6 +1188,25 @@ bool WebFrameProxy::hasTransientActivation() const
     return now >= m_lastActivationTimestamp && now < (m_lastActivationTimestamp + WebCore::LocalDOMWindow::transientActivationDuration());
 }
 
+// https://html.spec.whatwg.org/multipage/interaction.html#consume-user-activation
+// Mirrors LocalDOMWindow::consumeTransientActivation, for APIs that consume transient activation
+// once the UIProcess has validated it.
+bool WebFrameProxy::consumeTransientActivation()
+{
+    if (!hasTransientActivation())
+        return false;
+
+    Ref top = *this;
+    while (RefPtr parent = top->m_parentFrame)
+        top = parent.releaseNonNull();
+
+    for (RefPtr frame = top.ptr(); frame; frame = frame->traverseNext(top.ptr())) {
+        if (!frame->m_lastActivationTimestamp.isInfinity())
+            frame->m_lastActivationTimestamp = -MonotonicTime::infinity();
+    }
+    return true;
+}
+
 bool WebFrameProxy::isMainFrame() const
 {
     return m_frameLoadState.isMainFrame() == IsMainFrame::Yes;
@@ -1387,7 +1414,7 @@ WebCore::CertificateInfo WebFrameProxy::provisionalCertificateInfoFromNetworkPro
     if (!url.protocolIsSecure())
         return { };
 
-    if (CertificateInfo certificateInfo = m_hostAndPortToCertificateInfo.get(hostAndPort); !certificateInfo.isEmpty())
+    if (CertificateInfo certificateInfo = protect(process())->certificateInfoForHostAndPort(hostAndPort); !certificateInfo.isEmpty())
         return certificateInfo;
 
     RefPtr page = m_page.get();
@@ -1402,7 +1429,7 @@ WebCore::CertificateInfo WebFrameProxy::provisionalCertificateInfoFromNetworkPro
 
     connection->waitForAndDispatchImmediately<Messages::WebFrameProxyFromNetworkProcess::ReceivedMainResourceResponseWithCertificateInfo>(frameID(), 0_s);
 
-    CertificateInfo certificateInfo = m_hostAndPortToCertificateInfo.get(hostAndPort);
+    CertificateInfo certificateInfo = protect(process())->certificateInfoForHostAndPort(hostAndPort);
     if (certificateInfo.isEmpty())
         RELEASE_LOG_ERROR(Network, "Unexpectedly missing certificate info");
     return certificateInfo;
@@ -1415,20 +1442,17 @@ void WebFrameProxy::commitCertificateInfo(const URL& url, bool hasCertificateInf
 
 void WebFrameProxy::receivedMainResourceResponseWithCertificateInfo(String&& hostAndPort, WebCore::CertificateInfo&& certificateInfo)
 {
-    // FIXME: This has no corresponding remove call. If we know a host is not being used by the back/forward
-    // cache and is not being navigated to, we could clean up this map. Since we don't re-use main frames for
-    // multiple hosts, this would only affect iframes that navigate to many hosts.
-    if (!hostAndPort.isNull())
-        m_hostAndPortToCertificateInfo.set(WTF::move(hostAndPort), WTF::move(certificateInfo));
+    if (RefPtr provisionalFrame = m_provisionalFrame)
+        return protect(provisionalFrame->process())->setCertificateInfoForHostAndPort(WTF::move(hostAndPort), WTF::move(certificateInfo));
+    protect(process())->setCertificateInfoForHostAndPort(WTF::move(hostAndPort), WTF::move(certificateInfo));
 }
 
 void WebFrameProxy::setCertificateInfoForProcessSwapOnNavigationResponse(const URL& url, WebCore::CertificateInfo&& certificateInfo)
 {
     ASSERT(isMainFrame());
     ASSERT(!certificateInfo.isEmpty());
-    ASSERT(m_hostAndPortToCertificateInfo.isEmpty());
 
-    m_hostAndPortToCertificateInfo.set(url.hostAndPort(), WTF::move(certificateInfo));
+    protect(process())->setCertificateInfoForHostAndPort(url.hostAndPort(), WTF::move(certificateInfo));
 }
 
 } // namespace WebKit

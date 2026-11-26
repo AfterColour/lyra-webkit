@@ -89,7 +89,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderReplaced);
 const int cDefaultWidth = 300;
 const int cDefaultHeight = 150;
 
-RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle&& style, OptionSet<ReplacedFlag> flags)
+RenderReplaced::RenderReplaced(Type type, Element& element, UniqueRef<Style::ComputedStyle>&& style, OptionSet<ReplacedFlag> flags)
     : RenderBox(type, element, WTF::move(style), { }, flags)
     , m_intrinsicSize(cDefaultWidth, cDefaultHeight)
 {
@@ -98,7 +98,7 @@ RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle
     ASSERT(isRenderReplaced());
 }
 
-RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
+RenderReplaced::RenderReplaced(Type type, Element& element, UniqueRef<Style::ComputedStyle>&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
     : RenderBox(type, element, WTF::move(style), { }, flags)
     , m_intrinsicSize(intrinsicSize)
 {
@@ -107,7 +107,7 @@ RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle
     ASSERT(isRenderReplaced());
 }
 
-RenderReplaced::RenderReplaced(Type type, Document& document, Style::ComputedStyle&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
+RenderReplaced::RenderReplaced(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
     : RenderBox(type, document, WTF::move(style), { }, flags)
     , m_intrinsicSize(intrinsicSize)
 {
@@ -248,7 +248,7 @@ Color RenderReplaced::calculateHighlightColor() const
                 if (!isHighlighted(state, renderHighlight))
                     continue;
 
-                if (auto highlightStyle = lazyPseudoElementStyle({ PseudoElementType::Highlight, highlight.key }, &style()))
+                if (CheckedPtr highlightStyle = lazyPseudoElementStyle({ PseudoElementType::Highlight, highlight.key }, protect(&style()).get()))
                     return highlightStyle->usedBackgroundColorResolvingCurrentColor();
             }
         }
@@ -277,6 +277,11 @@ Color RenderReplaced::calculateHighlightColor() const
 
 void RenderReplaced::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
+    // The outline phases only paint this renderer's own outline (see below), so skip shouldPaint()
+    // and the document marker lookups when its style has none.
+    if ((paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) && !style().hasOutline())
+        return;
+
     if (!shouldPaint(paintInfo, paintOffset))
         return;
 
@@ -340,15 +345,15 @@ void RenderReplaced::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
     }
 
     if (hasVisibleBoxDecorations() && paintInfo.phase == PaintPhase::Foreground)
-        BoxDecorationPainter { *this, paintInfo, adjustedPaintOffset }.paintBoxDecorations();
+        Paint::BoxDecorationPainter { *this, paintInfo, adjustedPaintOffset }.paintBoxDecorations();
     
     if (paintInfo.phase == PaintPhase::Mask) {
-        MaskPainter { *this, paintInfo, adjustedPaintOffset }.paintMask();
+        Paint::MaskPainter { *this, paintInfo, adjustedPaintOffset }.paintMask();
         return;
     }
 
     if (paintInfo.phase == PaintPhase::ClippingMask && usedStyle().visibility() == UsedVisibility::Visible) {
-        MaskPainter { *this, paintInfo, adjustedPaintOffset }.paintClippingMask();
+        Paint::MaskPainter { *this, paintInfo, adjustedPaintOffset }.paintClippingMask();
         return;
     }
 
@@ -377,7 +382,7 @@ void RenderReplaced::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
     }
 
     bool completelyClippedOut = false;
-    if (style().border().hasBorderRadius()) {
+    if (usedStyle().hasBorderRadius()) {
         completelyClippedOut = borderBoxSize().isEmpty();
         if (!completelyClippedOut) {
             // Push a clip if we have a border radius, since we want to round the foreground content that gets painted.
@@ -390,7 +395,7 @@ void RenderReplaced::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
         if (!isSkippedContentRoot(*this))
             paintReplaced(paintInfo, adjustedPaintOffset);
 
-        if (style().border().hasBorderRadius())
+        if (usedStyle().hasBorderRadius())
             paintInfo.context().restore();
     }
 
@@ -736,7 +741,15 @@ LayoutRect RenderReplaced::replacedContentRect(NaturalDimensions zoomedNaturalDi
 
 LayoutRect RenderReplaced::replacedContentPaintRect() const
 {
-    return computePaintRectForObjectViewBox(replacedContentRect());
+    auto naturalDimensions = zoomedNaturalDimensions();
+    return replacedContentPaintRect(replacedContentRect(naturalDimensions), naturalDimensions);
+}
+
+LayoutRect RenderReplaced::replacedContentPaintRect(const LayoutRect& replacedContentRect, NaturalDimensions zoomedNaturalDimensions) const
+{
+    if (!zoomedNaturalDimensions.width || !zoomedNaturalDimensions.height)
+        return replacedContentRect;
+    return computePaintRectForObjectViewBox(replacedContentRect, LayoutSize { FloatSize { *zoomedNaturalDimensions.width, *zoomedNaturalDimensions.height } });
 }
 
 std::optional<double> RenderReplaced::preferredAspectRatio() const
@@ -1256,8 +1269,8 @@ void RenderReplaced::layoutShadowContent(const LayoutSize& oldSize)
 
         if (is<RenderImage>(this)) {
             bool childNeedsLayout = renderBox.needsLayout();
-            // If the region chain has changed we also need to relayout the children to update the region box info.
-            // FIXME: We can do better once we compute region box info for RenderReplaced, not only for RenderBlock.
+            // If the enclosing fragmented flow's page size changed, also relayout the children to update their fragment box info.
+            // FIXME: We can do better once we compute fragment box info for RenderReplaced, not only for RenderBlock.
             if (CheckedPtr fragmentedFlow = enclosingFragmentedFlow(); fragmentedFlow && !childNeedsLayout) {
                 if (fragmentedFlow->pageLogicalSizeChanged())
                     childNeedsLayout = true;

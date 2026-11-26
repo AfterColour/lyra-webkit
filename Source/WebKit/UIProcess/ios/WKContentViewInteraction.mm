@@ -155,7 +155,6 @@
 #import <WebCore/VisibleSelection.h>
 #import <WebCore/WebCoreCALayerExtras.h>
 #import <WebCore/WebEventPrivate.h>
-#import <WebCore/WebTextIndicatorLayer.h>
 #import <WebCore/WindowsKeyboardCodes.h>
 #import <WebCore/WritingDirection.h>
 #import <WebKit/WebSelectionRect.h> // FIXME: WebKit should not include WebKitLegacy headers!
@@ -3854,7 +3853,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (void)_doubleTapRecognizedForDoubleClick:(UITapGestureRecognizer *)gestureRecognizer
 {
     RELEASE_ASSERT(_layerTreeTransactionIdAtLastInteractionStart);
-    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint([gestureRecognizer locationInView:self]), WebKit::webEventModifierFlags(gestureRecognizer.modifierFlags), *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::UserDriven, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
+    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint([gestureRecognizer locationInView:self]), WebKit::webEventModifierFlags(gestureRecognizer.modifierFlags), *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::Default, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
 }
 
 - (void)_twoFingerSingleTapGestureRecognized:(UITapGestureRecognizer *)gestureRecognizer
@@ -3919,7 +3918,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         RELEASE_LOG(ViewGestures, "Single tap identified. Request details on potential zoom. (%p, pageProxyID=%llu)", self, _page->identifier().toUInt64());
 
     auto requestID = [self nextTapIdentifier];
-    protect(_page)->potentialTapAtPosition(std::nullopt, position, shouldRequestMagnificationInformation, requestID, WebKit::WebEventInputSource::UserDriven);
+    protect(_page)->potentialTapAtPosition(std::nullopt, position, shouldRequestMagnificationInformation, requestID, WebKit::WebEventInputSource::Default);
     _potentialTapInProgress = YES;
     [_clickHighlightController beginRequest:requestID expectsFastCommit:![_doubleTapGestureRecognizer isEnabled]];
 }
@@ -5829,7 +5828,7 @@ static void logTextInteraction(const char* methodName, UIGestureRecognizer *loup
     if (selectionFlags)
         selectionChangeStream << ", " << "selectionFlags=" << toSelectionFlags(*selectionFlags);
 
-    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, selectionChangeStream.release().utf8());
+    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, makeUTF8CString(selectionChangeStream.release()));
 }
 
 - (void)selectPositionAtPoint:(CGPoint)point completionHandler:(void (^)(void))completionHandler
@@ -9584,7 +9583,7 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
                 return { };
             }();
             _lastSiblingBeforeSelectionHighlight = [self _siblingBeforeSelectionHighlight];
-            _lastSelectionContainerViewOrigin = [containerView frame].origin;
+            _lastSelectionContainerViewOrigin = [self _originOfSelectionContainerView:containerView.get()];
         }
 
         _selectionNeedsUpdate = NO;
@@ -9624,6 +9623,14 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
     return [[_textInteractionWrapper selectionHighlightView] _wk_previousSibling];
 }
 
+- (CGPoint)_originOfSelectionContainerView:(UIView *)selectionContainer
+{
+    RetainPtr<UIView> referenceView = [selectionContainer _wk_parentScrollView];
+    if (!referenceView)
+        referenceView = self;
+    return [selectionContainer convertPoint:CGPointZero toView:referenceView.get()];
+}
+
 - (void)_updateSelectionViewsIfNeeded
 {
     RetainPtr selectionContainer = [self _selectionContainerViewInternal];
@@ -9651,8 +9658,9 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
         if (selectionContainer == self)
             return NO;
 
-        auto previousOrigin = std::exchange(_lastSelectionContainerViewOrigin, [selectionContainer frame].origin);
-        return previousOrigin && !CGPointEqualToPoint(*previousOrigin, [selectionContainer frame].origin);
+        auto origin = [self _originOfSelectionContainerView:selectionContainer.get()];
+        auto previousOrigin = std::exchange(_lastSelectionContainerViewOrigin, origin);
+        return previousOrigin && !CGPointEqualToPoint(*previousOrigin, origin);
     };
 
     BOOL needsUpdateDueToScrolling = updateLastSelectionChildScrollViewContentOffset();
@@ -11092,7 +11100,7 @@ static NSArray<NSItemProvider *> *extractItemProvidersFromDropSession(id <UIDrop
         return;
     }
 
-    RELEASE_LOG(DragAndDrop, "Drag session: %p preparing to drag with attachment identifier: %s", session.get(), info.attachmentIdentifier.utf8());
+    RELEASE_LOG(DragAndDrop, "Drag session: %p preparing to drag with attachment identifier: %s", session.get(), makeUTF8CString(info.attachmentIdentifier));
 
     RetainPtr<NSString> utiType;
     RetainPtr<NSString> fileName;
@@ -11122,7 +11130,7 @@ static NSArray<NSItemProvider *> *extractItemProvidersFromDropSession(id <UIDrop
 
         if (auto attachment = protect(strongSelf->_page)->attachmentForIdentifier(info.attachmentIdentifier); attachment && !attachment->isEmpty()) {
             attachment->doWithFileWrapper([&](NSFileWrapper *fileWrapper) {
-                RELEASE_LOG(DragAndDrop, "Drag session: %p delivering promised attachment: %s at path: %@", session.get(), info.attachmentIdentifier.utf8(), destinationURL.get().path);
+                RELEASE_LOG(DragAndDrop, "Drag session: %p delivering promised attachment: %s at path: %@", session.get(), makeUTF8CString(info.attachmentIdentifier), destinationURL.get().path);
                 NSError *fileWrapperError = nil;
                 if ([fileWrapper writeToURL:destinationURL.get() options:0 originalContentsURL:nil error:&fileWrapperError])
                     callback(destinationURL.get(), nil);
@@ -12829,79 +12837,6 @@ static RetainPtr<NSItemProvider> createItemProvider(const WebKit::WebPageProxy& 
 - (CALayer *)textIndicatorInstallationLayer
 {
     return [self layer];
-}
-
-- (void)setUpTextIndicator:(Ref<WebCore::TextIndicator>)textIndicator
-{
-    if (_textIndicator == textIndicator.ptr())
-        return;
-    
-    [self teardownTextIndicatorLayer];
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(startFadeOut) object:nil];
-    
-    _textIndicator = textIndicator.ptr();
-
-    CGRect frame = _textIndicator->textBoundingRectInRootViewCoordinates();
-    _textIndicatorLayer = adoptNS([[WebTextIndicatorLayer alloc] initWithFrame:frame
-        textIndicator:textIndicator.ptr() margin:CGSizeZero offset:CGPointZero]);
-    
-    [[self layer] addSublayer:_textIndicatorLayer.get()];
-
-    if (_textIndicator->presentationTransition() != WebCore::TextIndicatorPresentationTransition::None)
-        [_textIndicatorLayer present];
-    
-    [self performSelector:@selector(startFadeOut) withObject:self afterDelay:WebCore::timeBeforeFadeStarts.value()];
-}
-
-- (void)updateTextIndicator:(Ref<WebCore::TextIndicator>)textIndicator
-{
-    if (_textIndicator != textIndicator.ptr())
-        return;
-
-    CGRect frame = _textIndicator->textBoundingRectInRootViewCoordinates();
-    _textIndicatorLayer = adoptNS([[WebTextIndicatorLayer alloc] initWithFrame:frame
-        textIndicator:textIndicator.ptr() margin:CGSizeZero offset:CGPointZero]);
-
-    [[self layer] addSublayer:_textIndicatorLayer.get()];
-}
-
-- (void)clearTextIndicator:(WebCore::TextIndicatorDismissalAnimation)animation
-{
-    RefPtr<WebCore::TextIndicator> textIndicator = WTF::move(_textIndicator);
-    
-    if ([_textIndicatorLayer isFadingOut])
-        return;
-
-    if (textIndicator && textIndicator->wantsManualAnimation() && [_textIndicatorLayer hasCompletedAnimation] && animation == WebCore::TextIndicatorDismissalAnimation::FadeOut) {
-        [self startFadeOut];
-        return;
-    }
-
-    [self teardownTextIndicatorLayer];
-}
-
-- (void)setTextIndicatorAnimationProgress:(float)animationProgress
-{
-    if (!_textIndicator)
-        return;
-
-    [_textIndicatorLayer setAnimationProgress:animationProgress];
-}
-
-- (void)teardownTextIndicatorLayer
-{
-    [_textIndicatorLayer removeFromSuperlayer];
-    _textIndicatorLayer = nil;
-}
-
-- (void)startFadeOut
-{
-    [_textIndicatorLayer setFadingOut:YES];
-        
-    [_textIndicatorLayer hideWithCompletionHandler:[weakSelf = WeakObjCPtr<WKContentView>(self)] {
-        auto strongSelf = weakSelf.get();
-        [strongSelf teardownTextIndicatorLayer];
-    }];
 }
 
 #if HAVE(UIFINDINTERACTION)
@@ -14815,7 +14750,7 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 - (void)_simulateDoubleClickAtLocation:(CGPoint)location
 {
     _layerTreeTransactionIdAtLastInteractionStart = protect(downcast<WebKit::RemoteLayerTreeDrawingAreaProxy>(*_page->drawingArea()))->lastCommittedMainFrameLayerTreeTransactionID();
-    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint(location), { }, *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::UserDriven, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
+    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint(location), { }, *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::Default, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
 }
 
 - (void)selectFormAccessoryPickerRow:(NSInteger)rowIndex

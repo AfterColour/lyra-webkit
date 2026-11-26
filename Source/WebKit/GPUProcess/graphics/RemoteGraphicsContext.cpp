@@ -41,6 +41,7 @@
 #include <WebCore/BitmapImage.h>
 #include <WebCore/FEImage.h>
 #include <WebCore/FilterResults.h>
+#include <WebCore/FreeformGradient.h>
 #include <WebCore/MeshGradient.h>
 #include <WebCore/SVGFilterRenderer.h>
 #include <wtf/URL.h>
@@ -107,7 +108,11 @@ void RemoteGraphicsContext::save()
 
 void RemoteGraphicsContext::restore()
 {
-    context().restore();
+    // After the GPU process is relaunched, the web process restores the states it saved in the previous
+    // GPU process. They were not saved in this one, so the stack is empty for them.
+    if (!context().stackSize())
+        return;
+    MESSAGE_CHECK(context().restore());
 }
 
 void RemoteGraphicsContext::translate(float x, float y)
@@ -135,6 +140,19 @@ void RemoteGraphicsContext::concatCTM(const AffineTransform& ctm)
     context().concatCTM(ctm);
 }
 
+void RemoteGraphicsContext::saveTransform()
+{
+    context().saveTransform();
+}
+
+void RemoteGraphicsContext::restoreTransform()
+{
+    // See restore().
+    if (!context().stackSize())
+        return;
+    MESSAGE_CHECK(context().restoreTransform());
+}
+
 void RemoteGraphicsContext::setFillPackedColor(PackedColor::RGBA color)
 {
     context().setFillColor(asSRGBA(color));
@@ -152,7 +170,7 @@ void RemoteGraphicsContext::setFillCachedGradient(RemoteGradientIdentifier ident
     context().setFillGradient(gradient.releaseNonNull(), spaceTransform);
 }
 
-void RemoteGraphicsContext::setFillGradient(Ref<Gradient>&& gradient, const AffineTransform& spaceTransform)
+void RemoteGraphicsContext::setFillGradient(Ref<const Gradient>&& gradient, const AffineTransform& spaceTransform)
 {
     context().setFillGradient(WTF::move(gradient), spaceTransform);
 }
@@ -193,7 +211,7 @@ void RemoteGraphicsContext::setStrokeCachedGradient(RemoteGradientIdentifier ide
     context().setStrokeGradient(gradient.releaseNonNull(), spaceTransform);
 }
 
-void RemoteGraphicsContext::setStrokeGradient(Ref<Gradient>&& gradient, const AffineTransform& spaceTransform)
+void RemoteGraphicsContext::setStrokeGradient(Ref<const Gradient>&& gradient, const AffineTransform& spaceTransform)
 {
     context().setStrokeGradient(WTF::move(gradient), spaceTransform);
 }
@@ -524,6 +542,14 @@ void RemoteGraphicsContext::drawDotsForDocumentMarker(const FloatRect& rect, con
     context().drawDotsForDocumentMarker(rect, style);
 }
 
+void RemoteGraphicsContext::drawFreeformGradient(RemoteFreeformGradientIdentifier identifier, const FloatRect& destination)
+{
+    RefPtr gradient = resourceCache().cachedFreeformGradient(identifier);
+    MESSAGE_CHECK(gradient);
+
+    context().drawFreeformGradient(*gradient, destination);
+}
+
 void RemoteGraphicsContext::drawMeshGradient(RemoteMeshGradientIdentifier identifier, const FloatRect& destination)
 {
     RefPtr gradient = resourceCache().cachedMeshGradient(identifier);
@@ -567,12 +593,12 @@ void RemoteGraphicsContext::fillRectWithColor(const FloatRect& rect, const Color
     context().fillRect(rect, color);
 }
 
-void RemoteGraphicsContext::fillRectWithGradient(const FloatRect& rect, Ref<Gradient>&& gradient)
+void RemoteGraphicsContext::fillRectWithGradient(const FloatRect& rect, Ref<const Gradient>&& gradient)
 {
     context().fillRect(rect, gradient);
 }
 
-void RemoteGraphicsContext::fillRectWithGradientAndSpaceTransform(const FloatRect& rect, Ref<Gradient>&& gradient, const AffineTransform& transform, GraphicsContext::RequiresClipToRect requiresClipToRect)
+void RemoteGraphicsContext::fillRectWithGradientAndSpaceTransform(const FloatRect& rect, Ref<const Gradient>&& gradient, const AffineTransform& transform, GraphicsContext::RequiresClipToRect requiresClipToRect)
 {
     context().fillRect(rect, gradient, transform, requiresClipToRect);
 }
@@ -761,20 +787,6 @@ void RemoteGraphicsContext::drawControlPart(Ref<ControlPart>&& part, const Float
     context().drawControlPart(part, borderRect, deviceScaleFactor, style);
     part->setOverrideControlFactory(nullptr);
 }
-
-#if USE(CG)
-
-void RemoteGraphicsContext::applyStrokePattern()
-{
-    context().applyStrokePattern();
-}
-
-void RemoteGraphicsContext::applyFillPattern()
-{
-    context().applyFillPattern();
-}
-
-#endif // USE(CG)
 
 void RemoteGraphicsContext::applyDeviceScaleFactor(float scaleFactor)
 {

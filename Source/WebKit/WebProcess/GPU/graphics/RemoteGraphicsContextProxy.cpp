@@ -140,12 +140,13 @@ void RemoteGraphicsContextProxy::save(GraphicsContextState::Purpose purpose)
     send(Messages::RemoteGraphicsContext::Save());
 }
 
-void RemoteGraphicsContextProxy::restore(GraphicsContextState::Purpose purpose)
+bool RemoteGraphicsContextProxy::restore(GraphicsContextState::Purpose purpose)
 {
     sendPendingDrawsIfNecessary();
     if (!updateStateForRestore(purpose))
-        return;
+        return false;
     send(Messages::RemoteGraphicsContext::Restore());
+    return true;
 }
 
 void RemoteGraphicsContextProxy::translate(float x, float y)
@@ -185,6 +186,22 @@ void RemoteGraphicsContextProxy::concatCTM(const AffineTransform& transform)
     if (!updateStateForConcatCTM(transform))
         return;
     send(Messages::RemoteGraphicsContext::ConcatCTM(transform));
+}
+
+void RemoteGraphicsContextProxy::saveTransform()
+{
+    sendPendingDrawsIfNecessary();
+    updateStateForSaveTransform();
+    send(Messages::RemoteGraphicsContext::SaveTransform());
+}
+
+bool RemoteGraphicsContextProxy::restoreTransform()
+{
+    sendPendingDrawsIfNecessary();
+    if (!updateStateForRestoreTransform())
+        return false;
+    send(Messages::RemoteGraphicsContext::RestoreTransform());
+    return true;
 }
 
 void RemoteGraphicsContextProxy::setLineCap(LineCap lineCap)
@@ -475,6 +492,17 @@ void RemoteGraphicsContextProxy::drawDotsForDocumentMarker(const FloatRect& rect
     send(Messages::RemoteGraphicsContext::DrawDotsForDocumentMarker(rect, style));
 }
 
+void RemoteGraphicsContextProxy::drawFreeformGradient(FreeformGradient& gradient, const FloatRect& destination)
+{
+    auto identifier = recordResourceUse(gradient);
+    if (!identifier)
+        return;
+
+    sendPendingDrawsIfNecessary();
+    appendStateChangeItemIfNecessary();
+    send(Messages::RemoteGraphicsContext::DrawFreeformGradient(*identifier, destination));
+}
+
 void RemoteGraphicsContextProxy::drawMeshGradient(MeshGradient& gradient, const FloatRect& destination)
 {
     auto identifier = recordResourceUse(gradient);
@@ -566,14 +594,14 @@ void RemoteGraphicsContextProxy::fillRect(const FloatRect& rect, const Color& co
     send(Messages::RemoteGraphicsContext::FillRectWithColor(rect, color));
 }
 
-void RemoteGraphicsContextProxy::fillRect(const FloatRect& rect, Gradient& gradient)
+void RemoteGraphicsContextProxy::fillRect(const FloatRect& rect, const Gradient& gradient)
 {
     sendPendingDrawsIfNecessary();
     appendStateChangeItemIfNecessary();
     send(Messages::RemoteGraphicsContext::FillRectWithGradient(rect, gradient));
 }
 
-void RemoteGraphicsContextProxy::fillRect(const FloatRect& rect, Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
+void RemoteGraphicsContextProxy::fillRect(const FloatRect& rect, const Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
 {
     sendPendingDrawsIfNecessary();
     appendStateChangeItemIfNecessary();
@@ -765,24 +793,6 @@ void RemoteGraphicsContextProxy::drawControlPart(ControlPart& part, const FloatR
     send(Messages::RemoteGraphicsContext::DrawControlPart(part, borderRect, deviceScaleFactor, style));
 }
 
-#if USE(CG)
-
-void RemoteGraphicsContextProxy::applyStrokePattern()
-{
-    sendPendingDrawsIfNecessary();
-    appendStateChangeItemIfNecessary();
-    send(Messages::RemoteGraphicsContext::ApplyStrokePattern());
-}
-
-void RemoteGraphicsContextProxy::applyFillPattern()
-{
-    sendPendingDrawsIfNecessary();
-    appendStateChangeItemIfNecessary();
-    send(Messages::RemoteGraphicsContext::ApplyFillPattern());
-}
-
-#endif // USE(CG)
-
 void RemoteGraphicsContextProxy::applyDeviceScaleFactor(float scaleFactor)
 {
     sendPendingDrawsIfNecessary();
@@ -881,7 +891,7 @@ bool RemoteGraphicsContextProxy::recordResourceUse(FontBase& font)
     return true;
 }
 
-std::optional<RemoteGradientIdentifier> RemoteGraphicsContextProxy::recordResourceUse(Gradient& gradient)
+std::optional<RemoteGradientIdentifier> RemoteGraphicsContextProxy::recordResourceUse(const Gradient& gradient)
 {
     if (gradient.isTransient())
         return std::nullopt;
@@ -892,6 +902,17 @@ std::optional<RemoteGradientIdentifier> RemoteGraphicsContextProxy::recordResour
     }
 
     return renderingBackend->remoteResourceCacheProxy().recordGradientUse(gradient);
+}
+
+std::optional<RemoteFreeformGradientIdentifier> RemoteGraphicsContextProxy::recordResourceUse(FreeformGradient& gradient)
+{
+    RefPtr renderingBackend = m_renderingBackend;
+    if (!renderingBackend) [[unlikely]] {
+        ASSERT_NOT_REACHED();
+        return std::nullopt;
+    }
+
+    return renderingBackend->remoteResourceCacheProxy().recordFreeformGradientUse(gradient);
 }
 
 std::optional<RemoteMeshGradientIdentifier> RemoteGraphicsContextProxy::recordResourceUse(MeshGradient& gradient)
@@ -1092,6 +1113,7 @@ void RemoteGraphicsContextProxy::abandon()
 
 // Instantiate the send() helper for the few subclass messages here to avoid listing it in the header.
 template void RemoteGraphicsContextProxy::send<Messages::RemoteSnapshotRecorder::DrawSnapshotFrame>(Messages::RemoteSnapshotRecorder::DrawSnapshotFrame&&);
+template void RemoteGraphicsContextProxy::send<Messages::RemoteSnapshotRecorder::DrawPDFPage>(Messages::RemoteSnapshotRecorder::DrawPDFPage&&);
 
 }
 

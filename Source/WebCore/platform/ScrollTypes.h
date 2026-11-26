@@ -79,7 +79,7 @@ enum class ScrollAnimationStatus : uint8_t {
 };
 
 enum class ScrollIsAnimated : bool { No, Yes };
-enum class InterruptScrollAnimation : bool { No, Yes };
+enum class InterruptScrollAnimation : uint8_t { No, Yes, ProgrammaticAnimationsOnly };
 
 enum class OverflowAnchor : bool {
     Auto,
@@ -180,6 +180,11 @@ enum class ScrollbarWidth : uint8_t {
     Auto,
     Thin,
     None
+};
+
+enum class ScrollbarPaintBehavior : uint8_t {
+    IncludeComposited = 1 << 0,
+    Snapshot = 1 << 1,
 };
 
 enum class NativeScrollbarVisibility : uint8_t {

@@ -147,7 +147,6 @@ public:
         LineBreak,
         ListBox,
         ListItem,
-        ListOutsideMarker,
         Media,
         MenuList,
         Meter,
@@ -215,7 +214,6 @@ public:
         SVGResourcePattern,
         SVGResourceRadialGradient,
         SVGRoot,
-        SVGTSpan,
         SVGText,
         SVGTextPath,
         SVGTransformableContainer,
@@ -428,7 +426,7 @@ public:
 
     void outputRenderObject(WTF::TextStream&, bool mark, int depth) const;
     void outputRenderSubTreeAndMark(WTF::TextStream&, const RenderObject* markedObject, int depth) const;
-    void outputRegionsInformation(WTF::TextStream&) const;
+    void outputFragmentInformation(WTF::TextStream&) const;
 #endif
 
     inline bool isPseudoElement() const; // Defined in RenderObjectNode.h
@@ -454,7 +452,10 @@ public:
     virtual bool isImage() const { return false; }
     bool isRenderListBox() const { return type() == Type::ListBox; }
     bool isRenderListItem() const { return type() == Type::ListItem; }
-    bool isRenderListOutsideMarker() const { return type() == Type::ListOutsideMarker; }
+    inline bool isListMarkerBox() const; // Defined in RenderObjectInlines.h
+    // An outside list marker: the inline-block with the ::marker style holding what the marker shows. It is always the
+    // direct child of its list item, never wrapped in an anonymous block, and takes no part in in-flow layout.
+    NODELETE bool isOutsideListMarker() const;
     bool isRenderMedia() const { return isRenderReplaced() && m_typeSpecificFlags.replacedFlags().contains(ReplacedFlag::IsMedia); }
     bool isRenderMenuList() const { return type() == Type::MenuList; }
     bool isRenderMeter() const { return type() == Type::Meter; }
@@ -571,8 +572,7 @@ public:
     bool isRenderSVGRect() const { return type() == Type::SVGRect; }
     bool isRenderSVGText() const { return type() == Type::SVGText; }
     bool isRenderSVGTextPath() const { return type() == Type::SVGTextPath; }
-    bool isRenderSVGTSpan() const { return type() == Type::SVGTSpan; }
-    bool isRenderSVGInline() const { return type() == Type::SVGInline || type() == Type::SVGTSpan || type() == Type::SVGTextPath; }
+    bool isRenderSVGInline() const { return type() == Type::SVGInline || type() == Type::SVGTextPath; }
     bool isRenderSVGInlineText() const { return type() == Type::SVGInlineText; }
     bool isLegacyRenderSVGImage() const { return type() == Type::LegacySVGImage; }
     bool isRenderSVGImage() const { return type() == Type::SVGImage; }
@@ -694,7 +694,6 @@ public:
     bool isExcludedFromNormalLayout() const { return m_stateBitfields.hasFlag(StateFlag::IsExcludedFromNormalLayout); }
     void setIsExcludedFromNormalLayout(bool excluded) { m_stateBitfields.setFlag(StateFlag::IsExcludedFromNormalLayout, excluded); }
     bool isExcludedAndPlacedInBorder() const { return isExcludedFromNormalLayout() && isLegend(); }
-    NODELETE bool isExcludedMarker() const;
 
     bool isYouTubeReplacement() const { return hasRareData() && rareData().isYouTubeReplacement; }
     void markIsYouTubeReplacement();

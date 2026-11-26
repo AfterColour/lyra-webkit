@@ -30,8 +30,8 @@ typealias NodeIdentifier = UInt64
 
 #if ENABLE_GPU_PROCESS_MODEL && canImport(RealityCoreDeformation, _version: 23.0.2) && canImport(ShaderGraph, _version: 159.0.3) && arch(arm64)
 import USDKit
-import DirectResource
 import RealityKit
+import _USDKit_RealityKit
 internal import Spatial
 import UniformTypeIdentifiers
 
@@ -388,7 +388,8 @@ private func makeParameters(
     for function: (any LowLevelMaterialResource.Function)?,
     renderContext: any LowLevelRenderContext,
     textureHashesAndResources: [WKBridgeTypedResourceId: (String, LowLevelTextureResource)],
-    fallbackTexture: LowLevelTextureResource
+    fallbackTexture: LowLevelTextureResource,
+    overrideTexture: LowLevelTextureResource? = nil
 ) throws -> LowLevelArgumentTable? {
     guard let function else { return nil }
     guard let argumentTableDescriptor = function.argumentTableDescriptor else { return nil }
@@ -397,7 +398,9 @@ private func makeParameters(
     // Every slot starts out as the fallback texture, so a slot the parameter mapping doesn't cover still gets one.
     var textures: [LowLevelTextureResource] = argumentTableDescriptor.textures.map({ _ in fallbackTexture })
     for parameter in parameterMapping?.textures ?? [] {
-        if let textureHashAndResource = textureHashesAndResources.values.first(where: { $0.0 == parameter.name }) {
+        if let overrideTexture {
+            textures[parameter.textureIndex] = overrideTexture
+        } else if let textureHashAndResource = textureHashesAndResources.values.first(where: { $0.0 == parameter.name }) {
             textures[parameter.textureIndex] = textureHashAndResource.1
         } else {
             // use fallback texture if no texture if found
@@ -420,6 +423,60 @@ private func makeParameters(
         descriptor: argumentTableDescriptor,
         buffers: buffers,
         textures: textures
+    )
+}
+
+private func makePortalChildQuadMaterial(
+    renderContext: any LowLevelRenderContext,
+    contentTextureIdentifier: WKBridgeTypedResourceId?,
+    textureHashesAndResources: [WKBridgeTypedResourceId: (String, LowLevelTextureResource)],
+    fallbackTexture: LowLevelTextureResource
+) throws -> WKBridgeReceiver.Material {
+    let surfaceShader = try renderContext.makeSimpleSurfaceShader(
+        descriptor: .init(
+            useTintColor: false,
+            useTexture: true,
+            outputChannel: .emissiveColor,
+            outputOpacity: true
+        )
+    )
+    let lightingFunction = renderContext.lighting.makeUnlitLightingFunction()
+    let geometryModifier = renderContext.makeDefaultGeometryModifier()
+
+    let materialResource = try renderContext.makeMaterialResource(
+        descriptor: .init(
+            geometry: geometryModifier,
+            surface: surfaceShader,
+            lighting: lightingFunction
+        )
+    )
+
+    let contentTexture = contentTextureIdentifier.flatMap { textureHashesAndResources[$0]?.1 }
+
+    return .init(
+        resource: materialResource,
+        geometryArguments: try makeParameters(
+            for: geometryModifier,
+            renderContext: renderContext,
+            textureHashesAndResources: [:],
+            fallbackTexture: fallbackTexture
+        ),
+        surfaceArguments: try makeParameters(
+            for: surfaceShader,
+            renderContext: renderContext,
+            textureHashesAndResources: [:],
+            fallbackTexture: fallbackTexture,
+            overrideTexture: contentTexture
+        ),
+        lightingArguments: try makeParameters(
+            for: lightingFunction,
+            renderContext: renderContext,
+            textureHashesAndResources: [:],
+            fallbackTexture: fallbackTexture
+        ),
+        contentTextureIndex: surfaceShader.parameterMapping?.textures.first?.textureIndex,
+        contentTextureIdentifier: contentTextureIdentifier,
+        blending: .transparent
     )
 }
 
@@ -686,6 +743,9 @@ extension WKBridgeReceiver {
         let resource: LowLevelMaterialResource
         let geometryArguments: LowLevelArgumentTable?
         let surfaceArguments: LowLevelArgumentTable?
+        let lightingArguments: LowLevelArgumentTable?
+        let contentTextureIndex: Int?
+        let contentTextureIdentifier: WKBridgeTypedResourceId?
         let blending: LowLevelMaterialResource.ShaderGraphOutput.Blending
     }
     @nonobjc
@@ -922,6 +982,16 @@ extension WKBridgeReceiver {
                 let identifier = data.identifier
                 logInfo("updateMaterial \(identifier)")
 
+                if data.materialGraph?.graphName == WKBridgePortalChildQuadGraphName {
+                    materialsAndParams[identifier] = try makePortalChildQuadMaterial(
+                        renderContext: renderContext,
+                        contentTextureIdentifier: data.portalContentTextureIdentifier,
+                        textureHashesAndResources: textureHashesAndResources,
+                        fallbackTexture: self.fallbackTexture
+                    )
+                    continue
+                }
+
                 guard let shaderGraph = ShaderGraph.fromWKDescriptor(data.materialGraph) else {
                     fatalError("No materialGraph data provided for material \(identifier)")
                 }
@@ -958,12 +1028,77 @@ extension WKBridgeReceiver {
                     resource: materialResource,
                     geometryArguments: geometryArguments,
                     surfaceArguments: surfaceArguments,
+                    lightingArguments: nil,
+                    contentTextureIndex: nil,
+                    contentTextureIdentifier: nil,
                     blending: shaderGraphOutput.blending
                 )
             }
         } catch {
             logError("updateMaterial failed \(error)")
         }
+    }
+
+    @objc(updatePortalContentTexture:texture:forceOpaque:)
+    func updatePortalContentTexture(_ identifier: WKBridgeTypedResourceId, texture: any MTLTexture, forceOpaque: Bool) -> Bool {
+        var resourceDescriptor = LowLevelTextureResource.Descriptor.from(
+            texture,
+            swizzle: MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .alpha)
+        )
+        resourceDescriptor.pixelFormat = .rgba16Float
+        resourceDescriptor.textureUsage = [.shaderRead, .shaderWrite]
+
+        let existingTexture = textureHashesAndResources[identifier]?.1
+        let needsNewTexture = existingTexture?.descriptor != resourceDescriptor
+
+        guard
+            let textureResource = needsNewTexture
+                ? (try? renderContext.makeTextureResource(descriptor: resourceDescriptor)) : existingTexture
+        else {
+            logError("could not create the portal content texture resource")
+            return false
+        }
+
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            logError("could not create the portal content command buffer")
+            return false
+        }
+
+        let outTexture = textureResource.replace(commandBuffer: commandBuffer, memoryOwner: memoryOwner)
+        var didConvert = true
+        do {
+            try appRenderer.convertPortalContent(
+                source: texture,
+                destination: outTexture,
+                isOpaque: forceOpaque,
+                commandBuffer: commandBuffer
+            )
+        } catch {
+            logError("could not convert the portal content texture: \(error)")
+            didConvert = false
+        }
+        commandBuffer.commit()
+
+        guard didConvert else { return false }
+        guard needsNewTexture else { return true }
+
+        textureHashesAndResources[identifier] = (WKBridgePortalChildQuadGraphName, textureResource)
+
+        for (materialIdentifier, material) in materialsAndParams {
+            guard
+                material.contentTextureIdentifier == identifier,
+                let index = material.contentTextureIndex,
+                let arguments = material.surfaceArguments
+            else {
+                continue
+            }
+            do {
+                try arguments.setTexture(textureResource, at: index)
+            } catch {
+                logError("failed to bind the portal content texture for \(materialIdentifier): \(error)")
+            }
+        }
+        return true
     }
 
     @objc
@@ -1023,10 +1158,12 @@ extension WKBridgeReceiver {
                     meshResourceToDeformationContext.removeValue(forKey: identifier)
                 } else {
                     guard meshData.updateType != .initial else {
-                        fatalError("An initial mesh update should have a descriptor")
+                        logError("An initial mesh update should have a descriptor")
+                        continue
                     }
                     guard let cachedMeshResource = meshResources[identifier] else {
-                        fatalError("Mesh resource should already be created from previous update")
+                        logError("Mesh resource should already be created from previous update")
+                        continue
                     }
 
                     if meshData.indexData != nil || !meshData.vertexData.isEmpty {
@@ -1116,7 +1253,7 @@ extension WKBridgeReceiver {
                                     pipeline: pipeline,
                                     geometryArguments: material.geometryArguments,
                                     surfaceArguments: material.surfaceArguments,
-                                    lightingArguments: lightingArguments,
+                                    lightingArguments: material.lightingArguments ?? lightingArguments,
                                     transform: instanceTransform,
                                     sortCategory: material.blending == .transparent ? .transparent : .opaque
                                 )
@@ -1278,7 +1415,7 @@ private func webPartsFromParts(_ parts: [LowLevelMesh.Part]) -> [WKBridgeMeshPar
     })
 }
 
-private func webUpdateTextureRequestFromTextureData(_ textureData: TextureData, hashString: String) -> WKBridgeUpdateTexture {
+private func webUpdateTextureRequestFromTextureData(_ textureData: USDPlayer.TextureData, hashString: String) -> WKBridgeUpdateTexture {
     WKBridgeUpdateTexture(
         imageAsset: .init(textureData.descriptor, data: textureData.data),
         identifier: makeTypedResourceId(
@@ -1297,7 +1434,7 @@ private func webUpdateTextureRequestFromTextureData(_ textureData: TextureData, 
     )
 }
 
-private func deformationID(from meshType: MeshData.MeshType) -> DeformationID? {
+private func deformationID(from meshType: USDPlayer.MeshData.MeshType) -> USDPlayer.DeformationID? {
     if case .deformable(let id) = meshType { return id }
     return nil
 }
@@ -1320,7 +1457,7 @@ struct DeformationOverrides {
     var vertexAdjacencies: [UInt32]?
     var vertexAdjacencyEndIndices: [UInt32]?
 
-    mutating func apply(_ update: DeformationData.Update) {
+    mutating func apply(_ update: USDPlayer.DeformationData.Update) {
         if let s = update.skinning {
             if let v = s.jointTransforms { jointTransforms = v }
             if let v = s.inverseBindPoses { inverseBindPoses = v }
@@ -1341,7 +1478,7 @@ struct DeformationOverrides {
 }
 
 private func bridgeDeformation(
-    base: DeformationData?,
+    base: USDPlayer.DeformationData?,
     overrides: DeformationOverrides?,
     rootJointIndices: [UInt32]
 ) -> WKBridgeDeformationData? {
@@ -1379,7 +1516,7 @@ private func bridgeDeformation(
 }
 
 private func webMeshFromMeshData(
-    _ meshData: MeshData,
+    _ meshData: USDPlayer.MeshData,
     deformation: WKBridgeDeformationData?
 ) -> WKBridgeUpdateMesh {
     WKBridgeUpdateMesh(
@@ -1407,7 +1544,7 @@ private func webMeshFromMeshData(
 }
 
 private func webMeshFromMeshUpdate(
-    _ update: MeshData.Update,
+    _ update: USDPlayer.MeshData.Update,
     primPath: String,
     deformation: WKBridgeDeformationData?
 ) -> WKBridgeUpdateMesh {
@@ -1440,7 +1577,7 @@ private func webMeshFromMeshUpdate(
 // when DeformationData.Update fires without an accompanying MeshData.Update.
 // Carries no mesh data — just the new joint transforms / blend weights / etc.
 private func webMeshDeformationDelta(
-    meshId: MeshID,
+    meshId: USDPlayer.MeshID,
     primPath: String,
     deformation: WKBridgeDeformationData
 ) -> WKBridgeUpdateMesh {
@@ -2363,30 +2500,30 @@ final class USDModelLoader {
     // MaterialData.assignedTextures so we can set WKBridgeUpdateTexture.hashString
     // to the parameter name that the receiver matches against `parameter.name`
     // at material processing time.
-    private var textureIdToParameterName: [TextureID: String] = [:]
+    private var textureIdToParameterName: [USDPlayer.TextureID: String] = [:]
 
     // Cached DeformationData by ID. MeshData.MeshType.deformable(DeformationID)
     // points to a DeformationData received in deformationAdditions; we hold it
     // here so subsequent mesh updates can re-use the same deformation binding.
-    private var deformationDataById: [DeformationID: DeformationData] = [:]
+    private var deformationDataById: [USDPlayer.DeformationID: USDPlayer.DeformationData] = [:]
 
     // Per-frame field-level overrides applied on top of `deformationDataById`
     // when constructing the WKBridgeDeformationData we send to the receiver.
     // DeformationData.Update fields (jointTransforms, weights, etc.) are merged
     // here so animated skeletons keep deforming on subsequent frames.
-    private var deformationOverridesById: [DeformationID: DeformationOverrides] = [:]
+    private var deformationOverridesById: [USDPlayer.DeformationID: DeformationOverrides] = [:]
 
     // Reverse lookup so a deformation update can find its mesh: needed to
     // synthesize a delta WKBridgeUpdateMesh that refreshes the receiver's GPU
     // buffers when only the deformation changed this frame (no MeshData.Update).
-    private var meshIdByDeformationId: [DeformationID: MeshID] = [:]
-    private var meshPathByDeformationId: [DeformationID: String] = [:]
+    private var meshIdByDeformationId: [USDPlayer.DeformationID: USDPlayer.MeshID] = [:]
+    private var meshPathByDeformationId: [USDPlayer.DeformationID: String] = [:]
 
     // ID → primPath maps so we can build WKBridgeTypedResourceId for removals
     // (the new public ID types do not expose a `.path` accessor).
-    private var meshIdToPath: [MeshID: String] = [:]
-    private var materialIdToPath: [MaterialID: String] = [:]
-    private var textureIdToPath: [TextureID: String] = [:]
+    private var meshIdToPath: [USDPlayer.MeshID: String] = [:]
+    private var materialIdToPath: [USDPlayer.MaterialID: String] = [:]
+    private var textureIdToPath: [USDPlayer.TextureID: String] = [:]
 
     @nonobjc
     fileprivate var time: TimeInterval = 0
@@ -2540,7 +2677,7 @@ final class USDModelLoader {
         }
 
         // ===== Phase 1: take deformation data =====
-        var dirtyDeformations: Set<DeformationID> = []
+        var dirtyDeformations: Set<USDPlayer.DeformationID> = []
         for id in frameUpdate.deformationAdditions {
             if let deformation = frameUpdate.takeDeformationAddition(id: id) {
                 deformationDataById[id] = deformation
@@ -2568,7 +2705,7 @@ final class USDModelLoader {
         }
 
         // ===== Phase 2: take material data =====
-        var materialAdditions: [MaterialData] = []
+        var materialAdditions: [USDPlayer.MaterialData] = []
         for id in frameUpdate.materialAdditions {
             if let material = frameUpdate.takeMaterialAddition(id: id) {
                 materialIdToPath[id] = material.primPath
@@ -2593,7 +2730,7 @@ final class USDModelLoader {
         }
 
         // ===== Phase 3: take texture data =====
-        var textureAdditions: [TextureData] = []
+        var textureAdditions: [USDPlayer.TextureData] = []
         for id in frameUpdate.textureAdditions {
             if let textureData = frameUpdate.takeTextureAddition(id: id) {
                 textureIdToPath[id] = textureData.assetPath
@@ -2602,8 +2739,8 @@ final class USDModelLoader {
         }
 
         // ===== Phase 4: take mesh data =====
-        var meshAdditions: [MeshData] = []
-        var meshUpdates: [MeshData.Update] = []
+        var meshAdditions: [USDPlayer.MeshData] = []
+        var meshUpdates: [USDPlayer.MeshData.Update] = []
         for id in frameUpdate.meshAdditions {
             if let mesh = frameUpdate.takeMeshAddition(id: id) {
                 meshIdToPath[id] = mesh.primPath
@@ -2667,11 +2804,11 @@ final class USDModelLoader {
         meshRemovalIds: [WKBridgeTypedResourceId],
         materialRemovalIds: [WKBridgeTypedResourceId],
         textureRemovalIds: [WKBridgeTypedResourceId],
-        textureAdditions: [TextureData],
-        materialAdditions: [MaterialData],
-        meshAdditions: [MeshData],
-        meshUpdates: [MeshData.Update],
-        dirtyDeformations: Set<DeformationID>
+        textureAdditions: [USDPlayer.TextureData],
+        materialAdditions: [USDPlayer.MaterialData],
+        meshAdditions: [USDPlayer.MeshData],
+        meshUpdates: [USDPlayer.MeshData.Update],
+        dirtyDeformations: Set<USDPlayer.DeformationID>
     ) {
         // ===== Dispatch to receiver in dependency order =====
         // (removals → textures → materials → meshes)
@@ -2698,7 +2835,8 @@ final class USDModelLoader {
                         uuid: makeUUID(from: material.id.description),
                         path: material.primPath,
                         hashValue: material.id.hashValue
-                    )
+                    ),
+                    portalContentTextureIdentifier: nil
                 )
             }
         )
@@ -2706,7 +2844,7 @@ final class USDModelLoader {
         let stageForMeshUpdates = self.stage
         // Track which mesh IDs already get a real mesh update this frame so we
         // don't duplicate them when synthesizing per-deformation deltas below.
-        var meshesAlreadyDispatched: Set<MeshID> = []
+        var meshesAlreadyDispatched: Set<USDPlayer.MeshID> = []
 
         let meshAdditionRequests = meshAdditions.map { meshData -> WKBridgeUpdateMesh in
             meshesAlreadyDispatched.insert(meshData.id)
@@ -2762,7 +2900,8 @@ final class USDModelLoader {
         self.objcLoader.updateMesh(webRequest: meshAdditionRequests + meshUpdateRequests + synthesizedRequests)
     }
 
-    private func bridgeDeformationFor(meshType: MeshData.MeshType, primPath: String, stage: USDStage?) -> WKBridgeDeformationData? {
+    private func bridgeDeformationFor(meshType: USDPlayer.MeshData.MeshType, primPath: String, stage: USDStage?) -> WKBridgeDeformationData?
+    {
         guard let did = deformationID(from: meshType) else { return nil }
         let base = deformationDataById[did]
         let rootIndices = resolveRootJointIndices(
@@ -3050,6 +3189,11 @@ extension WKBridgeReceiver {
 
     @objc(updateTexture:)
     func updateTexture(_ data: [WKBridgeUpdateTexture]) {
+    }
+
+    @objc(updatePortalContentTexture:texture:forceOpaque:)
+    func updatePortalContentTexture(_ identifier: WKBridgeTypedResourceId, texture: any MTLTexture, forceOpaque: Bool) -> Bool {
+        false
     }
 
     @objc(updateMaterial:)

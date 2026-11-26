@@ -264,6 +264,7 @@ public:
 
     struct PortQueuedMessage {
         WebExtensionMessage message;
+        WebExtensionContentWorldType sourceContentWorldType { WebExtensionContentWorldType::Main };
         std::optional<WebPageProxyIdentifier> sendingPageProxyIdentifier;
         bool userGesture { false };
     };
@@ -709,6 +710,7 @@ public:
     void addPopupPage(WebPageProxy&, WebExtensionAction&);
 
     void enumerateExtensionPages(NOESCAPE const Function<void(WebPageProxy&, bool& stop)>&);
+    std::optional<WebViewPurpose> purposeOfExtensionPage(WebPageProxyIdentifier) const;
 
     WebViewClass *relatedWebView();
     String processDisplayName();
@@ -963,7 +965,7 @@ private:
     void bookmarksSearch(std::optional<String> query, std::optional<String> url, std::optional<String> title, CompletionHandler<void(std::expected<Vector<WebExtensionBookmarkParameters>, WebExtensionError>&&)>&&);
     void bookmarksUpdate(const WebExtensionBookmarkChanges&, CompletionHandler<void(std::expected<WebExtensionBookmarkParameters, WebExtensionError>&&)>&&);
     void bookmarksMove(const WebExtensionBookmarkChanges&, CompletionHandler<void(std::expected<WebExtensionBookmarkParameters, WebExtensionError>&&)>&&);
-    void bookmarksRemove(const String& bookmarkIdentifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void bookmarksRemove(const Vector<String>& bookmarkIdentifiers, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void bookmarksRemoveTree(const String& bookmarkIdentifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
 #endif // ENABLE(WK_WEB_EXTENSIONS_BOOKMARKS)
 
@@ -1063,7 +1065,7 @@ private:
     bool isPortConnected(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, WebExtensionPortChannelIdentifier);
     void clearQueuedPortMessages(WebExtensionContentWorldType, WebExtensionPortChannelIdentifier);
     Vector<PortQueuedMessage> portQueuedMessages(WebExtensionContentWorldType, WebExtensionPortChannelIdentifier);
-    void firePortMessageEventsIfNeeded(WebExtensionContentWorldType, std::optional<WebPageProxyIdentifier>, WebExtensionPortChannelIdentifier, const WebExtensionMessage&, bool userGesture);
+    void firePortMessageEventsIfNeeded(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, std::optional<WebPageProxyIdentifier>, WebExtensionPortChannelIdentifier, const WebExtensionMessage&, bool userGesture);
     void fireQueuedPortMessageEventsIfNeeded(WebExtensionContentWorldType, WebExtensionPortChannelIdentifier);
     void sendQueuedNativePortMessagesIfNeeded(WebExtensionPortChannelIdentifier);
     void firePortDisconnectEventIfNeeded(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, WebExtensionPortChannelIdentifier);

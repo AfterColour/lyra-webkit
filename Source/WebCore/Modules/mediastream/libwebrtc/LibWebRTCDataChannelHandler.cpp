@@ -32,6 +32,7 @@
 #include "LibWebRTCUtils.h"
 #include "RTCDataChannel.h"
 #include "RTCError.h"
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -53,7 +54,7 @@ webrtc::DataChannelInit LibWebRTCDataChannelHandler::fromRTCDataChannelInit(cons
         init.maxRetransmitTime = *options.maxPacketLifeTime;
     if (options.maxRetransmits)
         init.maxRetransmits = *options.maxRetransmits;
-    init.protocol = options.protocol.utf8().toStdString();
+    init.protocol = makeUTF8CString(options.protocol).toStdString();
     init.negotiated = options.negotiated;
     if (options.id)
         init.id = *options.id;
@@ -105,7 +106,7 @@ void LibWebRTCDataChannelHandler::setClient(RTCDataChannelHandlerClient& client,
     m_client = client;
     m_contextIdentifier = contextIdentifier;
 
-    for (auto& message : m_bufferedMessages) {
+    for (auto& message : borrow(m_bufferedMessages)) {
         switchOn(message, [&](Ref<FragmentedSharedBuffer>& data) {
             Ref contiguousData = data->makeContiguous();
             client.didReceiveRawData(contiguousData->span());

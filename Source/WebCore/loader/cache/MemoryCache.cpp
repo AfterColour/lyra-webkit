@@ -42,6 +42,7 @@
 #include "WorkerThread.h"
 #include <pal/Logging.h>
 #include <stdio.h>
+#include <wtf/Borrow.h>
 #include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SetForScope.h>
@@ -134,7 +135,7 @@ bool MemoryCache::add(CachedResource& resource)
     
     resourceAccessed(resource);
 
-    LOG(ResourceLoading, "MemoryCache::add Added '%.255s', resource %p\n", resource.url().string().utf8(), &resource);
+    LOG(ResourceLoading, "MemoryCache::add Added '%.255s', resource %p\n", makeUTF8CString(resource.url().string()), &resource);
     return true;
 }
 
@@ -197,7 +198,7 @@ CachedResource* MemoryCache::resourceForRequest(const ResourceRequest& request, 
 
 CachedResource* MemoryCache::resourceForRequestImpl(const ResourceRequest& request, CachedResourceMap& resources)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     URL url = removeFragmentIdentifierIfNeeded(request.url());
 
     auto key = std::make_pair(WTF::move(url), request.cachePartition());
@@ -235,11 +236,11 @@ void MemoryCache::forEachResource(NOESCAPE const Function<void(CachedResource&)>
 {
     RELEASE_ASSERT(isMainThread());
     Vector<CachedResourceHandle<CachedResource>> allResources;
-    for (auto& lruList : m_allResources) {
+    for (auto& lruList : borrow(m_allResources)) {
         allResources.reserveCapacity(allResources.size() + lruList->computeSize());
         allResources.appendRange(lruList->begin(), lruList->end());
     }
-    for (auto& resource : allResources) {
+    for (auto& resource : borrow(allResources)) {
         if (RefPtr resourceHandle = resource)
             function(*resourceHandle);
     }
@@ -296,7 +297,7 @@ void MemoryCache::pruneLiveResourcesToSize(unsigned targetSize, bool shouldDestr
     while (it != m_liveDecodedResources.end()) {
         RefPtr current = *it;
 
-        LOG(ResourceLoading, " live resource %p %.255s - loaded %d, decodedSize %u", current.get(), current->url().string().utf8(), current->isLoaded(), current->decodedSize());
+        LOG(ResourceLoading, " live resource %p %.255s - loaded %d, decodedSize %u", current.get(), makeUTF8CString(current->url().string()), current->isLoaded(), current->decodedSize());
 
         // Increment the iterator now because the call to destroyDecodedData() below
         // may cause a call to ListHashSet::remove() and invalidate the current
@@ -355,13 +356,13 @@ void MemoryCache::pruneDeadResourcesToSize(unsigned targetSize)
     for (int i = m_allResources.size() - 1; i >= 0; i--) {
         // Make a copy of the LRUList first (and ref the resources) as calling
         // destroyDecodedData() can alter the LRUList.
-        auto lruList = copyToVector(*m_allResources[i]);
+        auto lruList = copyToVector(*borrow(m_allResources)[i]);
 
         LOG(ResourceLoading, " lru list (size %zu) - flushing stage", lruList.size());
 
         // First flush all the decoded data in this queue.
         // Remove from the head, since this is the least frequently accessed of the objects.
-        for (auto& weakResource : lruList) {
+        for (auto& weakResource : borrow(lruList)) {
             RefPtr resource = weakResource;
             if (!resource)
                 continue;
@@ -388,7 +389,7 @@ void MemoryCache::pruneDeadResourcesToSize(unsigned targetSize)
 
         // Now evict objects from this list.
         // Remove from the head, since this is the least frequently accessed of the objects.
-        for (auto& weakResource : lruList) {
+        for (auto& weakResource : borrow(lruList)) {
             RefPtr resource = weakResource;
             if (!resource)
                 continue;
@@ -406,7 +407,7 @@ void MemoryCache::pruneDeadResourcesToSize(unsigned targetSize)
             
         // Shrink the vector back down so we don't waste time inspecting
         // empty LRU lists on future prunes.
-        if (!m_allResources[i]->isEmptyIgnoringNullReferences())
+        if (!borrow(m_allResources)[i]->computeIsEmpty())
             canShrinkLRULists = false;
         else if (canShrinkLRULists)
             m_allResources.shrink(i);
@@ -428,7 +429,7 @@ void MemoryCache::remove(CachedResource& resource)
     RELEASE_ASSERT(isMainThread());
     RefPtr protectedResource { resource };
 
-    LOG(ResourceLoading, "Evicting resource %p for '%.255s' from cache", &resource, resource.url().string().utf8());
+    LOG(ResourceLoading, "Evicting resource %p for '%.255s' from cache", &resource, makeUTF8CString(resource.url().string()));
     // The resource may have already been removed by someone other than our caller,
     // who needed a fresh copy for a reload. See <http://bugs.webkit.org/show_bug.cgi?id=12479#c6>.
     if (auto* resources = sessionResourceMap(resource.sessionID())) {
@@ -548,7 +549,7 @@ void MemoryCache::removeResourcesWithOrigin(const SecurityOrigin& origin, const 
         }
     }
 
-    for (auto& weakResource : resourcesWithOrigin) {
+    for (auto& weakResource : borrow(resourcesWithOrigin)) {
         if (RefPtr resource = weakResource)
             remove(*resource);
     }
@@ -596,7 +597,7 @@ void MemoryCache::removeResourcesWithOrigins(PAL::SessionID sessionID, const Has
             resourcesToRemove.append(resource);
     }
 
-    for (auto& weakResource : resourcesToRemove) {
+    for (auto& weakResource : borrow(resourcesToRemove)) {
         if (RefPtr resource = weakResource)
             remove(*resource);
     }
@@ -845,7 +846,7 @@ void MemoryCache::dumpLRULists(bool includeLive) const
         WTFLogAlways("\nList %d:\n", i);
         for (Ref resource : *m_allResources[i]) {
             if (includeLive || !resource->hasClients())
-                SAFE_WTFLOGALWAYS("  %p %.255s %.1fK, %.1fK, accesses: %u, clients: %d\n", resource.ptr(), resource->url().string().utf8(), resource->decodedSize() / 1024.0f, (resource->encodedSize() + resource->overheadSize()) / 1024.0f, resource->accessCount(), resource->numberOfClients());
+                SAFE_WTFLOGALWAYS("  %p %.255s %.1fK, %.1fK, accesses: %u, clients: %d\n", resource.ptr(), makeUTF8CString(resource->url().string()), resource->decodedSize() / 1024.0f, (resource->encodedSize() + resource->overheadSize()) / 1024.0f, resource->accessCount(), resource->numberOfClients());
         }
     }
 }

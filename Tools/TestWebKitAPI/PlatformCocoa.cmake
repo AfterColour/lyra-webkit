@@ -55,15 +55,12 @@ set(_test_swift_resp "${CMAKE_BINARY_DIR}/DerivedSources/TestWebKitAPI/platform-
 _webkit_generate_platform_swift_args(TestWebKitAPI "${_test_swift_resp}")
 add_custom_target(TestWebKitAPISwiftArgs DEPENDS "${_test_swift_resp}")
 
-# Swift flags for all Test* targets.
-_WEBKIT_COMPUTE_SWIFT_SHARED_CLANG_FLAGS(_test_swift_cc_flags)
-
+# Swift flags for all Test* targets. The shared importer options come first so they reuse WebKit's SDK modules.
 set(_testwebkitapi_swiftmodule_dir "${CMAKE_CURRENT_BINARY_DIR}/SwiftModules")
-set(_testwebkitapi_swift_options
-    ${WEBKIT_SWIFT_CXX_INTEROP_FLAGS}
+_WEBKIT_SWIFT_SHARED_IMPORTER_OPTIONS(_testwebkitapi_swift_options "${_test_swift_resp}" ON)
+list(APPEND _testwebkitapi_swift_options
     "-D ENABLE_CXX_INTEROP"
     -no-verify-emitted-module-interface
-    "@${_test_swift_resp}"
     -F${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
     "-Xcc -I${CMAKE_BINARY_DIR}"
     "-Xcc -I${TESTWEBKITAPI_DIR}"
@@ -72,20 +69,16 @@ set(_testwebkitapi_swift_options
     "-Xcc -I${ICU_INCLUDE_DIRS}"
 
     "-I${_testwebkitapi_swiftmodule_dir}"
-)
-if (CMAKE_Swift_COMPILER_TARGET)
-    list(APPEND _testwebkitapi_swift_options "-clang-target ${CMAKE_Swift_COMPILER_TARGET}")
-endif ()
 
+    # WTF's Swift module, which shadows the wtf Clang module.
+    "-I$<TARGET_PROPERTY:WTF,BINARY_DIR>"
+)
 # @Test and @Suite expand through libTestingMacros, in a `testing` subdirectory
 # swiftc does not search on its own. WebKitXcodeSDK.cmake finds the plugin from
 # the toolchain that built the Testing.framework staged above.
 if (SWIFT_TESTING_PLUGIN_FLAGS)
     list(APPEND _testwebkitapi_swift_options "${SWIFT_TESTING_PLUGIN_FLAGS}")
 endif ()
-foreach (_f IN LISTS _test_swift_cc_flags)
-    list(APPEND _testwebkitapi_swift_options "-Xcc ${_f}")
-endforeach ()
 
 macro(WEBKIT_TEST_ENABLE_SWIFT _target)
     target_sources(${_target} PRIVATE
@@ -226,6 +219,7 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/MediaRecorderPrivateWriterTests.cpp
     Tests/WebCore/cocoa/MediaSamplesDecoderTests.mm
     Tests/WebCore/cocoa/PaymentSummaryItemsCocoa.mm
+    Tests/WebCore/cocoa/PlanarImageConverterCVTests.mm
     Tests/WebCore/cocoa/PrivateClickMeasurementCocoa.mm
     Tests/WebCore/cocoa/ResourceMonitor.mm
     Tests/WebCore/cocoa/ScrollbarWidthCrash.mm
@@ -236,6 +230,8 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/TestGraphicsContextGLCocoa.mm
     Tests/WebCore/cocoa/TestUTIRegistry.cpp
     Tests/WebCore/cocoa/TestUTIUtilities.cpp
+    Tests/WebCore/cocoa/VideoFrameLibWebRTCTests.mm
+    Tests/WebCore/cocoa/VideoMediaSampleRendererTests.mm
     Tests/WebCore/cocoa/WebCoreDecompressionSessionTests.mm
     Tests/WebCore/cocoa/WebCoreNSURLSession.mm
     Tests/WebCore/cocoa/XMLParsing.mm
@@ -320,6 +316,8 @@ list(APPEND TestWebKit_SOURCES
     Helpers/cocoa/UtilitiesCocoa.mm
     Helpers/cocoa/WebExtensionUtilities.mm
     Helpers/cocoa/WebTransportServer.mm
+
+    Helpers/cocoa/HTTPServer/TestCertificates.mm
 
     Helpers/mac/GamepadMappings/GoogleStadia.mm
     Helpers/mac/GamepadMappings/LogitechF310.mm
@@ -407,7 +405,6 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/SmartLists.mm
     Tests/WebKit/WKWebView/SpatialAudioExperience.mm
     Tests/WebKit/WKWebView/WKBackForwardListTests.mm
-    Tests/WebKit/WKWebView/WKWebExtensionAPILocalization.mm
     Tests/WebKit/WKWebView/WKWebViewLogging.mm
     Tests/WebKit/WKWebView/WKWebViewSpatialTrackingLabels.mm
     Tests/WebKit/WKWebView/WebRTC.mm
@@ -456,8 +453,6 @@ if (WEBKIT_PLATFORM_MAC)
     )
 else ()
     list(APPEND TestWebKit_SOURCES
-        Helpers/cocoa/TestContextMenuDriver.mm
-
         Helpers/ios/DragAndDropSimulatorIOS.mm
         Helpers/ios/PreferredContentMode.mm
         Helpers/ios/TestUIMenuBuilder.mm
@@ -585,6 +580,7 @@ if (WEBKIT_PLATFORM_MAC)
 else ()
     list(APPEND TestWebKit_LIBRARIES
         "-framework AVKit"
+        "-framework CoreLocation"
         "-framework GameController"
         "-framework MobileCoreServices"
         "-framework PDFKit"
@@ -615,7 +611,6 @@ endif ()
 
 set_source_files_properties(
     Helpers/cocoa/WebExtensionUtilities.mm
-    Tests/WebKit/WKWebView/WKWebExtensionAPILocalization.mm
     PROPERTIES
     COMPILE_FLAGS "-fobjc-arc -include ${CMAKE_CURRENT_SOURCE_DIR}/Helpers/TestWebKitAPIPrefix.h"
     SKIP_PRECOMPILE_HEADERS ON)
@@ -670,6 +665,10 @@ if (ENABLE_WEBGPU)
         Tests/WGSL/MetalCompilationTests.mm
         Tests/WGSL/TypeCheckingTests.mm
 
+        Tests/WebGPU/CAPIHandleTests.cpp
+        Tests/WebGPU/DeviceLostTests.cpp
+        Tests/WebGPU/FutureTests.cpp
+        Tests/WebGPU/InstanceDestroyTests.cpp
         Tests/WebGPU/UncapturedErrorCallbackTests.cpp
     )
 
@@ -734,7 +733,6 @@ endmacro()
 add_library(TestWTFLibrary OBJECT
     ${TESTWEBKITAPI_DIR}/TestWTFLibrary/SwiftCxxInteropTestbed.cpp
     ${TESTWEBKITAPI_DIR}/TestWTFLibrary/TestWTFLibrary.swift
-    ${TESTWEBKITAPI_DIR}/Helpers/WTFCompletionHandler+Extras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/WTFExpected+Extras.swift
 )
 WEBKIT_TEST_SWIFT_HELPER_LIBRARY(TestWTFLibrary TestWTF)
@@ -746,7 +744,6 @@ list(APPEND TestWTF_SOURCES
 add_library(TestWebKitAPILibrary OBJECT
     ${TESTWEBKITAPI_DIR}/TestWebKitAPILibrary/TestWebKitAPILibrary.swift
 
-    ${TESTWEBKITAPI_DIR}/Helpers/WTFCompletionHandler+Extras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/WTFExpected+Extras.swift
 
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/AppKit+Extras.swift
@@ -773,6 +770,7 @@ add_library(TestWebKitAPILibrary OBJECT
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/StdLibExtras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/SwiftUI+Extras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/TestCocoaImageUtilities.swift
+    ${TESTWEBKITAPI_DIR}/Helpers/cocoa/TestContextMenuDriver.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/TestPDFDocument.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/WebExtensionUtilities.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/WebPage+Extras.swift
@@ -801,6 +799,8 @@ webkit_target_add_swift_options(TestWebKitAPILibrary
 foreach (_target IN ITEMS TestWTF TestWebKit TestWebKitAPILibrary)
     WEBKIT_RAISE_SWIFT_NINJA_PRIORITY(${_target} 6)
 endforeach ()
+# TestWebKit's compile steps are the slowest of any target nothing depends on so start them before the others.
+WEBKIT_RAISE_CXX_NINJA_PRIORITY(TestWebKit 4)
 
 webkit_target_add_swift_options(TestWebKit "-Xcc -I${CMAKE_SOURCE_DIR}/Source")
 
@@ -816,6 +816,7 @@ list(APPEND TestWebKit_SOURCES
     "Tests/WebKit/WebPage/Mac Touch Support Tests/RefreshControlMacTouchSupportTests.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/SiteIsolationMacTouchSupportTests.swift"
 
+    Tests/WebKit/WKWebView/Challenge.swift
     Tests/WebKit/WKWebView/CodingTests.swift
     Tests/WebKit/WKWebView/ContentAutoSizing.swift
     Tests/WebKit/WKWebView/CrossOriginOpenerPolicyAboutBlankTests.swift
@@ -832,6 +833,7 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/SiteIsolationBackForwardTests.swift
     Tests/WebKit/WKWebView/SiteIsolationBrowsingContextGroupTests.swift
     Tests/WebKit/WKWebView/SiteIsolationContentsOfAllFramesTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationContextMenuInteractionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationCookieTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDataDetectionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDragAndDropTests.swift
@@ -865,17 +867,28 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/TimeZoneOverride.swift
     Tests/WebKit/WKWebView/ViewportFitEdges.swift
     Tests/WebKit/WKWebView/WKBackForwardListTests.swift
+    Tests/WebKit/WKWebView/WKContentViewSelectorContractTests.swift
+    Tests/WebKit/WKWebView/WKWebExtension.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIAction.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIAlarms.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPICommands.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPICookies.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIDOM.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIDeclarativeNetRequest.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPIDevTools.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIEvent.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIExtension.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPIExtensionTypes.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPILocalization.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPIMenus.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPINamespace.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPINotifications.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIOffscreen.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIPermissions.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPIRuntime.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPIScripting.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPIStorage.swift
+    Tests/WebKit/WKWebView/WKWebExtensionAPITabs.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPITest.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIWebNavigation.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIWebRequest.swift
@@ -889,6 +902,7 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/WKWebExtensionWindow.swift
     Tests/WebKit/WKWebView/WKWebViewHitTestTests.swift
     Tests/WebKit/WKWebView/WKWebViewSwiftOverlayTests.swift
+    Tests/WebKit/WKWebView/WebAutomationWebExtensionPages.swift
 
     Tests/WebKit/WebPage/ControlledByExternalAgent.swift
     Tests/WebKit/WebPage/EditingFontSizeTests.swift
@@ -1117,8 +1131,8 @@ add_dependencies(TestWebKit TestWebKitAPIWebProcessPlugIn)
 # For a non-.app executable, NSBundle.mainBundle is the directory containing
 # the binary, so the .bundle must sit next to the test executables.
 # Directory structure under Resources/cocoa/ is preserved -- some tests
-# (e.g. WKWebExtension.mm) load entire subdirectories as nested bundles via
-# URLForResource:withExtension:@"", which requires web-extension/, *.appex/,
+# (e.g. WKWebExtension.swift) load entire subdirectories as nested bundles via
+# url(forResource:withExtension: ""), which requires web-extension/, *.appex/,
 # and *.mlmodelc/ to retain their layout.
 set(_resources_bundle_dir "${_twkapi_main_bundle_resources_dir}/TestWebKitAPIResources.bundle")
 if (WEBKIT_SDK_IS_MACOS)

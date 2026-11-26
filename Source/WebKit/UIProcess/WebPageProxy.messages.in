@@ -46,6 +46,9 @@ messages -> WebPageProxy {
     SetRenderTreeSize(uint64_t treeSize)
     SetIsResizable(bool isResizable)
     SetWindowFrameIPC(WebCore::FloatRect windowFrame)
+#if ENABLE(DOCUMENT_PIP)
+    [EnabledBy=DocumentPictureInPictureAPIEnabled] StartDocumentPictureInPictureWindowDrag()
+#endif
     GetWindowFrame() -> (WebCore::FloatRect windowFrame) Synchronous
     ScreenToRootView(WebCore::IntPoint screenPoint) -> (WebCore::IntPoint windowPoint) Synchronous
     RootViewPointToScreen(WebCore::IntPoint rect) -> (WebCore::IntPoint viewPoint) Synchronous
@@ -571,7 +574,7 @@ messages -> WebPageProxy {
 #if PLATFORM(IOS_FAMILY)
     [EnabledBy=AttachmentElementEnabled] WritePromisedAttachmentToPasteboard(struct WebCore::PromisedAttachmentInfo info, String authorizationToken)
 #endif
-    [EnabledBy=AttachmentElementEnabled] RequestAttachmentIcon(String identifier, String contentType, String path, String title, WebCore::FloatSize size)
+    [EnabledBy=AttachmentElementEnabled] RequestAttachmentIcon(String identifier, String contentType, String fileExtension, String title, WebCore::FloatSize size)
 #endif
 
 #if ENABLE(SPEECH_SYNTHESIS)
@@ -713,5 +716,6 @@ messages -> WebPageProxy {
 
     DidCacheBackForwardItem(WebCore::BackForwardItemIdentifier itemID) -> (bool success)
     DidEvictBackForwardItem(WebCore::BackForwardItemIdentifier itemID)
+    DidEvictBackForwardFrameItem(WebCore::BackForwardFrameItemIdentifier frameItemID)
     DidTakeBackForwardItemForRestoration(WebCore::BackForwardItemIdentifier itemID)
 }

@@ -174,7 +174,7 @@ void TestInvocation::loadTestInCrossOriginIframe()
         "<script>"
         "    testRunner.dumpChildFramesAsText()"
         "</script>"
-        "<iframe src=\""_s, url.utf8().span(), "\" style=\"position:absolute; top:0; left:0; width:100%; height:100%; border:0\">"_s));
+        "<iframe src=\""_s, makeUTF8CString(url).span(), "\" style=\"position:absolute; top:0; left:0; width:100%; height:100%; border:0\">"_s));
     WKPageLoadHTMLString(TestController::singleton().mainWebView()->page(), htmlString.get(), baseURL.get());
 }
 
@@ -361,6 +361,9 @@ void TestInvocation::dumpResults()
     if (m_options.enhancedSecurityEnabled() && !testController.isEnhancedSecurity())
         m_textOutput.append("FAIL: Enhanced Security was requested for this test but is not enabled in the web process\n"_s);
 
+    if (m_shouldDumpBackForwardListsForAllWindows)
+        m_textOutput.append(testController.dumpBackForwardListsForAllPages());
+
     if (!m_savedResourceLoadCallbacks.isEmpty()) {
         m_textOutput.append(m_savedResourceLoadCallbacks.toString());
         m_savedResourceLoadCallbacks.clear();
@@ -375,7 +378,7 @@ void TestInvocation::dumpResults()
     if (m_textOutput.hasOverflowed())
         dump("text output overflowed"_s);
     else if (m_textOutput.length() || !m_audioResult)
-        dump(m_textOutput.toString().utf8());
+        dump(makeUTF8CString(m_textOutput.toString()));
     else
         dumpAudio(m_audioResult.get());
 
@@ -1061,6 +1064,9 @@ WKRetainPtr<WKTypeRef> TestInvocation::didReceiveSynchronousMessageFromInjectedB
     if (WKStringIsEqualToUTF8CString(messageName, "DidLoadNonAppInitiatedRequest"))
         return adoptWK(WKBooleanCreate(TestController::singleton().didLoadNonAppInitiatedRequest()));
 
+    if (WKStringIsEqualToUTF8CString(messageName, "IsDisplayCaptureCapabilityActive"))
+        return adoptWK(WKBooleanCreate(WKPageIsDisplayCaptureCapabilityActiveForTesting(TestController::singleton().mainWebView()->page())));
+
     if (WKStringIsEqualToUTF8CString(messageName, "SetStatisticsGrandfathered")) {
         auto messageBodyDictionary = dictionaryValue(messageBody);
         auto hostName = stringValue(messageBodyDictionary, "HostName");
@@ -1424,9 +1430,6 @@ WKRetainPtr<WKTypeRef> TestInvocation::didReceiveSynchronousMessageFromInjectedB
         m_shouldDumpBackForwardListsForAllWindows = true;
         return nullptr;
     }
-
-    if (WKStringIsEqualToUTF8CString(messageName, "ShouldDumpBackForwardListsForAllWindows"))
-        return adoptWK(WKBooleanCreate(m_shouldDumpBackForwardListsForAllWindows));
 
     if (WKStringIsEqualToUTF8CString(messageName, "DumpChildFrameScrollPositions")) {
         m_shouldDumpAllFrameScrollPositions = true;

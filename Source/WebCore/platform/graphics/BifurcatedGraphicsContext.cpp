@@ -76,13 +76,14 @@ void BifurcatedGraphicsContext::save(GraphicsContextState::Purpose purpose)
     VERIFY_STATE_SYNCHRONIZATION();
 }
 
-void BifurcatedGraphicsContext::restore(GraphicsContextState::Purpose purpose)
+bool BifurcatedGraphicsContext::restore(GraphicsContextState::Purpose purpose)
 {
-    GraphicsContext::restore(purpose);
+    bool restored = GraphicsContext::restore(purpose);
     m_primaryContext.restore(purpose);
     m_secondaryContext.restore(purpose);
 
     VERIFY_STATE_SYNCHRONIZATION();
+    return restored;
 }
 
 void BifurcatedGraphicsContext::drawRect(const FloatRect& rect, float borderThickness)
@@ -111,26 +112,6 @@ void BifurcatedGraphicsContext::drawEllipse(const FloatRect& rect)
 
     VERIFY_STATE_SYNCHRONIZATION();
 }
-
-#if USE(CG)
-void BifurcatedGraphicsContext::applyStrokePattern()
-{
-    updatePlatformContextStateIfNeeded();
-    m_primaryContext.applyStrokePattern();
-    m_secondaryContext.applyStrokePattern();
-
-    VERIFY_STATE_SYNCHRONIZATION();
-}
-
-void BifurcatedGraphicsContext::applyFillPattern()
-{
-    updatePlatformContextStateIfNeeded();
-    m_primaryContext.applyFillPattern();
-    m_secondaryContext.applyFillPattern();
-
-    VERIFY_STATE_SYNCHRONIZATION();
-}
-#endif
 
 void BifurcatedGraphicsContext::drawPath(const Path& path)
 {
@@ -222,7 +203,7 @@ void BifurcatedGraphicsContext::fillRect(const FloatRect& rect, const Color& col
     VERIFY_STATE_SYNCHRONIZATION();
 }
 
-void BifurcatedGraphicsContext::fillRect(const FloatRect& rect, Gradient& gradient)
+void BifurcatedGraphicsContext::fillRect(const FloatRect& rect, const Gradient& gradient)
 {
     updatePlatformContextStateIfNeeded();
     m_primaryContext.fillRect(rect, gradient);
@@ -231,7 +212,7 @@ void BifurcatedGraphicsContext::fillRect(const FloatRect& rect, Gradient& gradie
     VERIFY_STATE_SYNCHRONIZATION();
 }
 
-void BifurcatedGraphicsContext::fillRect(const FloatRect& rect, Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
+void BifurcatedGraphicsContext::fillRect(const FloatRect& rect, const Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
 {
     updatePlatformContextStateIfNeeded();
     m_primaryContext.fillRect(rect, gradient, gradientSpaceTransform, requiresClipToRect);
@@ -513,6 +494,23 @@ void BifurcatedGraphicsContext::setCTM(const AffineTransform& transform)
     VERIFY_STATE_SYNCHRONIZATION();
 }
 
+void BifurcatedGraphicsContext::saveTransform()
+{
+    m_primaryContext.saveTransform();
+    m_secondaryContext.saveTransform();
+
+    VERIFY_STATE_SYNCHRONIZATION();
+}
+
+bool BifurcatedGraphicsContext::restoreTransform()
+{
+    bool restored = m_primaryContext.restoreTransform();
+    m_secondaryContext.restoreTransform();
+
+    VERIFY_STATE_SYNCHRONIZATION();
+    return restored;
+}
+
 AffineTransform BifurcatedGraphicsContext::getCTM(IncludeDeviceScale includeDeviceScale) const
 {
     return m_primaryContext.getCTM(includeDeviceScale);
@@ -597,6 +595,15 @@ void BifurcatedGraphicsContext::drawDotsForDocumentMarker(const FloatRect& rect,
     updatePlatformContextStateIfNeeded();
     m_primaryContext.drawDotsForDocumentMarker(rect, markerStyle);
     m_secondaryContext.drawDotsForDocumentMarker(rect, markerStyle);
+
+    VERIFY_STATE_SYNCHRONIZATION();
+}
+
+void BifurcatedGraphicsContext::drawFreeformGradient(FreeformGradient& gradient, const FloatRect& destination)
+{
+    updatePlatformContextStateIfNeeded();
+    m_primaryContext.drawFreeformGradient(gradient, destination);
+    m_secondaryContext.drawFreeformGradient(gradient, destination);
 
     VERIFY_STATE_SYNCHRONIZATION();
 }

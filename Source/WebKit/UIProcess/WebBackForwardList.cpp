@@ -777,7 +777,7 @@ Ref<FrameState> WebBackForwardList::completeFrameStateForNavigation(Ref<FrameSta
 void WebBackForwardList::backForwardAddItem(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState)
 {
     if (RefPtr webPageProxy = m_page.get())
-        backForwardAddItemShared(connection, WTF::move(navigatedFrameState), webPageProxy->didLoadWebArchive() ? LoadedWebArchive::Yes : LoadedWebArchive::No, protect(webPageProxy->browsingContextGroup()));
+        backForwardAddItemShared(connection, WTF::move(navigatedFrameState), protect(webPageProxy->browsingContextGroup()));
 }
 
 static constexpr unsigned maxFrameStateDepthForMessageCheck = WebCore::Page::maxFrameDepth;
@@ -808,7 +808,7 @@ static bool messageCheckItemURLs(Ref<FrameState>& frameState, Ref<WebProcessProx
     return true;
 }
 
-void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, LoadedWebArchive loadedWebArchive, BrowsingContextGroup& browsingContextGroup)
+void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, BrowsingContextGroup& browsingContextGroup)
 {
     Ref process = WebProcessProxy::fromConnection(connection);
 
@@ -818,7 +818,8 @@ void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, R
     if (!messageCheckItemURLs(navigatedFrameState, process))
         return;
 
-    if (RefPtr targetFrame = WebFrameProxy::webFrame(navigatedFrameState->frameID)) {
+    RefPtr targetFrame = WebFrameProxy::webFrame(navigatedFrameState->frameID);
+    if (targetFrame) {
         MESSAGE_CHECK(process, targetFrame->page() == m_page.get());
         if (targetFrame->isPendingInitialHistoryItem()) {
             targetFrame->setIsPendingInitialHistoryItem(false);
@@ -838,9 +839,12 @@ void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, R
         auto navigatedFrameID = navigatedFrameState->frameID;
         Ref item = WebBackForwardListItem::create(completeFrameStateForNavigation(WTF::move(navigatedFrameState)), webPageProxy->identifier(), navigatedFrameID, &browsingContextGroup);
         item->setResourceDirectoryURL(webPageProxy->currentResourceDirectoryURL());
-        item->setEnhancedSecurity(process->enhancedSecurity());
-        if (loadedWebArchive == LoadedWebArchive::Yes)
-            item->setDataStoreForWebArchive(protect(process->websiteDataStore()));
+        auto enhancedSecurity = process->enhancedSecurity();
+        if (!targetFrame->isMainFrame() && webPageProxy->preferences().siteIsolationSharedProcessEnhancedSecurityEnabled()) {
+            if (RefPtr mainFrame = webPageProxy->mainFrame())
+                enhancedSecurity = mainFrame->process().enhancedSecurity();
+        }
+        item->setEnhancedSecurity(enhancedSecurity);
         addItem(WTF::move(item));
     }
 }

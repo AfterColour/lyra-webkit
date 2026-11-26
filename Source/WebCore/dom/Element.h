@@ -458,7 +458,7 @@ public:
 
     virtual void copyNonAttributePropertiesFromElement(const Element&) { }
 
-    virtual RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&);
+    virtual RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&);
     virtual bool rendererIsNeeded(const Style::ComputedStyle&);
     virtual bool isReplaced(const Style::ComputedStyle* = nullptr) const { return false; }
 
@@ -488,6 +488,12 @@ public:
     void enqueueToUpgrade(JSCustomElementInterface&);
     NODELETE CustomElementReactionQueue* reactionQueue() const;
     CustomElementRegistry* customElementRegistry() const;
+    bool keepsCustomElementRegistryNull() const { return hasStateFlag(StateFlag::KeepsCustomElementRegistryNull); }
+    void setKeepsCustomElementRegistryNull()
+    {
+        ASSERT(usesNullCustomElementRegistry());
+        setStateFlag(StateFlag::KeepsCustomElementRegistryNull);
+    }
 
     CustomElementDefaultARIA& customElementDefaultARIA();
     NODELETE CustomElementDefaultARIA* customElementDefaultARIAIfExists() const;

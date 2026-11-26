@@ -27,6 +27,7 @@
 #include "config.h"
 #include "LayoutIntegrationBoxGeometryUpdater.h"
 
+#include "BaselineAlignment.h"
 #include "FontCascadeInlines.h"
 #include "FormattingConstraints.h"
 #include "InlineWalker.h"
@@ -54,8 +55,6 @@
 #include "RenderLayerScrollableArea.h"
 #include "RenderLayoutState.h"
 #include "RenderLineBreak.h"
-#include "RenderListItem.h"
-#include "RenderListOutsideMarker.h"
 #include "RenderMathMLBlock.h"
 #include "RenderMenuList.h"
 #include "RenderModel.h"
@@ -71,8 +70,7 @@
 #include "RenderViewTransitionCapture.h"
 #include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 static inline void adjustBorderForTable(const RenderBoxModelObject& renderer, RectEdges<LayoutUnit>& borderWidths)
 {
@@ -108,58 +106,6 @@ BoxGeometryUpdater::BoxGeometryUpdater(Layout::LayoutState& layoutState, const L
 void BoxGeometryUpdater::clear()
 {
     m_rootLayoutBox = nullptr;
-    m_nestedListMarkerOffsets.clear();
-}
-
-void BoxGeometryUpdater::setListMarkerOffsetForMarkerOutside(const RenderListOutsideMarker& listMarker)
-{
-    CheckedRef layoutBox = listMarker.layoutBox();
-    ASSERT(layoutBox->isListMarkerBox());
-    CheckedPtr ancestor = listMarker.containingBlock();
-
-    auto offsetFromParentListItem = [&] {
-        auto hasAccountedForBorderAndPadding = false;
-        auto offset = LayoutUnit { };
-        for (; ancestor; ancestor = ancestor->containingBlock()) {
-            if (!hasAccountedForBorderAndPadding)
-                offset -= (ancestor->borderStart() + ancestor->paddingStart());
-            if (is<RenderListItem>(*ancestor))
-                break;
-            offset -= (ancestor->marginStart(ancestor->writingMode()));
-            if (ancestor->isFlexItem()) {
-                offset -= ancestor->logicalLeft();
-                hasAccountedForBorderAndPadding = true;
-                continue;
-            }
-            hasAccountedForBorderAndPadding = false;
-        }
-        return offset;
-    }();
-
-    auto offsetFromAssociatedListItem = [&] {
-        CheckedPtr associatedListItem = listMarker.listItem();
-        if (ancestor == associatedListItem || !ancestor) {
-            // FIXME: Handle column spanner case when ancestor is null_ptr here.
-            return offsetFromParentListItem;
-        }
-        auto offset = offsetFromParentListItem;
-        for (ancestor = ancestor->containingBlock(); ancestor; ancestor = ancestor->containingBlock()) {
-            offset -= (ancestor->marginStart(ancestor->writingMode()) + ancestor->borderStart() + ancestor->paddingStart());
-            if (ancestor == associatedListItem)
-                break;
-        }
-        return offset;
-    }();
-
-    if (offsetFromAssociatedListItem) {
-        CheckedRef layoutState = this->layoutState();
-        auto& listMarkerGeometry = layoutState->ensureGeometryForBox(layoutBox);
-        // Make sure that the line content does not get pulled in to logical left direction due to
-        // the large negative margin (i.e. this ensures that logical left of the list content stays at the line start)
-        listMarkerGeometry.setHorizontalMargin({ listMarkerGeometry.marginStart() + offsetFromParentListItem, listMarkerGeometry.marginEnd() - offsetFromParentListItem });
-        if (auto nestedOffset = offsetFromAssociatedListItem - offsetFromParentListItem)
-            m_nestedListMarkerOffsets.set(WTF::move(layoutBox), nestedOffset);
-    }
 }
 
 static inline LayoutUnit contentLogicalWidthForRenderer(const RenderBox& renderer, LayoutUnit logicalSpaceAroundContent)
@@ -262,6 +208,14 @@ static LayoutUnit fontMetricsBasedBaseline(const RenderBox& renderBox)
     return LayoutUnit { fontMetrics.ascent() + (renderBox.lineHeight() - fontHeight) / 2 };
 }
 
+static bool usesLegacyScrollContainerBaseline(const RenderBlockFlow& blockFlow)
+{
+    // "However, for legacy reasons if its baseline-source is auto (the initial value) a block-level or inline-level block container
+    // that is a block-axis scroll container always has a last baseline set, whose baselines all correspond to its block-end margin edge."
+    // https://drafts.csswg.org/css-align-3/#baseline-export
+    return blockFlow.style().baselineSource() == BaselineSource::Auto;
+}
+
 static bool shouldUseMarginBoxAsBaseline(const RenderBox& renderBox)
 {
     if (is<RenderTable>(renderBox))
@@ -270,7 +224,7 @@ static bool shouldUseMarginBoxAsBaseline(const RenderBox& renderBox)
     if (CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(renderBox)) {
         // The baseline of an 'inline-block' is the baseline of its last line box in the normal flow, unless it has either no in-flow line boxes or if its 'overflow'
         // property has a computed value other than 'visible'. see https://www.w3.org/TR/CSS22/visudet.html
-        if (blockFlow->style().display() == Style::DisplayType::InlineFlowRoot && !blockFlow->style().isOverflowVisible())
+        if (blockFlow->style().display() == Style::DisplayType::InlineFlowRoot && !blockFlow->style().isOverflowVisible() && usesLegacyScrollContainerBaseline(*blockFlow))
             return true;
 
         if (blockFlow->childrenInline() && !blockFlow->hasContentfulInlineOrBlockLine() && !blockFlow->hasLineIfEmpty())
@@ -285,6 +239,9 @@ static bool shouldUseMarginBoxAsBaseline(const RenderBox& renderBox)
         if (scrollableArea) {
             if (scrollableArea->marquee())
                 return true;
+
+            if (!usesLegacyScrollContainerBaseline(*blockFlow))
+                return false;
 
             if (blockFlow->containingBlock()->writingMode().isHorizontal())
                 return scrollableArea->verticalScrollbar() || scrollableArea->scrollOffset().y();
@@ -493,30 +450,31 @@ static std::optional<LayoutUnit> baselineForBox(const RenderBox& renderBox)
         return { };
     }
 
-    if (CheckedPtr listMarker = dynamicDowncast<RenderListOutsideMarker>(renderBox)) {
-        if (CheckedPtr listItem = listMarker->listItem(); listItem && !listMarker->isImage())
-            return fontMetricsBasedBaseline(*listMarker);
-        return { };
-    }
-
     if (CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(renderBox)) {
-        if (shouldUseMarginBoxAsBaseline(*blockFlow) || blockFlow->style().overflowY() != Overflow::Visible)
+        if (shouldUseMarginBoxAsBaseline(*blockFlow) || (blockFlow->style().overflowY() != Overflow::Visible && usesLegacyScrollContainerBaseline(*blockFlow)))
             return marginBoxBottom;
 
-        // Note that here we only take the left and bottom into consideration. Our caller takes the right and top into consideration.
-        if (!blockFlow->childrenInline())
-            return lastInflowBoxBaseline(*blockFlow);
+        auto baseline = [&] -> std::optional<LayoutUnit> {
+            // Note that here we only take the left and bottom into consideration. Our caller takes the right and top into consideration.
+            if (!blockFlow->childrenInline())
+                return lastInflowBoxBaseline(*blockFlow);
 
-        if (!blockFlow->hasContentfulInlineOrBlockLine()) {
-            ASSERT(blockFlow->hasLineIfEmpty());
-            return fontMetricsBasedBaseline(*blockFlow) + (writingMode.isHorizontal() ? blockFlow->borderTop() + blockFlow->paddingTop() : blockFlow->borderRight() + blockFlow->paddingRight());
-        }
+            if (!blockFlow->hasContentfulInlineOrBlockLine()) {
+                ASSERT(blockFlow->hasLineIfEmpty());
+                return fontMetricsBasedBaseline(*blockFlow) + (writingMode.isHorizontal() ? blockFlow->borderTop() + blockFlow->paddingTop() : blockFlow->borderRight() + blockFlow->paddingRight());
+            }
 
-        if (CheckedPtr inlineLayout = blockFlow->inlineLayout())
-            return inlineLayout->lastLineBaseline();
+            if (CheckedPtr inlineLayout = blockFlow->inlineLayout())
+                return inlineLayout->lastLineBaseline();
 
-        ASSERT_NOT_REACHED();
-        return marginBoxBottom;
+            ASSERT_NOT_REACHED();
+            return marginBoxBottom;
+        }();
+        // "Additionally, if the position of a scroll container’s first/last baseline is outside its border edge, that baseline’s position is clamped to the border edge."
+        // https://drafts.csswg.org/css-align-3/#baseline-export
+        if (baseline && (blockFlow->isScrollContainerX() || blockFlow->isScrollContainerY()))
+            baseline = std::clamp(*baseline, LayoutUnit { }, blockFlow->logicalHeight());
+        return baseline;
     }
 
     ASSERT_NOT_REACHED();
@@ -530,9 +488,6 @@ static inline void setIntegrationBaseline(const RenderBox& renderBox, Layout::Bo
         return;
 
     auto hasNonSyntheticBaseline = [&] {
-        if (auto* renderListMarker = dynamicDowncast<RenderListOutsideMarker>(renderBox))
-            return !renderListMarker->isImage();
-
         if (is<RenderReplaced>(renderBox) && renderBox.style().display() == Style::DisplayType::InlineFlow)
             return true;
 
@@ -564,31 +519,33 @@ static inline void setIntegrationBaseline(const RenderBox& renderBox, Layout::Bo
         return hasAppearance || !blockFlow->childrenInline() || blockFlow->hasContentfulInlineOrBlockLine() || blockFlow->hasLineIfEmpty();
     };
 
-    if (hasNonSyntheticBaseline()) {
-        auto baselinePosition = [&]() -> LayoutUnit {
-            auto rootWritingMode = renderBox.containingBlock()->writingMode();
-            auto marginBefore = renderBox.writingMode().isHorizontal() ? renderBox.marginTop() : renderBox.marginRight();
+    if (!hasNonSyntheticBaseline())
+        return;
 
-            if (auto baseline = baselineForBox(renderBox)) {
-                *baseline = rootWritingMode.isLineInverted() ? renderBox.logicalHeight() - *baseline : *baseline;
-                return marginBefore + *baseline;
-            }
+    auto rootWritingMode = renderBox.containingBlock()->writingMode();
+    auto marginBefore = renderBox.writingMode().isHorizontal() ? renderBox.marginTop() : renderBox.marginRight();
 
-            auto marginBoxLogicalHeight = renderBox.marginBoxLogicalHeight(rootWritingMode);
-            auto isWritingModeRoot = rootWritingMode.computedWritingMode() != renderBox.writingMode().computedWritingMode();
-
-            if (renderBox.isFieldset())
-                return marginBoxLogicalHeight;
-
-            if (is<RenderButton>(renderBox)) {
-                auto contentBoxBottom = rootWritingMode.isHorizontal() ? renderBox.borderTop() + renderBox.paddingTop() + renderBox.contentBoxHeight() : renderBox.borderRight() + renderBox.paddingRight() + renderBox.contentBoxWidth();
-                return marginBefore + contentBoxBottom;
-            }
-
-            return rootWritingMode.prefersCentralBaseline() && !isWritingModeRoot ? marginBoxLogicalHeight / 2 : marginBoxLogicalHeight;
-        };
-        boxGeometry.setBaseline(baselinePosition());
+    if (auto baseline = baselineForBox(renderBox)) {
+        *baseline = rootWritingMode.isLineInverted() ? renderBox.logicalHeight() - *baseline : *baseline;
+        boxGeometry.setBaseline(marginBefore + *baseline);
+        return;
     }
+
+    if (is<RenderButton>(renderBox)) {
+        auto contentBoxBottom = rootWritingMode.isHorizontal() ? renderBox.borderTop() + renderBox.paddingTop() + renderBox.contentBoxHeight() : renderBox.borderRight() + renderBox.paddingRight() + renderBox.contentBoxWidth();
+        boxGeometry.setBaseline(marginBefore + contentBoxBottom);
+        return;
+    }
+
+    auto marginBoxLogicalHeight = renderBox.marginBoxLogicalHeight(rootWritingMode);
+    if (renderBox.isFieldset()) {
+        boxGeometry.setSynthesizedBaseline(marginBoxLogicalHeight);
+        return;
+    }
+
+    auto isWritingModeRoot = rootWritingMode.computedWritingMode() != renderBox.writingMode().computedWritingMode();
+    auto baseline = rootWritingMode.prefersCentralBaseline() && !isWritingModeRoot ? AlignmentBaseline::Central : AlignmentBaseline::Alphabetic;
+    boxGeometry.setSynthesizedBaseline(BaselineAlignment::synthesizedBaselineOffsetFromLineOverEdge(baseline, marginBoxLogicalHeight));
 }
 
 void BoxGeometryUpdater::updateLayoutBoxDimensions(const RenderBox& renderBox, std::optional<LayoutUnit> availableWidth, std::optional<Layout::IntrinsicWidthMode> intrinsicWidthMode)
@@ -669,7 +626,7 @@ void BoxGeometryUpdater::setFormattingContextContentGeometry(std::optional<Layou
 
     if (rootLayoutBox().establishesInlineFormattingContext()) {
         for (auto walker = InlineWalker(downcast<RenderBlockFlow>(rootRenderer())); !walker.atEnd(); walker.advance()) {
-            if (walker.current()->isExcludedMarker() || is<RenderText>(walker.current()))
+            if (walker.current()->isOutsideListMarker() || is<RenderText>(walker.current()))
                 continue;
             updateBoxGeometry(protect(downcast<RenderElement>(*walker.current())), availableLogicalWidth, intrinsicWidthMode);
         }
@@ -767,12 +724,6 @@ void BoxGeometryUpdater::updateBoxGeometryAfterIntegrationLayout(const Layout::E
         // FIXME: These should eventually be all absorbed by LFC layout.
         setIntegrationBaseline(*renderBox, boxGeometry);
 
-        if (CheckedPtr renderListMarker = dynamicDowncast<RenderListOutsideMarker>(*renderBox)) {
-            CheckedRef style = layoutBox.parent().style();
-            boxGeometry.setHorizontalMargin(horizontalLogicalMargin(*renderListMarker, { }, style->writingMode()));
-            setListMarkerOffsetForMarkerOutside(*renderListMarker);
-        }
-
         if (is<RenderTable>(*renderBox)) {
             // Tables have their special collapsed border values (updated at layout).
             CheckedRef style = layoutBox.parent().style();
@@ -821,8 +772,6 @@ void BoxGeometryUpdater::updateBoxGeometry(const RenderElement& renderer, std::o
 
     if (auto* renderBox = dynamicDowncast<RenderBox>(renderer)) {
         updateLayoutBoxDimensions(*renderBox, availableWidth, intrinsicWidthMode);
-        if (auto* renderListMarker = dynamicDowncast<RenderListOutsideMarker>(renderer))
-            setListMarkerOffsetForMarkerOutside(*renderListMarker);
         return;
     }
 
@@ -849,5 +798,3 @@ inline WritingMode BoxGeometryUpdater::writingMode() const
 }
 
 }
-}
-

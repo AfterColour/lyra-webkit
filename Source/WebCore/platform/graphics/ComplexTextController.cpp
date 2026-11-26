@@ -198,16 +198,16 @@ Vector<float> ComplexTextController::glyphAdvancesForTextRun(const FontCascade& 
     for (size_t runIndex = 0; runIndex < textController.m_complexTextRuns.size(); ++runIndex)
         numberOfCharacters += textController.m_complexTextRuns[runIndex]->stringLength();
 
-    Vector<float> resolvedAdavances(numberOfCharacters);
+    Vector<float> resolvedAdvances(FillWith { }, numberOfCharacters, 0);
     size_t offset = 0;
     for (auto runIndex = textController.m_complexTextRuns.size(); runIndex--;) {
         auto complexRun = textController.m_complexTextRuns[runIndex];
         auto advances = complexRun->baseAdvances();
         for (size_t index = 0; index < advances.size(); ++index)
-            resolvedAdavances[offset + complexRun->indexAt(index)] += advances[index].width();
+            resolvedAdvances[offset + complexRun->indexAt(index)] += advances[index].width();
         offset += complexRun->stringLength();
     }
-    return resolvedAdavances;
+    return resolvedAdvances;
 }
 
 void ComplexTextController::finishConstruction()
@@ -717,7 +717,7 @@ void ComplexTextController::advance(unsigned offset, GlyphBuffer* glyphBuffer, G
                     setHeight(paintAdvance, height(paintAdvance) - glyphOrigin(glyphIndexIntoComplexTextController + 1).y() + m_complexTextRuns[currentRunIndex + 1]->initialAdvance().height());
                 }
                 setHeight(paintAdvance, -height(paintAdvance)); // Increasing y points down
-                glyphBuffer->add(m_adjustedGlyphs[glyphIndexIntoComplexTextController], protect(complexTextRun->font()), paintAdvance, complexTextRun->indexAt(m_glyphInCurrentRun) + complexTextRun->stringLocation(), FloatPoint(textAutoSpaceSpacing, 0));
+                glyphBuffer->add(m_adjustedGlyphs[glyphIndexIntoComplexTextController], protect(complexTextRun->font()), paintAdvance, glyphStartOffset + complexTextRun->stringLocation(), FloatPoint(textAutoSpaceSpacing, 0));
             }
 
             unsigned oldCharacterInCurrentGlyph = m_characterInCurrentGlyph;
@@ -873,6 +873,10 @@ void ComplexTextController::adjustGlyphsAndAdvances()
 #endif
                 advance.setWidth(font->widthForGlyph(glyph));
             }
+
+            // Like WidthIterator::applyHorizontalGlyphStretch(), stretch the shaped advance before any spacing is added.
+            if (m_run.horizontalGlyphStretch() != 1 && character != tabCharacter)
+                advance.setWidth(advance.width() * m_run.horizontalGlyphStretch());
 
             if (!glyphIndex) {
                 advance.expand(complexTextRun->initialAdvance().width(), complexTextRun->initialAdvance().height());

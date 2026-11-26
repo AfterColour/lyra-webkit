@@ -8,6 +8,9 @@
             "safari": {
                 "v18_6Mac": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15"
             }
+        },
+        "styleSheets": {
+            "expediaGroupMenuAnimation": ".uitk-menu-mounted .uitk-menu-container.uitk-menu-container-autoposition.uitk-menu-container-has-intersection-root-el.uitk-menu-open { animation: menu-grow-left 0.18s 0s, menu-fade-in 0.06s 0.06s both; }"
         }
     },
     "quirks": [
@@ -30,7 +33,7 @@
         {
             "bugs": ["https://webkit.org/b/317375"],
             "matches": ["*://*.airindiaexpress.com/*"],
-            "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }]
+            "behaviors": [{ "id": "NeedsStyleSheetInjectedQuirk", "styleSheet": ".new-trip-type-and-guest-selection-container { z-index: 2; }" }]
         },
         {
             "bugs": ["rdar://49124313"],
@@ -73,6 +76,11 @@
             "comment": "Added for rdar://181007316; remove when rdar://182134549 is fixed.",
             "matches": ["*://*.apple.*/retail*", "*://*.apple.*/*/retail*"],
             "behaviors": [{ "id": "ShouldDisableScrollAnchoringQuirk" }]
+        },
+        {
+            "bugs": ["rdar://192546531"],
+            "matches": ["*://*.arbor-technology.com/*"],
+            "behaviors": [{ "id": "ShouldDisableCSSSizeShorthandQuirk" }]
         },
         {
             "bugs": ["rdar://157636545"],
@@ -434,8 +442,9 @@
             ],
             "behaviors": [
                 {
-                    "id": "NeedsExpediaGroupAnimationQuirk",
-                    "elementSelector": ".uitk-menu-mounted .uitk-menu-container.uitk-menu-container-autoposition.uitk-menu-container-has-intersection-root-el.uitk-menu-open"
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "comment": "Reset animation styles that are mistakenly overridden.",
+                    "styleSheet": { "constant": "styleSheets.expediaGroupMenuAnimation" }
                 }
             ]
         },
@@ -444,8 +453,9 @@
             "matches": ["*://*.ebookers.*/*"],
             "behaviors": [
                 {
-                    "id": "NeedsExpediaGroupAnimationQuirk",
-                    "elementSelector": ".uitk-menu-mounted .uitk-menu-container.uitk-menu-container-autoposition.uitk-menu-container-has-intersection-root-el.uitk-menu-open"
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "comment": "Reset animation styles that are mistakenly overridden.",
+                    "styleSheet": { "constant": "styleSheets.expediaGroupMenuAnimation" }
                 }
             ]
         },
@@ -454,8 +464,9 @@
             "matches": ["*://*.expedia.*/*"],
             "behaviors": [
                 {
-                    "id": "NeedsExpediaGroupAnimationQuirk",
-                    "elementSelector": ".uitk-menu-mounted .uitk-menu-container.uitk-menu-container-autoposition.uitk-menu-container-has-intersection-root-el.uitk-menu-open"
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "comment": "Reset animation styles that are mistakenly overridden.",
+                    "styleSheet": { "constant": "styleSheets.expediaGroupMenuAnimation" }
                 }
             ]
         },
@@ -468,7 +479,11 @@
         {
             "matches": ["*://*.facebook.com/*"],
             "behaviors": [
-                { "id": "NeedsFacebookRemoveNotSupportedQuirk", "bugs": ["rdar://100871402"] },
+                {
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "bugs": ["rdar://100871402", "https://webkit.org/b/295071"],
+                    "styleSheet": "div.xnw9j1v { display: none; }"
+                },
                 {
                     "id": "ShouldDispatchSimulatedMouseEventsAssumeDefaultPreventedQuirk",
                     "elementSelector": "[role=slider]",
@@ -553,9 +568,19 @@
                     "bugs": ["rdar://152194074"]
                 },
                 { "id": "NeedsGoogleMapsMagnificationWheelDeltaScalingQuirk", "bugs": ["rdar://185857498"] },
-                { "id": "NeedsGoogleMapsScrollingQuirk", "bugs": ["rdar://67358928"] },
                 { "id": "ShouldAvoidResizingWhenInputViewBoundsChangeQuirk", "bugs": ["https://webkit.org/b/214945"] },
                 { "id": "ShouldDispatchSimulatedMouseEventsQuirk", "bugs": ["rdar://49124313"] }
+            ]
+        },
+        {
+            "bugs": ["rdar://67358928"],
+            "matches": ["*://*.google.*/maps", "*://*.google.*/maps?*", "*://*.google.*/maps/*"],
+            "available": "iOSFamily",
+            "behaviors": [
+                {
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "styleSheet": "body.PUtLdf { touch-action: auto; }"
+                }
             ]
         },
         {
@@ -615,6 +640,21 @@
                 {
                     "id": "NeedsSingleOwnerMainFrameCNAMECloakingCookieCapQuirk",
                     "secondaryURL": ["*://*.youtube.com/*", "*://*.google.com/*"]
+                }
+            ]
+        },
+        {
+            "bugs": ["rdar://73582895"],
+            "comment": "home.nest.com checks the Google session from an accounts.google.com iframe. Treating the pair as a login pair keeps the popup sign-in's storage access across tabs.",
+            "matches": ["*://*.nest.com/*"],
+            "behaviors": [
+                {
+                    "id": "NeedsSingleOwnerLoginStorageAccessQuirk",
+                    "secondaryURL": ["*://*.google.com/*"]
+                },
+                {
+                    "id": "NeedsStorageAccessOnLoginButtonClickQuirk",
+                    "elementSelector": "[data-test=\"google-button-login\"], [data-test=\"google-button-login\"] *"
                 }
             ]
         },
@@ -769,6 +809,17 @@
             "behaviors": [
                 { "id": "NeedsChromeMediaControlsPseudoElementQuirk", "bugs": ["rdar://137991466"] },
                 { "id": "NeedsZeroMaxTouchPointsQuirk", "bugs": ["rdar://162684936"] }
+            ]
+        },
+        {
+            "bugs": ["rdar://154776801"],
+            "matches": ["*://*.imdb.com/*"],
+            "behaviors": [
+                { "id": "NeedsStyleSheetInjectedQuirk", "styleSheet": "#inline50_wrapper, #inline50_wrapper * { max-width: 100%; }" },
+                {
+                    "id": "NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk",
+                    "script": "(function() {\n    let advertisement = document.getElementById('inline50_responsive_wrapper');\n    let observed = Symbol.for('WebKitIMDbStaleAdQuirk');\n    if (!advertisement || advertisement[observed] || window.__webkitIMDbStaleAdQuirk !== undefined)\n        return;\n    advertisement[observed] = true;\n    new ResizeObserver(() => {\n        let api = window.ad_utils?.responsiveAdAPI;\n        if (window.__webkitIMDbStaleAdQuirk !== undefined || !api || api.previousWindowWidth === Infinity)\n            return;\n        if (api.getLastAdResponse()?.slots?.inline50?.creativeMetadata?.creativeWidth > document.documentElement.clientWidth) {\n            api.previousWindowWidth = Infinity;\n            dispatchEvent(new Event('resize'));\n        }\n    }).observe(advertisement);\n})();"
+                }
             ]
         },
         {
@@ -1007,7 +1058,6 @@
             "matches": ["*://*.netflix.com/*"],
             "behaviors": [
                 { "id": "NeedsSeekingSupportDisabledQuirk", "bugs": ["https://webkit.org/b/173030"] },
-                { "id": "NeedsNetflixVolumeSliderQuirk", "bugs": ["rdar://178545839"] },
                 {
                     "id": "ShouldDispatchPointerOutAndLeaveAfterHandlingSyntheticClick",
                     "bugs": ["https://webkit.org/b/304608"]
@@ -1019,6 +1069,17 @@
             "matches": ["*://*.netflix.com/*"],
             "available": "vision",
             "behaviors": [{ "id": "NeedsNowPlayingFullscreenSwapQuirk" }]
+        },
+        {
+            "bugs": ["rdar://178545839"],
+            "matches": ["*://*.netflix.com/*"],
+            "available": "iOS || vision",
+            "behaviors": [
+                {
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "styleSheet": "div[data-uia=\"scrubber\"][aria-orientation=\"vertical\"] { touch-action: none; }"
+                }
+            ]
         },
         {
             "matches": ["*://*.nfl.com/*"],
@@ -1054,6 +1115,11 @@
             ]
         },
         {
+            "bugs": ["rdar://192538351"],
+            "matches": ["*://*.purpletie.com/*"],
+            "behaviors": [{ "id": "ShouldDisableCSSSizeShorthandQuirk" }]
+        },
+        {
             "bugs": ["rdar://55629493"],
             "matches": ["*://*.ralphlauren.com/*"],
             "behaviors": [{ "id": "ShouldIgnoreAriaForFastPathContentObservationCheckQuirk" }]
@@ -1071,9 +1137,21 @@
             "behaviors": [{ "id": "ShouldDisableScrollAnchoringQuirk", "documentSelector": "#sink-it-back-to-top" }]
         },
         {
+            "bugs": ["rdar://192757830"],
+            "matches": ["*://*.reddit.com/*"],
+            "available": "iOS",
+            "environment": "SmallScreen",
+            "behaviors": [{ "id": "ShouldDisableElementFullscreenQuirk" }]
+        },
+        {
             "bugs": ["rdar://61733101"],
             "matches": ["*://*.roblox.com/*"],
             "behaviors": [{ "id": "NeedsIPadMiniUserAgentQuirk" }]
+        },
+        {
+            "bugs": ["rdar://192472804"],
+            "matches": ["*://*.routine.co/*"],
+            "behaviors": [{ "id": "ShouldDisableCSSSizeShorthandQuirk" }]
         },
         {
             "bugs": ["rdar://60314791"],
@@ -1275,9 +1353,9 @@
                     "bugs": ["rdar://148759791"]
                 },
                 {
-                    "id": "NeedsTikTokCaptchaSliderTouchActionQuirk",
-                    "elementSelector": "#secsdk-captcha-drag-wrapper",
-                    "bugs": ["rdar://183445905"]
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "bugs": ["rdar://183445905"],
+                    "styleSheet": "#secsdk-captcha-drag-wrapper { touch-action: none; }"
                 }
             ]
         },
@@ -1346,6 +1424,13 @@
             "behaviors": [{ "id": "NeedsFormControlToBeMouseFocusableQuirk" }]
         },
         {
+            "bugs": ["rdar://192913439"],
+            "matches": ["*://*.weather.com/*", "*://weather.com/*"],
+            "environment": "SmallScreen",
+            "available": "iOS",
+            "behaviors": [{ "id": "ShouldDisableElementFullscreenQuirk" }]
+        },
+        {
             "matches": ["*://*.webex.com/*"],
             "available": "appleTV",
             "environment": "HomeView",
@@ -1355,7 +1440,12 @@
                     "script": "Object.defineProperty(window, 'Touch', { get: () => undefined });",
                     "secondaryURL": ["*://*/pushdownload.*", "*://*/*/pushdownload.*"]
                 },
-                { "id": "NeedsWebExScrollabilityQuirk", "bugs": ["rdar://143715630"] }
+                {
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "bugs": ["rdar://143715630"],
+                    "comment": "Keep the page scrollable and drop the width constraints on #wrapper so the desktop layout fits the viewport.",
+                    "styleSheet": "body, #wrapper { overflow: auto; } #wrapper { min-width: auto; max-width: none; }"
+                }
             ]
         },
         {
@@ -1423,9 +1513,18 @@
             ]
         },
         {
+            "bugs": ["rdar://189631518"],
+            "matches": ["*://news.yahoo.co.jp/*"],
+            "behaviors": [{ "id": "ShouldDisableCSSSizeShorthandQuirk" }]
+        },
+        {
             "matches": ["*://*.yahoo.*/*"],
             "behaviors": [
-                { "id": "NeedsYahooVolumeSliderQuirk", "bugs": ["rdar://170502516"] },
+                {
+                    "id": "NeedsStyleSheetInjectedQuirk",
+                    "bugs": ["rdar://170502516"],
+                    "styleSheet": "div.vjs-volume-control { min-height: 100%; align-items: center; }"
+                },
                 { "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "bugs": ["rdar://136767005"] }
             ]
         },
@@ -1456,6 +1555,20 @@
             "bugs": ["rdar://127246368"],
             "matches": ["*://news.ycombinator.com/*"],
             "behaviors": [{ "id": "ShouldIgnoreTextAutoSizingQuirk" }]
+        },
+        {
+            "matches": ["*://*.google.*/*"],
+            "behaviors": [
+                {
+                    "id": "NeedsStorageAccessForGoogleMyAccountProfilePictureIframeQuirk",
+                    "secondaryURL": ["*://myaccount.google.com/*?*startPath=profile-picture*"]
+                }
+            ]
+        },
+        {
+            "matches": ["*://login.microsoftonline.com/*?*"],
+            "excludeMatches": ["*://login.microsoftonline.com/*redirect_uri=https%3A%2F%2Fteams.microsoft.com*"],
+            "behaviors": [{ "id": "ShouldSkipStorageAccessIframeDomainListQuirk" }]
         },
         {
             "bugs": ["rdar://64549429"],

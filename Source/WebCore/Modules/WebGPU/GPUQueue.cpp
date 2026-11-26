@@ -30,6 +30,7 @@
 #include "CachedImage.h"
 #include "CanvasRenderingContext.h"
 #include "ElementAncestorIteratorInlines.h"
+#include "EventLoop.h"
 #include "GPUBuffer.h"
 #include "GPUDevice.h"
 #include "GPUDrawElementImageDestination.h"
@@ -56,6 +57,7 @@
 #include "WebCodecsVideoFrame.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <array>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MallocSpan.h>
 
@@ -113,10 +115,16 @@ void GPUQueue::submit(Vector<Ref<GPUCommandBuffer>>&& commandBuffers)
     }
 }
 
-void GPUQueue::onSubmittedWorkDone(OnSubmittedWorkDonePromise&& promise)
+void GPUQueue::onSubmittedWorkDone(ScriptExecutionContext& scriptExecutionContext, OnSubmittedWorkDonePromise&& promise)
 {
-    m_backing->onSubmittedWorkDone([promise = WTF::move(promise)]() mutable {
-        promise.resolve();
+    // The promise resolves also when the work cannot complete because the device is lost.
+    m_backing->onSubmittedWorkDone([weakContext = WeakPtr { scriptExecutionContext }, promise = WTF::move(promise)](bool) mutable {
+        RefPtr context = weakContext;
+        if (!context)
+            return;
+        protect(context->eventLoop())->queueTask(TaskSource::WebGPU, [promise = WTF::move(promise)] mutable {
+            promise.resolve();
+        });
     });
 }
 
@@ -704,7 +712,7 @@ static void imageBytesForSource(WebGPUIntegration& gpu, WebGPU::Queue& backing, 
                     }
                 }
             }
-            callback(tempBuffer.span(), orientedWidth, orientedHeight);
+            callback(borrow(tempBuffer)->span(), orientedWidth, orientedHeight);
 #else
             return callback({ }, 0, 0);
 #endif

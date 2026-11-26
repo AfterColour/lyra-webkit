@@ -31,8 +31,11 @@
 #import "IOSurface.h"
 #import "ImageUtilities.h"
 #import "Logging.h"
+#import "PlanarImageConverterCV.h"
 #import "RealtimeVideoUtilities.h"
+#import "VideoFrame.h"
 #import <array>
+#import <pal/spi/cf/CoreVideoSPI.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <wtf/CheckedArithmetic.h>
 #import <wtf/StdLibExtras.h>
@@ -219,49 +222,12 @@ void setAlphaInfoForCVPixelBuffer(CVPixelBufferRef pixelBuffer, CGImageAlphaInfo
         CVBufferRemoveAttachment(pixelBuffer, kCVImageBufferAlphaChannelIsOpaque);
 }
 
-namespace {
-
-struct YCbCrBiPlanarLayout {
-    const bool isTenBit { false };
-    const bool isFullRange { false };
-    const bool isChroma422 { false };
-};
-
-class PixelBufferLock {
-    WTF_MAKE_NONCOPYABLE(PixelBufferLock);
-public:
-    PixelBufferLock(CVPixelBufferRef pixelBuffer, CVPixelBufferLockFlags flags)
-        : m_pixelBuffer(pixelBuffer)
-        , m_flags(flags)
-        , m_isLocked(CVPixelBufferLockBaseAddress(pixelBuffer, flags) == kCVReturnSuccess)
-    {
-    }
-
-    ~PixelBufferLock()
-    {
-        if (m_isLocked)
-            CVPixelBufferUnlockBaseAddress(m_pixelBuffer, m_flags);
-    }
-
-    explicit operator bool() const { return m_isLocked; }
-
-private:
-    const RetainPtr<CVPixelBufferRef> m_pixelBuffer;
-    const CVPixelBufferLockFlags m_flags;
-    const bool m_isLocked;
-};
-
-}
-
-static constexpr OSType pixelFormat422YpCbCr8VideoRange8ATriPlanar = 'v2a8';
-static constexpr OSType pixelFormat420YpCbCr10VideoRange8ATriPlanar = 'x0a8';
-static constexpr OSType pixelFormat422YpCbCr10VideoRange8ATriPlanar = 'x2a8';
-
+// The formats with alpha that decoders are asked to output.
 static constexpr std::array<OSType, 4> alphaPlanePixelFormats {
     kCVPixelFormatType_420YpCbCr8VideoRange_8A_TriPlanar,
-    pixelFormat420YpCbCr10VideoRange8ATriPlanar,
-    pixelFormat422YpCbCr8VideoRange8ATriPlanar,
-    pixelFormat422YpCbCr10VideoRange8ATriPlanar,
+    kCVPixelFormatType_420YpCbCr10VideoRange_8A_TriPlanar,
+    kCVPixelFormatType_422YpCbCr8VideoRange_8A_TriPlanar,
+    kCVPixelFormatType_422YpCbCr10VideoRange_8A_TriPlanar,
 };
 
 // VideoToolbox tags the frames it decodes into these formats as opaque.
@@ -271,40 +237,14 @@ static void setStraightAlpha(CVPixelBufferRef pixelBuffer)
     CVBufferRemoveAttachment(pixelBuffer, kCVImageBufferAlphaChannelIsOpaque);
 }
 
-static std::optional<YCbCrBiPlanarLayout> yCbCrBiPlanarLayout(OSType format)
-{
-    switch (format) {
-    case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
-        return YCbCrBiPlanarLayout { };
-    case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
-        return YCbCrBiPlanarLayout { .isFullRange = true };
-    case kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange:
-        return YCbCrBiPlanarLayout { .isChroma422 = true };
-    case kCVPixelFormatType_422YpCbCr8BiPlanarFullRange:
-        return YCbCrBiPlanarLayout { .isFullRange = true, .isChroma422 = true };
-    case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
-        return YCbCrBiPlanarLayout { .isTenBit = true };
-    case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
-        return YCbCrBiPlanarLayout { .isTenBit = true, .isFullRange = true };
-    case kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange:
-        return YCbCrBiPlanarLayout { .isTenBit = true, .isChroma422 = true };
-    case kCVPixelFormatType_422YpCbCr10BiPlanarFullRange:
-        return YCbCrBiPlanarLayout { .isTenBit = true, .isFullRange = true, .isChroma422 = true };
-    default:
-        return { };
-    }
-}
-
 std::optional<OSType> pixelFormatWithAlpha(OSType colorFormat)
 {
-    auto layout = yCbCrBiPlanarLayout(colorFormat);
-    if (!layout)
+    auto description = PlanarImageConverter::pixelFormatDescription(colorFormat);
+    if (!description || description->alpha || description->subsampling == PlanarImageConverter::ChromaSubsampling::None)
         return { };
     // These formats are video range only; 8-bit full range is widened to 10 bits to keep every level distinct.
-    bool isTenBitOutput = layout->isTenBit || layout->isFullRange;
-    if (layout->isChroma422)
-        return isTenBitOutput ? pixelFormat422YpCbCr10VideoRange8ATriPlanar : pixelFormat422YpCbCr8VideoRange8ATriPlanar;
-    return isTenBitOutput ? pixelFormat420YpCbCr10VideoRange8ATriPlanar : kCVPixelFormatType_420YpCbCr8VideoRange_8A_TriPlanar;
+    bool isTenBitOutput = description->color.bitDepth > 8 || description->isFullRange;
+    return PlanarImageConverter::pixelFormat(description->subsampling, isTenBitOutput ? PlanarImageConverter::tenBitMSB : PlanarImageConverter::eightBit, false, PlanarImageConverter::eightBit);
 }
 
 std::span<const OSType> pixelFormatsWithAlphaPlane()
@@ -314,128 +254,16 @@ std::span<const OSType> pixelFormatsWithAlphaPlane()
 
 bool isPixelFormatWithAlphaPlane(OSType format)
 {
-    return std::ranges::find(alphaPlanePixelFormats, format) != alphaPlanePixelFormats.end();
+    auto description = PlanarImageConverter::pixelFormatDescription(format);
+    return description && description->alpha;
 }
 
 std::optional<int> bitDepthOfPixelFormatWithAlphaPlane(OSType format)
 {
-    if (!isPixelFormatWithAlphaPlane(format))
+    auto description = PlanarImageConverter::pixelFormatDescription(format);
+    if (!description || !description->alpha)
         return { };
-    return format == pixelFormat420YpCbCr10VideoRange8ATriPlanar || format == pixelFormat422YpCbCr10VideoRange8ATriPlanar ? 10 : 8;
-}
-
-// ITU-T H.273 full to video range scaling.
-template<size_t levels>
-static constexpr std::array<uint16_t, levels> fullToTenBitVideoRangeTable(bool isChroma)
-{
-    std::array<uint16_t, levels> table { };
-    constexpr int maximum = levels - 1;
-    constexpr int center = levels / 2;
-    for (int value = 0; value < static_cast<int>(levels); ++value) {
-        int mapped;
-        if (isChroma) {
-            int scaled = (value - center) * 896;
-            mapped = 512 + (scaled >= 0 ? (scaled + maximum / 2) / maximum : (scaled - maximum / 2) / maximum);
-        } else
-            mapped = 64 + (value * 876 + maximum / 2) / maximum;
-        table[value] = static_cast<uint16_t>(std::clamp(mapped, 0, 1023) << 6);
-    }
-    return table;
-}
-
-static constexpr auto eightBitFullToTenBitVideoLuma = fullToTenBitVideoRangeTable<256>(false);
-static constexpr auto eightBitFullToTenBitVideoChroma = fullToTenBitVideoRangeTable<256>(true);
-static constexpr auto tenBitFullToTenBitVideoLuma = fullToTenBitVideoRangeTable<1024>(false);
-static constexpr auto tenBitFullToTenBitVideoChroma = fullToTenBitVideoRangeTable<1024>(true);
-
-static void copyRow(std::span<uint8_t> destination, std::span<const uint8_t> source, size_t sampleCount, const YCbCrBiPlanarLayout& layout, bool isChroma)
-{
-    if (!layout.isFullRange) {
-        size_t byteCount = sampleCount * (layout.isTenBit ? 2 : 1);
-        memcpySpan(destination.first(byteCount), source.first(byteCount));
-        return;
-    }
-    auto destinationSamples = spanReinterpretCast<uint16_t>(destination.first(2 * sampleCount));
-    if (layout.isTenBit) {
-        auto& table = isChroma ? tenBitFullToTenBitVideoChroma : tenBitFullToTenBitVideoLuma;
-        auto sourceSamples = spanReinterpretCast<const uint16_t>(source.first(2 * sampleCount));
-        for (size_t index = 0; index < sampleCount; ++index)
-            destinationSamples[index] = table[sourceSamples[index] >> 6];
-        return;
-    }
-    auto& table = isChroma ? eightBitFullToTenBitVideoChroma : eightBitFullToTenBitVideoLuma;
-    auto sourceSamples = source.first(sampleCount);
-    for (size_t index = 0; index < sampleCount; ++index)
-        destinationSamples[index] = table[sourceSamples[index]];
-}
-
-static void copyInterleavedChromaRow(std::span<uint8_t> destination, std::span<const uint8_t> u, std::span<const uint8_t> v, bool widenToTenBitVideoRange)
-{
-    if (!widenToTenBitVideoRange) {
-        auto samples = destination.first(2 * u.size());
-        for (size_t x = 0; x < u.size(); ++x) {
-            samples[2 * x] = u[x];
-            samples[2 * x + 1] = v[x];
-        }
-        return;
-    }
-    auto samples = spanReinterpretCast<uint16_t>(destination.first(4 * u.size()));
-    for (size_t x = 0; x < u.size(); ++x) {
-        samples[2 * x] = eightBitFullToTenBitVideoChroma[u[x]];
-        samples[2 * x + 1] = eightBitFullToTenBitVideoChroma[v[x]];
-    }
-}
-
-static bool copyAlphaPlane(std::span<uint8_t> destination, size_t destinationBytesPerRow, CVPixelBufferRef alphaBuffer, size_t width, size_t height)
-{
-    auto alphaLayout = yCbCrBiPlanarLayout(CVPixelBufferGetPixelFormatType(alphaBuffer));
-    if (!alphaLayout)
-        return false;
-
-    auto alphaPlane = CVPixelBufferGetSpanOfPlane(alphaBuffer, 0);
-    size_t alphaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(alphaBuffer, 0);
-    size_t alphaBytesPerSample = alphaLayout->isTenBit ? 2 : 1;
-    if (alphaPlane.size() < height * alphaBytesPerRow || alphaBytesPerRow < width * alphaBytesPerSample)
-        return false;
-
-    // Alpha coverage spans the whole sample range whatever range the plane is tagged with.
-    for (size_t y = 0; y < height; ++y) {
-        auto source = alphaPlane.subspan(y * alphaBytesPerRow, width * alphaBytesPerSample);
-        auto row = destination.subspan(y * destinationBytesPerRow, width);
-        if (!alphaLayout->isTenBit) {
-            memcpySpan(row, source);
-            continue;
-        }
-        for (size_t x = 0; x < width; ++x)
-            row[x] = source[2 * x + 1];
-    }
-    return true;
-}
-
-static bool copyColorPlanes(CVPixelBufferRef source, CVPixelBufferRef destination, const YCbCrBiPlanarLayout& layout, size_t width, size_t height)
-{
-    size_t sourceSampleBytes = layout.isTenBit ? 2 : 1;
-    size_t destinationSampleBytes = layout.isTenBit || layout.isFullRange ? 2 : 1;
-    size_t chromaSamplesPerRow = 2 * ((width + 1) / 2);
-    size_t chromaHeight = layout.isChroma422 ? height : (height + 1) / 2;
-
-    struct Plane {
-        size_t samplesPerRow;
-        size_t rows;
-        bool isChroma;
-    };
-    for (auto [index, plane] : std::array { std::pair { 0, Plane { width, height, false } }, std::pair { 1, Plane { chromaSamplesPerRow, chromaHeight, true } } }) {
-        auto sourcePlane = CVPixelBufferGetSpanOfPlane(source, index);
-        size_t sourceBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(source, index);
-        auto destinationPlane = CVPixelBufferGetSpanOfPlane(destination, index);
-        size_t destinationBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(destination, index);
-        if (sourcePlane.size() < plane.rows * sourceBytesPerRow || sourceBytesPerRow < plane.samplesPerRow * sourceSampleBytes
-            || destinationPlane.size() < plane.rows * destinationBytesPerRow || destinationBytesPerRow < plane.samplesPerRow * destinationSampleBytes)
-            return false;
-        for (size_t y = 0; y < plane.rows; ++y)
-            copyRow(destinationPlane.subspan(y * destinationBytesPerRow), sourcePlane.subspan(y * sourceBytesPerRow), plane.samplesPerRow, layout, plane.isChroma);
-    }
-    return true;
+    return description->color.bitDepth;
 }
 
 std::expected<RetainPtr<CVPixelBufferRef>, CVReturn> createPixelBufferWithAlpha(CVPixelBufferRef colorBuffer, CVPixelBufferRef alphaBuffer, CVPixelBufferPoolRef pool)
@@ -444,8 +272,7 @@ std::expected<RetainPtr<CVPixelBufferRef>, CVReturn> createPixelBufferWithAlpha(
         return RetainPtr<CVPixelBufferRef> { };
 
     auto colorFormat = CVPixelBufferGetPixelFormatType(colorBuffer);
-    auto layout = yCbCrBiPlanarLayout(colorFormat);
-    if (!layout) {
+    if (!pixelFormatWithAlpha(colorFormat)) {
         RELEASE_LOG_ERROR(Media, "createPixelBufferWithAlpha: unsupported colour format %" PUBLIC_LOG_STRING, FourCC(colorFormat).string().data());
         return RetainPtr<CVPixelBufferRef> { };
     }
@@ -457,13 +284,9 @@ std::expected<RetainPtr<CVPixelBufferRef>, CVReturn> createPixelBufferWithAlpha(
     }
     RetainPtr output = WTF::move(*outputBuffer);
 
-    {
-        PixelBufferLock colorLock { colorBuffer, kCVPixelBufferLock_ReadOnly };
-        PixelBufferLock outputLock { output, 0 };
-        if (!colorLock || !outputLock || !copyColorPlanes(colorBuffer, output, *layout, CVPixelBufferGetWidth(colorBuffer), CVPixelBufferGetHeight(colorBuffer))) {
-            RELEASE_LOG_ERROR(Media, "createPixelBufferWithAlpha: plane copy failed for colour format %" PUBLIC_LOG_STRING, FourCC(colorFormat).string().data());
-            return RetainPtr<CVPixelBufferRef> { };
-        }
+    if (!PlanarImageConverter::copyColorPlanes(colorBuffer, output)) {
+        RELEASE_LOG_ERROR(Media, "createPixelBufferWithAlpha: plane copy failed for colour format %" PUBLIC_LOG_STRING, FourCC(colorFormat).string().data());
+        return RetainPtr<CVPixelBufferRef> { };
     }
 
     CVBufferPropagateAttachments(colorBuffer, output);
@@ -472,57 +295,34 @@ std::expected<RetainPtr<CVPixelBufferRef>, CVReturn> createPixelBufferWithAlpha(
     return output;
 }
 
-bool copyI420ToPixelBuffer(std::span<const uint8_t> source, size_t width, size_t height, CVPixelBufferRef destination)
+bool copyPlanarYUVToPixelBuffer(std::span<const uint8_t> source, VideoPixelFormat sourceFormat, bool isFullRange, CVPixelBufferRef destination)
 {
-    auto format = CVPixelBufferGetPixelFormatType(destination);
-    bool hasAlpha = format == kCVPixelFormatType_420YpCbCr8VideoRange_8A_TriPlanar || format == pixelFormat420YpCbCr10VideoRange8ATriPlanar;
-    if (!hasAlpha && format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange && format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-        return false;
-    YCbCrBiPlanarLayout layout { .isFullRange = format == pixelFormat420YpCbCr10VideoRange8ATriPlanar };
-
-    size_t chromaWidth = (width + 1) / 2;
-    size_t chromaHeight = (height + 1) / 2;
-    size_t lumaSize = width * height;
-    size_t chromaSize = chromaWidth * chromaHeight;
-    if (!width || !height || CVPixelBufferGetWidth(destination) != width || CVPixelBufferGetHeight(destination) != height
-        || source.size() != lumaSize + 2 * chromaSize + (hasAlpha ? lumaSize : 0))
+    bool hasAlpha = pixelFormatHasAlpha(sourceFormat);
+    auto layout = planarYUVFormatLayout(pixelFormatWithoutAlpha(sourceFormat));
+    IntSize size { static_cast<int>(CVPixelBufferGetWidth(destination)), static_cast<int>(CVPixelBufferGetHeight(destination)) };
+    auto byteSize = VideoFrame::planarBufferSize(size, sourceFormat);
+    if (!layout || !byteSize || source.size() != *byteSize)
         return false;
 
-    PixelBufferLock destinationLock { destination, 0 };
-    if (!destinationLock)
+    auto planeLayouts = VideoFrame::planarBufferLayout(size, sourceFormat);
+    Borrow borrowedPlaneLayouts = planeLayouts;
+    auto plane = [&](const ComputedPlaneLayout& planeLayout) {
+        return PlanarImageConverter::makePlane(source, planeLayout.destinationOffset, planeLayout.destinationStride, planeLayout.sourceWidthBytes / layout->format.sampleSize(), planeLayout.sourceHeight, layout->format);
+    };
+    auto y = plane(borrowedPlaneLayouts[0]);
+    auto u = plane(borrowedPlaneLayouts[1]);
+    auto v = plane(borrowedPlaneLayouts[2]);
+    std::optional<PlanarImageConverter::SourcePlane> alpha;
+    if (hasAlpha)
+        alpha = plane(borrowedPlaneLayouts[3]);
+    if (!y || !u || !v || (hasAlpha && !alpha))
         return false;
 
-    size_t sampleBytes = layout.isFullRange ? 2 : 1;
-    auto lumaDestination = CVPixelBufferGetSpanOfPlane(destination, 0);
-    size_t lumaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(destination, 0);
-    auto chromaDestination = CVPixelBufferGetSpanOfPlane(destination, 1);
-    size_t chromaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(destination, 1);
-    if (lumaBytesPerRow < width * sampleBytes || lumaDestination.size() < height * lumaBytesPerRow
-        || chromaBytesPerRow < 2 * chromaWidth * sampleBytes || chromaDestination.size() < chromaHeight * chromaBytesPerRow)
+    if (!PlanarImageConverter::copyFrame({ layout->subsampling, isFullRange, *y, *u, *v, alpha }, destination))
         return false;
 
-    auto lumaSource = source.first(lumaSize);
-    auto uSource = source.subspan(lumaSize, chromaSize);
-    auto vSource = source.subspan(lumaSize + chromaSize, chromaSize);
-
-    for (size_t y = 0; y < height; ++y)
-        copyRow(lumaDestination.subspan(y * lumaBytesPerRow), lumaSource.subspan(y * width, width), width, layout, false);
-
-    for (size_t y = 0; y < chromaHeight; ++y)
-        copyInterleavedChromaRow(chromaDestination.subspan(y * chromaBytesPerRow), uSource.subspan(y * chromaWidth, chromaWidth), vSource.subspan(y * chromaWidth, chromaWidth), layout.isFullRange);
-
-    if (!hasAlpha)
-        return true;
-
-    auto alphaDestination = CVPixelBufferGetSpanOfPlane(destination, 2);
-    size_t alphaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(destination, 2);
-    if (alphaBytesPerRow < width || alphaDestination.size() < height * alphaBytesPerRow)
-        return false;
-    auto alphaSource = source.subspan(lumaSize + 2 * chromaSize, lumaSize);
-    for (size_t y = 0; y < height; ++y)
-        memcpySpan(alphaDestination.subspan(y * alphaBytesPerRow, width), alphaSource.subspan(y * width, width));
-
-    setStraightAlpha(destination);
+    if (hasAlpha)
+        setStraightAlpha(destination);
     return true;
 }
 
@@ -538,16 +338,7 @@ bool copyAlphaIntoAlphaPlane(CVPixelBufferRef destination, CVPixelBufferRef alph
         return false;
     }
 
-    PixelBufferLock alphaLock { alphaBuffer, kCVPixelBufferLock_ReadOnly };
-    PixelBufferLock destinationLock { destination, 0 };
-    if (!alphaLock || !destinationLock)
-        return false;
-
-    auto alphaPlane = CVPixelBufferGetSpanOfPlane(destination, 2);
-    size_t alphaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(destination, 2);
-    if (alphaPlane.size() < height * alphaBytesPerRow || alphaBytesPerRow < width)
-        return false;
-    if (!copyAlphaPlane(alphaPlane, alphaBytesPerRow, alphaBuffer, width, height)) {
+    if (!PlanarImageConverter::copyLumaToAlphaPlane(alphaBuffer, destination)) {
         RELEASE_LOG_ERROR(Media, "copyAlphaIntoAlphaPlane: unsupported alpha format %" PUBLIC_LOG_STRING, FourCC(CVPixelBufferGetPixelFormatType(alphaBuffer)).string().data());
         return false;
     }
@@ -556,46 +347,42 @@ bool copyAlphaIntoAlphaPlane(CVPixelBufferRef destination, CVPixelBufferRef alph
     return true;
 }
 
-bool copyAlphaFromLumaPlane(CVPixelBufferRef alphaBuffer, std::span<uint8_t> destination, size_t destinationBytesPerRow)
+bool copyAlphaFromLumaPlane(CVPixelBufferRef alphaBuffer, std::span<uint8_t> destination, PlanarImageConverter::SampleFormat format)
 {
     if (!alphaBuffer)
         return false;
 
     size_t width = CVPixelBufferGetWidth(alphaBuffer);
-    size_t height = CVPixelBufferGetHeight(alphaBuffer);
-    if (!width || !height || destinationBytesPerRow < width || destination.size() < (height - 1) * destinationBytesPerRow + width)
+    auto alphaPlane = PlanarImageConverter::makePlane(destination, 0, width * format.sampleSize(), width, CVPixelBufferGetHeight(alphaBuffer), format);
+    if (!alphaPlane)
         return false;
 
-    PixelBufferLock alphaLock { alphaBuffer, kCVPixelBufferLock_ReadOnly };
-    if (!alphaLock)
-        return false;
-
-    if (!copyAlphaPlane(destination, destinationBytesPerRow, alphaBuffer, width, height)) {
+    if (!PlanarImageConverter::copyLumaToAlpha(alphaBuffer, *alphaPlane)) {
         RELEASE_LOG_ERROR(Media, "copyAlphaFromLumaPlane: unsupported alpha format %" PUBLIC_LOG_STRING, FourCC(CVPixelBufferGetPixelFormatType(alphaBuffer)).string().data());
         return false;
     }
     return true;
 }
 
-RetainPtr<CVPixelBufferRef> createBiPlanarPixelBufferFromColorPlanes(CVPixelBufferRef source)
+RetainPtr<CVPixelBufferRef> createPixelBufferWithoutAlphaPlane(CVPixelBufferRef source)
 {
-    auto sourceFormat = CVPixelBufferGetPixelFormatType(source);
-    if (sourceFormat != pixelFormat420YpCbCr10VideoRange8ATriPlanar && sourceFormat != pixelFormat422YpCbCr10VideoRange8ATriPlanar)
+    auto description = PlanarImageConverter::pixelFormatDescription(CVPixelBufferGetPixelFormatType(source));
+    ASSERT(description && description->alpha);
+    if (!description || !description->alpha)
         return nullptr;
-    YCbCrBiPlanarLayout layout { .isTenBit = true, .isChroma422 = sourceFormat == pixelFormat422YpCbCr10VideoRange8ATriPlanar };
-    OSType colorFormat = layout.isChroma422 ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    auto colorFormat = PlanarImageConverter::pixelFormat(description->subsampling, description->color, description->isFullRange);
+    if (!colorFormat)
+        return nullptr;
 
     size_t width = CVPixelBufferGetWidth(source);
     size_t height = CVPixelBufferGetHeight(source);
     NSDictionary *attributes = CVPixelBufferGetIOSurface(source) ? @{ (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{ } } : nil;
     CVPixelBufferRef rawOutput = nullptr;
-    if (CVPixelBufferCreate(kCFAllocatorDefault, width, height, colorFormat, (__bridge CFDictionaryRef)attributes, &rawOutput) != kCVReturnSuccess || !rawOutput)
+    if (CVPixelBufferCreate(kCFAllocatorDefault, width, height, *colorFormat, (__bridge CFDictionaryRef)attributes, &rawOutput) != kCVReturnSuccess || !rawOutput)
         return nullptr;
     RetainPtr output = adoptCF(rawOutput);
 
-    PixelBufferLock sourceLock { source, kCVPixelBufferLock_ReadOnly };
-    PixelBufferLock outputLock { output, 0 };
-    if (!sourceLock || !outputLock || !copyColorPlanes(source, output, layout, width, height))
+    if (!PlanarImageConverter::copyColorPlanes(source, output))
         return nullptr;
 
     CVBufferPropagateAttachments(source, output);
@@ -603,33 +390,18 @@ RetainPtr<CVPixelBufferRef> createBiPlanarPixelBufferFromColorPlanes(CVPixelBuff
     return output;
 }
 
-bool copyAlphaPlaneToBGRAPixelBuffer(CVPixelBufferRef source, CVPixelBufferRef destination)
+// FIXME: Resizing and rotating MediaStream video frames should keep their alpha plane.
+RetainPtr<CVPixelBufferRef> pixelBufferForVideoToolbox(CVPixelBufferRef pixelBuffer)
 {
-    if (!isPixelFormatWithAlphaPlane(CVPixelBufferGetPixelFormatType(source)) || CVPixelBufferGetPixelFormatType(destination) != kCVPixelFormatType_32BGRA)
-        return false;
-    size_t width = CVPixelBufferGetWidth(source);
-    size_t height = CVPixelBufferGetHeight(source);
-    if (width != CVPixelBufferGetWidth(destination) || height != CVPixelBufferGetHeight(destination))
-        return false;
+    if (!pixelBuffer || !PlanarImageConverter::isRegisteredPixelFormat(CVPixelBufferGetPixelFormatType(pixelBuffer)))
+        return pixelBuffer;
+    return createPixelBufferWithoutAlphaPlane(pixelBuffer);
+}
 
-    PixelBufferLock sourceLock { source, kCVPixelBufferLock_ReadOnly };
-    PixelBufferLock destinationLock { destination, 0 };
-    if (!sourceLock || !destinationLock)
+bool copyAlphaPlaneToAlphaChannel(CVPixelBufferRef source, CVPixelBufferRef destination)
+{
+    if (!PlanarImageConverter::copyAlphaPlaneToAlphaChannel(source, destination))
         return false;
-
-    auto alphaPlane = CVPixelBufferGetSpanOfPlane(source, 2);
-    size_t alphaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(source, 2);
-    auto pixels = CVPixelBufferGetSpan(destination);
-    size_t pixelBytesPerRow = CVPixelBufferGetBytesPerRow(destination);
-    if (alphaPlane.size() < height * alphaBytesPerRow || alphaBytesPerRow < width || pixels.size() < height * pixelBytesPerRow || pixelBytesPerRow < 4 * width)
-        return false;
-
-    for (size_t y = 0; y < height; ++y) {
-        auto alpha = alphaPlane.subspan(y * alphaBytesPerRow, width);
-        auto row = pixels.subspan(y * pixelBytesPerRow, 4 * width);
-        for (size_t x = 0; x < width; ++x)
-            row[4 * x + 3] = alpha[x];
-    }
     setStraightAlpha(destination);
     return true;
 }

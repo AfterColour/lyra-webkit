@@ -26,7 +26,7 @@
 #include "config.h"
 #include "DMABufBuffer.h"
 
-#if USE(COORDINATED_GRAPHICS)
+#if USE(COORDINATED_GRAPHICS) && !OS(ANDROID)
 #include "BitmapTexturePool.h"
 #include "CoordinatedPlatformLayerBuffer.h"
 #include "GBMVersioning.h"
@@ -313,6 +313,17 @@ static const HashMap<uint32_t, Vector<YUVPlaneInfo>>& yuvFormatPlaneInfo()
     return yuvFormatsMap;
 }
 
+Vector<uint32_t, 4> DMABufBuffer::allPlaneFormats(uint32_t fourcc)
+{
+    const auto& iter = yuvFormatPlaneInfo().find(fourcc);
+    if (iter == yuvFormatPlaneInfo().end())
+        return { fourcc };
+
+    return iter->value.map<Vector<uint32_t, 4>>([](const YUVPlaneInfo& plane) {
+        return plane.fourcc;
+    });
+}
+
 bool DMABufBuffer::importIfNeeded()
 {
     if (!m_importedTextures.isEmpty())
@@ -585,4 +596,4 @@ sk_sp<SkImage> DMABufBuffer::createPromiseImageForQualcommVideoFrame(const sk_sp
 
 } // namespace WebCore
 
-#endif // USE(COORDINATED_GRAPHICS)
+#endif // USE(COORDINATED_GRAPHICS) && !OS(ANDROID)

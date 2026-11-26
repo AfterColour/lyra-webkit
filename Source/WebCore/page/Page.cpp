@@ -189,6 +189,7 @@
 #include "ScriptRunner.h"
 #include "ScriptedAnimationController.h"
 #include "ScrollLatchingController.h"
+#include "ScrollbarTheme.h"
 #include "ScrollingCoordinator.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "ServiceWorkerThread.h"
@@ -2204,9 +2205,30 @@ void Page::lockAllOverlayScrollbarsToHidden(bool lockOverlayScrollbars)
         if (!scrollableAreas)
             continue;
 
-        for (CheckedRef area : *scrollableAreas)
-            area->lockOverlayScrollbarStateToHidden(lockOverlayScrollbars);
+        // Unlocking runs pending scroll bar style updates, which can add and remove scrollable areas.
+        for (auto& weakArea : copyToVectorOf<WeakPtr<ScrollableArea>>(*scrollableAreas)) {
+            if (CheckedPtr area = weakArea.get())
+                area->lockOverlayScrollbarStateToHidden(lockOverlayScrollbars);
+        }
     }
+}
+
+void Page::setScrollbarStyleOverride(std::optional<ScrollbarStyle> styleOverride)
+{
+    if (styleOverride == m_scrollbarStyleOverride)
+        return;
+
+    m_scrollbarStyleOverride = styleOverride;
+
+    forEachLocalFrame([](LocalFrame& frame) {
+        if (RefPtr frameView = frame.view())
+            frameView->scrollbarStyleDidChange();
+    });
+}
+
+ScrollbarStyle Page::scrollbarStyle() const
+{
+    return m_scrollbarStyleOverride.value_or(ScrollbarTheme::theme().scrollbarStyle());
 }
 
 PageGroup& Page::group()
@@ -5478,7 +5500,7 @@ void Page::resetImageAnalysisQueue()
 
 void Page::updateElementsWithTextRecognitionResults()
 {
-    if (m_textRecognitionResults.isEmptyIgnoringNullReferences())
+    if (m_textRecognitionResults.computeIsEmpty())
         return;
 
     m_textRecognitionResults.removeNullReferences();
@@ -5558,7 +5580,7 @@ JSC::JSGlobalObject* Page::serviceWorkerGlobalObject(DOMWrapperWorld& world)
 
 void Page::setServiceWorkerGlobalScope(ServiceWorkerGlobalScope& serviceWorkerGlobalScope)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_isServiceWorkerPage);
     m_serviceWorkerGlobalScope = serviceWorkerGlobalScope;
 }
@@ -5710,12 +5732,12 @@ void Page::removeRootFrame(LocalFrame& frame)
     chrome().client().rootFrameRemoved(frame);
 }
 
-String Page::ensureMediaKeysStorageDirectoryForOrigin(const SecurityOriginData& origin)
+String Page::ensureMediaKeysStorageDirectoryForOrigin(const SecurityOriginData& origin, std::optional<FrameIdentifier> frameID)
 {
     if (usesEphemeralSession())
         return emptyString();
 
-    return m_storageProvider->ensureMediaKeysStorageDirectoryForOrigin(origin);
+    return m_storageProvider->ensureMediaKeysStorageDirectoryForOrigin(origin, frameID);
 }
 
 void Page::setMediaKeysStorageDirectory(const String& directory)
@@ -6280,7 +6302,7 @@ bool Page::requiresScriptTrackingPrivacyProtections(const URL& scriptURL) const
 {
     RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_mainFrame.get());
     if (RefPtr document = localMainFrame ? localMainFrame->document() : nullptr) {
-        if (document->quirks().needsConsistentQueryParameterFilteringQuirk(scriptURL))
+        if (document->quirks().needsConsistentQueryParameterFilteringQuirkForScript(scriptURL))
             return true;
     }
     if (!advancedPrivacyProtections().contains(AdvancedPrivacyProtections::ScriptTrackingPrivacy))

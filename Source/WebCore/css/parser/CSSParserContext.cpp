@@ -28,6 +28,7 @@
 #include "CSSParserContext.h"
 
 #include "CSSPropertyNames.h"
+#include "CSSURLProvenance.h"
 #include "CSSValuePool.h"
 #include "DocumentLoader.h"
 #include "DocumentQuirks.h"
@@ -80,15 +81,20 @@ CSSParserContext::CSSParserContext(const Document& document)
     *this = document.cssParserContext();
 }
 
-CSSParserContext::CSSParserContext(const Document& document, const URL& sheetBaseURL, ASCIILiteral charset)
+CSSParserContext::CSSParserContext(const Document& document, const URL& sheetBaseURL, ASCIILiteral charset, IsExternalStyleSheet isExternalStyleSheet, ReferrerPolicy referrerPolicy, LoadedFromOpaqueSource loadedFromOpaqueSource)
     : CSSParserContext(document.settings())
 {
     baseURL = sheetBaseURL.isNull() ? document.baseURL() : sheetBaseURL;
     this->charset = charset;
+    this->isExternalStyleSheet = isExternalStyleSheet == IsExternalStyleSheet::Yes;
+    this->referrerPolicy = referrerPolicy;
+    this->loadedFromOpaqueSource = loadedFromOpaqueSource;
     mode = document.inQuirksMode() ? HTMLQuirksMode : HTMLStandardMode;
     isHTMLDocument = document.isHTMLDocument();
     hasDocumentSecurityOrigin = sheetBaseURL.isNull() || protect(document.securityOrigin())->canRequest(baseURL, OriginAccessPatternsForWebProcess::singleton());
     marginTrimInlineSupportsQuirkEnabled = document.quirks().needsMarginTrimInlineSupportsQuirk();
+    if (document.quirks().shouldDisableCSSSizeShorthandQuirk())
+        propertySettings.cssSizeShorthandEnabled = false;
 }
 
 CSSParserContext::CSSParserContext(const Settings& settings)
@@ -140,10 +146,20 @@ CSSParserContext::CSSParserContext(const Settings& settings)
     , cssFontPaletteMixFunctionEnabled { settings.cssFontPaletteMixFunctionEnabled() }
     , cssSymbolsFunctionEnabled { settings.cssSymbolsFunctionEnabled() }
     , cssMeshGradientsEnabled { settings.cssMeshGradientsEnabled() }
+    , cssFreeformGradientsEnabled { settings.cssFreeformGradientsEnabled() }
     , viewportSegmentsAPIEnabled { settings.viewportSegmentsAPIEnabled() }
     , propertySettings { CSSPropertySettings { settings } }
 {
     StaticCSSValuePool::init();
+}
+
+CSS::URLProvenance CSSParserContext::provenance() const
+{
+    return {
+        .styleSheetURL = isExternalStyleSheet ? baseURL : URL { },
+        .styleSheetReferrerPolicy = referrerPolicy,
+        .isStyleSheetOriginClean = loadedFromOpaqueSource == LoadedFromOpaqueSource::No,
+    };
 }
 
 void add(Hasher& hasher, const CSSParserContext& context)
@@ -152,6 +168,7 @@ void add(Hasher& hasher, const CSSParserContext& context)
         context.isHTMLDocument,
         context.hasDocumentSecurityOrigin,
         static_cast<bool>(context.loadedFromOpaqueSource),
+        context.isExternalStyleSheet,
         context.useSystemAppearance,
         context.shouldIgnoreImportRules,
         context.counterStyleAtRuleImageSymbolsEnabled,
@@ -201,10 +218,11 @@ void add(Hasher& hasher, const CSSParserContext& context)
         context.cssFontPaletteMixFunctionEnabled,
         context.cssSymbolsFunctionEnabled,
         context.cssMeshGradientsEnabled,
+        context.cssFreeformGradientsEnabled,
         context.legacyFontFaceAttributeMode,
         context.viewportSegmentsAPIEnabled
     );
-    add(hasher, context.baseURL, context.charset, context.propertySettings, context.mode, context.enclosingRuleType, bits);
+    add(hasher, context.baseURL, context.charset, context.referrerPolicy, context.propertySettings, context.mode, context.enclosingRuleType, bits);
 }
 
 void CSSParserContext::setUASheetMode()

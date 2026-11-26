@@ -568,8 +568,8 @@ void LocalFrameView::didDestroyRenderTree()
 
     ASSERT(!m_embeddedObjectsToUpdate || m_embeddedObjectsToUpdate->isEmpty());
 
-    ASSERT(!m_viewportConstrainedObjects || m_viewportConstrainedObjects->isEmptyIgnoringNullReferences());
-    ASSERT(!m_slowRepaintObjects || m_slowRepaintObjects->isEmptyIgnoringNullReferences());
+    ASSERT(!m_viewportConstrainedObjects || m_viewportConstrainedObjects->computeIsEmpty());
+    ASSERT(!m_slowRepaintObjects || m_slowRepaintObjects->computeIsEmpty());
 }
 
 void LocalFrameView::setContentsSize(const IntSize& size)
@@ -1692,7 +1692,7 @@ String LocalFrameView::debugDescription() const
 
 bool LocalFrameView::canShowNonOverlayScrollbars() const
 {
-    return canHaveScrollbars() && (usesCustomScrollbarStyle() || !ScrollbarTheme::theme().usesOverlayScrollbars());
+    return canHaveScrollbars() && (usesCustomScrollbarStyle() || !usesOverlayScrollbars());
 }
 
 bool LocalFrameView::styleHidesScrollbarWithOrientation(ScrollbarOrientation orientation) const
@@ -1766,7 +1766,7 @@ void LocalFrameView::removeSlowRepaintObject(RenderElement& renderer)
             layer->setNeedsScrollingTreeUpdate();
     }
 
-    if (!m_slowRepaintObjects->isEmptyIgnoringNullReferences())
+    if (!m_slowRepaintObjects->computeIsEmpty())
         return;
 
     m_slowRepaintObjects = nullptr;
@@ -1780,12 +1780,12 @@ bool LocalFrameView::hasSlowRepaintObject(const RenderElement& renderer) const
 
 bool LocalFrameView::hasSlowRepaintObjects() const
 {
-    return m_slowRepaintObjects && !m_slowRepaintObjects->isEmptyIgnoringNullReferences();
+    return m_slowRepaintObjects && !const_cast<const SingleThreadWeakKeyHashSet<RenderElement>&>(*m_slowRepaintObjects).computeIsEmpty();
 }
 
 bool LocalFrameView::hasViewportConstrainedObjects() const
 {
-    return m_viewportConstrainedObjects && !m_viewportConstrainedObjects->isEmptyIgnoringNullReferences();
+    return m_viewportConstrainedObjects && !const_cast<const SingleThreadWeakHashSet<RenderLayerModelObject>&>(*m_viewportConstrainedObjects).computeIsEmpty();
 }
 
 void LocalFrameView::addViewportConstrainedObject(RenderLayerModelObject& object)
@@ -3039,7 +3039,7 @@ OptionSet<StyleColorOptions> LocalFrameView::styleColorOptions(StyleColorOptions
 
 bool LocalFrameView::scrollContentsFastPath(const IntSize& scrollDelta, const IntRect& rectToScroll, const IntRect& clipRect)
 {
-    if (!m_viewportConstrainedObjects || m_viewportConstrainedObjects->isEmptyIgnoringNullReferences()) {
+    if (!m_viewportConstrainedObjects || m_viewportConstrainedObjects->computeIsEmpty()) {
         m_frame->page()->chrome().scroll(scrollDelta, rectToScroll, clipRect);
         return true;
     }
@@ -3433,10 +3433,15 @@ void LocalFrameView::setScrollOffsetWithOptions(const ScrollOffset& scrollOffset
     auto snappedOffset = ceiledIntPoint(scrollAnimator().scrollOffsetAdjustedForSnapping(scrollOffset, options.snapPointSelectionMethod));
     auto snappedPosition = scrollPositionFromOffset(snappedOffset);
 
+    // The scrolling tree applies originalScrollDelta without snapping, so send the snapped position instead.
+    auto adjustedOptions = options;
+    if (snappedOffset != scrollOffset)
+        adjustedOptions.originalScrollDelta = std::nullopt;
+
     if (options.animated == ScrollIsAnimated::Yes)
-        scrollToPositionWithAnimation(snappedPosition, options);
+        scrollToPositionWithAnimation(snappedPosition, adjustedOptions);
     else
-        ScrollView::setScrollPosition(snappedPosition, options);
+        ScrollView::setScrollPosition(snappedPosition, adjustedOptions);
 }
 
 void LocalFrameView::scrollToEdgeWithOptions(RectEdges<bool> edges, const ScrollPositionChangeOptions& options)
@@ -5716,9 +5721,9 @@ void LocalFrameView::updateScrollCorner()
         m_scrollCorner = nullptr;
     else {
         if (CheckedPtr scrollCorner = m_scrollCorner.get())
-            scrollCorner->setStyle(WTF::move(*cornerStyle));
+            scrollCorner->setStyle(makeUniqueRefFromNonNullUniquePtr(WTF::move(cornerStyle)));
         else {
-            m_scrollCorner = createRenderer<RenderScrollbarPart>(protect(renderer->document()), WTF::move(*cornerStyle));
+            m_scrollCorner = createRenderer<RenderScrollbarPart>(protect(renderer->document()), makeUniqueRefFromNonNullUniquePtr(WTF::move(cornerStyle)));
             protect(m_scrollCorner)->initializeStyle();
         }
         invalidateScrollCorner(cornerRect);
@@ -5742,7 +5747,7 @@ void LocalFrameView::paintScrollCorner(GraphicsContext& context, const IntRect& 
     ScrollView::paintScrollCorner(context, cornerRect);
 }
 
-void LocalFrameView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect)
+void LocalFrameView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect, OptionSet<ScrollbarPaintBehavior> paintBehavior)
 {
     if (bar.isCustomScrollbar() && m_frame->isMainFrame()) {
         IntRect toFill = bar.frameRect();
@@ -5750,7 +5755,21 @@ void LocalFrameView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, co
         context.fillRect(toFill, baseBackgroundColor());
     }
 
-    ScrollView::paintScrollbar(context, bar, rect);
+    ScrollView::paintScrollbar(context, bar, rect, paintBehavior);
+}
+
+OptionSet<ScrollbarPaintBehavior> LocalFrameView::scrollbarPaintBehavior() const
+{
+    auto paintBehavior = m_paintBehavior;
+    if (RefPtr parentView = parentFrameView())
+        paintBehavior.add(parentView->paintBehavior() & OptionSet { PaintBehavior::FlattenCompositingLayers, PaintBehavior::Snapshotting });
+
+    OptionSet<ScrollbarPaintBehavior> scrollbarPaintBehavior;
+    if (paintBehavior.contains(PaintBehavior::FlattenCompositingLayers))
+        scrollbarPaintBehavior.add(ScrollbarPaintBehavior::IncludeComposited);
+    if (paintBehavior.contains(PaintBehavior::Snapshotting))
+        scrollbarPaintBehavior.add(ScrollbarPaintBehavior::Snapshot);
+    return scrollbarPaintBehavior;
 }
 
 Color LocalFrameView::documentBackgroundColor() const
@@ -6445,6 +6464,7 @@ void LocalFrameView::forceLayoutForPagination(const FloatSize& pageSize, const F
 
     // Dumping externalRepresentation(m_frame->renderer()).ascii() is a good trick to see
     // the state of things before and after the layout
+    // FIXME: This is the writing mode from before print styles apply, so print styles that change writing-mode swap the page's logical width and height.
     bool isHorizontalWritingMode = renderView->writingMode().isHorizontal();
     float pageLogicalWidth = isHorizontalWritingMode ? pageSize.width() : pageSize.height();
     float pageLogicalHeight = isHorizontalWritingMode ? pageSize.height() : pageSize.width();
@@ -6491,26 +6511,6 @@ void LocalFrameView::forceLayoutForPagination(const FloatSize& pageSize, const F
 
     if (shouldAdjustViewSize == AdjustViewSize::Yes)
         adjustViewSize();
-}
-
-void LocalFrameView::adjustPageHeightDeprecated(float *newBottom, float oldTop, float oldBottom, float /*bottomLimit*/)
-{
-    CheckedPtr renderView = this->renderView();
-    if (!renderView) {
-        *newBottom = oldBottom;
-        return;
-
-    }
-    // Use a context with painting disabled.
-    NullGraphicsContext context;
-    renderView->setTruncatedAt(static_cast<int>(floorf(oldBottom)));
-    IntRect dirtyRect(0, static_cast<int>(floorf(oldTop)), renderView->layoutOverflowRect().maxX(), static_cast<int>(ceilf(oldBottom - oldTop)));
-    renderView->setPrintRect(dirtyRect);
-    protect(renderView->layer())->paint(context, dirtyRect);
-    *newBottom = renderView->bestTruncatedAt();
-    if (!*newBottom)
-        *newBottom = oldBottom;
-    renderView->setPrintRect(IntRect());
 }
 
 float LocalFrameView::documentToAbsoluteScaleFactor(std::optional<float> usedZoom) const
@@ -7273,8 +7273,23 @@ static bool hasDelegatedPageScale(const LocalFrameView& view)
     return page && page->delegatesScaling();
 }
 
+static std::optional<FloatSize> printedPageAreaSize(const LocalFrameView& view)
+{
+    CheckedPtr renderView = view.renderView();
+    if (!renderView)
+        return std::nullopt;
+    auto pageAreaLogicalSize = renderView->printedPageAreaLogicalSize();
+    if (!pageAreaLogicalSize)
+        return std::nullopt;
+    FloatSize size { *pageAreaLogicalSize };
+    return renderView->writingMode().isHorizontal() ? size : size.transposedSize();
+}
+
 FloatSize LocalFrameView::calculateSizeForCSSViewportUnitsOverride(std::optional<OverrideViewportSize> override) const
 {
+    if (auto pageAreaSize = printedPageAreaSize(*this))
+        return *pageAreaSize;
+
     OverrideViewportSize viewportSize;
 
     if (override) {
@@ -7307,6 +7322,9 @@ FloatSize LocalFrameView::calculateSizeForCSSViewportUnitsOverride(std::optional
 
 FloatSize LocalFrameView::sizeForCSSDynamicViewportUnits() const
 {
+    if (auto pageAreaSize = printedPageAreaSize(*this))
+        return *pageAreaSize;
+
     bool useFixedLayout = this->useFixedLayout();
 
     if (useFixedLayout && sizeForCSSSmallViewportUnits() == sizeForCSSLargeViewportUnits())
@@ -7442,6 +7460,13 @@ Style::ScrollbarGutter LocalFrameView::scrollbarGutterStyle()  const
     return CSS::Keyword::Auto { };
 }
 
+std::optional<ScrollbarStyle> LocalFrameView::scrollbarStyleOverride() const
+{
+    if (RefPtr page = m_frame->page())
+        return page->scrollbarStyleOverride();
+    return std::nullopt;
+}
+
 ScrollbarWidth LocalFrameView::scrollbarWidthStyle()  const
 {
     auto* document = m_frame->document();
@@ -7545,11 +7570,36 @@ void LocalFrameView::writeRenderTreeAsText(TextStream& ts, OptionSet<RenderAsTex
     externalRepresentationForLocalFrame(ts, frame(), behavior);
 }
 
+static void collectUnregisteredScrollableAreas(RenderLayer& layer, const LocalFrameView::ScrollableAreaSet* registeredScrollableAreas, Vector<WeakPtr<ScrollableArea>>& scrollableAreas)
+{
+    if (CheckedPtr scrollableArea = layer.scrollableArea()) {
+        if (!registeredScrollableAreas || !registeredScrollableAreas->contains(*scrollableArea))
+            scrollableAreas.append(*scrollableArea);
+    }
+    for (CheckedPtr child = layer.firstChild(); child; child = child->nextSibling())
+        collectUnregisteredScrollableAreas(*child, registeredScrollableAreas, scrollableAreas);
+}
+
 void LocalFrameView::scrollbarStyleDidChange()
 {
+    // Areas that can't scroll aren't in scrollableAreas(), and with overlay scroll bars, overflow: scroll gives them no
+    // scroll bars and maybe no scroll bars controller. They still need to add or remove scroll bars.
+    Vector<WeakPtr<ScrollableArea>> unregisteredScrollableAreas;
+    if (CheckedPtr renderView = this->renderView()) {
+        CheckedPtr layer = renderView->layer();
+        collectUnregisteredScrollableAreas(*layer, this->scrollableAreas(), unregisteredScrollableAreas);
+    }
+
+    // Updating the scroll bars lays out the scrollable areas again, which can add and remove scrollable areas.
     if (auto scrollableAreas = this->scrollableAreas()) {
-        for (CheckedRef scrollableArea : *scrollableAreas)
-            scrollableArea->scrollbarsController().updateScrollbarStyle();
+        for (auto& weakScrollableArea : copyToVectorOf<WeakPtr<ScrollableArea>>(*scrollableAreas)) {
+            if (CheckedPtr scrollableArea = weakScrollableArea.get())
+                scrollableArea->scrollbarsController().updateScrollbarStyle();
+        }
+    }
+    for (auto& weakScrollableArea : unregisteredScrollableAreas) {
+        if (CheckedPtr scrollableArea = weakScrollableArea.get())
+            scrollableArea->scrollbarStyleChanged(scrollableArea->scrollbarStyle(), true);
     }
     scrollbarsController().updateScrollbarStyle();
 }
@@ -7570,8 +7620,8 @@ int LocalFrameView::scrollbarGutterWidth(bool isHorizontalWritingMode) const
     if (verticalScrollbar() && protect(verticalScrollbar())->isOverlayScrollbar())
         return 0;
 
-    if (!verticalScrollbar() && !(scrollbarGutterStyle().isAuto() || ScrollbarTheme::theme().usesOverlayScrollbars()) && isHorizontalWritingMode)
-        return ScrollbarTheme::theme().scrollbarThickness(scrollbarWidthStyle());
+    if (!verticalScrollbar() && !(scrollbarGutterStyle().isAuto() || usesOverlayScrollbars()) && isHorizontalWritingMode)
+        return ScrollbarTheme::theme().scrollbarThickness(scrollbarStyle(), scrollbarWidthStyle());
 
     if (!verticalScrollbar())
         return 0;

@@ -246,7 +246,7 @@ static FloatRect strokedPathBoundingBox(CGContextRef context, NOESCAPE const Inv
 
 #if !HAVE(CGSTYLE_FIXES_DROP_SHADOW_BLUR)
 // Older transparency layers are bounded by the clip, so content outside of it would lose its shadow.
-void GraphicsContextCG::paintGradientInCGLayer(Gradient& gradient, const AffineTransform& gradientSpaceTransform, const FloatRect& contentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip)
+void GraphicsContextCG::paintGradientInCGLayer(const Gradient& gradient, const AffineTransform& gradientSpaceTransform, const FloatRect& contentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip)
 {
     FloatRect layerBounds = enclosingIntRect(contentBounds);
     if (layerBounds.isEmpty())
@@ -266,7 +266,7 @@ void GraphicsContextCG::paintGradientInCGLayer(Gradient& gradient, const AffineT
 }
 #endif
 
-void GraphicsContextCG::paintGradientInClip(Gradient& gradient, const AffineTransform& gradientSpaceTransform, NOESCAPE const Invocable<FloatRect()> auto& computeContentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip)
+void GraphicsContextCG::paintGradientInClip(const Gradient& gradient, const AffineTransform& gradientSpaceTransform, NOESCAPE const Invocable<FloatRect()> auto& computeContentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip)
 {
     bool hasDropShadow = this->hasDropShadow();
 #if !HAVE(CGSTYLE_FIXES_DROP_SHADOW_BLUR)
@@ -386,14 +386,15 @@ void GraphicsContextCG::save(GraphicsContextState::Purpose purpose)
     CGContextSaveGState(contextForState());
 }
 
-void GraphicsContextCG::restore(GraphicsContextState::Purpose purpose)
+bool GraphicsContextCG::restore(GraphicsContextState::Purpose purpose)
 {
-    if (!stackSize())
-        return;
+    if (!canRestore(purpose))
+        return false;
 
     GraphicsContext::restore(purpose);
     CGContextRestoreGState(contextForState());
     m_userToDeviceTransformKnownToBeIdentity = false;
+    return true;
 }
 
 void GraphicsContextCG::drawNativeImage(const NativeImage& nativeImage, const FloatRect& destRect, const FloatRect& srcRect, RasterDrawingOptions options)
@@ -988,7 +989,7 @@ void GraphicsContextCG::fillRect(const FloatRect& rect, RequiresClipToRect requi
     CGContextFillRect(context, rect);
 }
 
-void GraphicsContextCG::fillRect(const FloatRect& rect, Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
+void GraphicsContextCG::fillRect(const FloatRect& rect, const Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
 {
     paintGradientInClip(gradient, gradientSpaceTransform, [&] {
         return rect;
@@ -1190,6 +1191,16 @@ IntRect GraphicsContextCG::clipBounds() const
     return enclosingIntRect(CGContextGetClipBoundingBox(contextForDraw()));
 }
 
+void GraphicsContextCG::drawGlyphsImmediate(const FontBase& font, std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances, const FloatPoint& point, FontSmoothingMode fontSmoothingMode)
+{
+    auto textDrawingMode = this->textDrawingMode();
+    if (textDrawingMode.contains(TextDrawingMode::Fill) && fillPattern())
+        applyFillPattern();
+    if (textDrawingMode.contains(TextDrawingMode::Stroke) && strokePattern())
+        applyStrokePattern();
+    FontCascade::drawGlyphs(*this, font, glyphs, advances, point, fontSmoothingMode);
+}
+
 void GraphicsContextCG::beginTransparencyLayer(float opacity)
 {
     GraphicsContext::beginTransparencyLayer(opacity);
@@ -1218,6 +1229,9 @@ void GraphicsContextCG::beginTransparencyLayer(CompositeOperator, BlendMode)
 
 void GraphicsContextCG::endTransparencyLayer()
 {
+    if (!canRestore(GraphicsContextState::Purpose::TransparencyLayer))
+        return;
+
     GraphicsContext::endTransparencyLayer();
 
     const RetainPtr<CGContextRef>& context = contextForDraw();

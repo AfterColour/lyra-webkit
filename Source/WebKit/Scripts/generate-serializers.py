@@ -124,6 +124,7 @@ def matches_bundle(item, bundle_filter):
 # Alias - this type is not a struct or class, but a typedef.
 # Nested - this type is only serialized as a member of its parent, so work around the need for http://wg21.link/P0289 and don't forward declare it in the header.
 # RefCounted - deserializer returns a std::optional<Ref<T>> instead of a std::optional<T>.
+# RefCounted=Const - like RefCounted, but the deserializer returns a std::optional<Ref<const T>>, for types whose create() returns a Ref<const T>.
 # UniqueRef - deserializer returns a std::optional<UniqueRef<T>> instead of a std::optional<T>, for types that must be heap allocated.
 # LegacyPopulateFromEmptyConstructor - instead of calling a constructor with the members, call the empty constructor then insert the members one at a time.
 # OptionSet - for enum classes, instead of only allowing deserialization of the exact values, allow deserialization of any bit combination of the values.
@@ -137,6 +138,7 @@ def matches_bundle(item, bundle_filter):
 # Supported member attributes:
 #
 # BitField - work around the need for http://wg21.link/P0572 and don't check that the serialization order matches the memory layout.
+# Const - decode into a const local and pass it to the constructor or create function as a const lvalue instead of moving it. Use this when the decoded value is only read during construction (e.g. a Vector passed to a std::span parameter), so that the borrow checker can see that the loan on it is guarded by const.
 # EncodeRequestBody - Include the body of the WebCore::ResourceRequest when encoding (by default, it is omitted).
 # Validator - additional C++ to validate the value when decoding
 # NotSerialized - member is present in structure but intentionally not serialized.
@@ -179,6 +181,7 @@ class SerializedType(object):
         self.condition = condition
         self.encoders = ['Encoder']
         self.return_ref = False
+        self.return_const_ref = False
         self.return_unique_ref = False
         self.construct_subclass = None
         self.create_using = False
@@ -219,6 +222,9 @@ class SerializedType(object):
                         self.custom_secure_coding_class = value
                     elif key == 'Wrapper':
                         self.generic_wrapper = value
+                    elif key == 'RefCounted' and value == 'Const':
+                        self.return_ref = True
+                        self.return_const_ref = True
                     elif key == 'GRefPtrWrapped':
                         self.gref_type = value
                         self.generic_wrapper = f'{self.namespace}::{self.name}'
@@ -440,6 +446,9 @@ class MemberVariable(object):
             if attribute == 'OptionalTupleBits':
                 return True
         return False
+
+    def is_const(self):
+        return 'Const' in self.attributes
 
     def value_without_question_mark(self):
         value = self.name
@@ -689,7 +698,7 @@ def one_argument_coder_declaration(type, template_argument):
         else:
             result.append(f'    static void encode({encoder}&, const {name_with_template}&);')
     if type.return_ref:
-        result.append(f'    static std::optional<Ref<{name_with_template}>> decode(Decoder&);')
+        result.append(f'    static std::optional<Ref<{"const " if type.return_const_ref else ""}{name_with_template}>> decode(Decoder&);')
     elif type.return_unique_ref:
         result.append(f'    static std::optional<UniqueRef<{name_with_template}>> decode(Decoder&);')
     else:
@@ -1069,6 +1078,11 @@ def decode_type(type, serialized_types):
         if member.condition is not None:
             result.append(f'#if {member.condition}')
         sanitized_variable_name = sanitize_string_for_variable_name(member.name)
+        if member.is_const():
+            if member.is_subclass or member.optional_tuple_bits() or member.optional_tuple_bit() is not None or 'EncodeRequestBody' in member.attributes:
+                raise Exception(f'{type.namespace_and_name()}: member {member.name}: Const is not supported together with OptionalTupleBits, OptionalTupleBit, or EncodeRequestBody')
+            if type.populate_from_empty_constructor:
+                raise Exception(f'{type.namespace_and_name()}: member {member.name}: Const is not supported on types with LegacyPopulateFromEmptyConstructor')
         for attribute in member.attributes:
             precondition = re.search(r'Precondition=\'(.*)\'', attribute)
             if precondition:
@@ -1112,10 +1126,11 @@ def decode_type(type, serialized_types):
                 result.append('            return std::nullopt;')
                 result.append('    }')
         else:
+            const_qualifier = 'const ' if member.is_const() else ''
             if should_decode_ref(member, serialized_types):
-                result.append(f'    auto {sanitized_variable_name} = decoder.decode<Ref<{member.type}>>();')
+                result.append(f'    {const_qualifier}auto {sanitized_variable_name} = decoder.decode<Ref<{member.type}>>();')
             else:
-                result.append(f'    auto {sanitized_variable_name} = decoder.decode<{member.type}>();')
+                result.append(f'    {const_qualifier}auto {sanitized_variable_name} = decoder.decode<{member.type}>();')
             if 'EncodeRequestBody' in member.attributes:
                 result.append(f'    if ({sanitized_variable_name}) {{')
                 result.append(f'        if (auto {sanitized_variable_name}Body = decoder.decode<IPC::FormDataReference>())')
@@ -1183,7 +1198,12 @@ def construct_type(type, specialization, indentation):
         member = serialized_members[i]
         if member.condition is not None:
             result.append(f'#if {member.condition}')
-        result.append(f'{indent(indentation + 1)}WTF::move({"" if member.optional_tuple_bit() else "*"}{sanitize_string_for_variable_name(member.name)}){"" if i == len(serialized_members) - 1 else ","}')
+        separator = '' if i == len(serialized_members) - 1 else ','
+        variable_name = sanitize_string_for_variable_name(member.name)
+        if member.is_const():
+            result.append(f'{indent(indentation + 1)}*{variable_name}{separator}')
+        else:
+            result.append(f'{indent(indentation + 1)}WTF::move({"" if member.optional_tuple_bit() else "*"}{variable_name}){separator}')
         if member.condition is not None:
             result.append('#endif')
     for i in range(len(type.dictionary_members)):
@@ -1266,7 +1286,7 @@ def generate_one_impl(type, template_argument, serialized_types):
     if type.cf_type is not None:
         result.append(f'std::optional<RetainPtr<{name_with_template}>> ArgumentCoder<RetainPtr<{name_with_template}>>::decode(Decoder& decoder)')
     elif type.return_ref:
-        result.append(f'std::optional<Ref<{name_with_template}>> ArgumentCoder<{name_with_template}>::decode(Decoder& decoder)')
+        result.append(f'std::optional<Ref<{"const " if type.return_const_ref else ""}{name_with_template}>> ArgumentCoder<{name_with_template}>::decode(Decoder& decoder)')
     elif type.return_unique_ref:
         result.append(f'std::optional<UniqueRef<{name_with_template}>> ArgumentCoder<{name_with_template}>::decode(Decoder& decoder)')
     else:
@@ -2274,7 +2294,7 @@ _SWIFT_COMPATIBLE_TYPE_ATTRIBUTES = frozenset([
     'LegacyPopulateFromEmptyConstructor', 'Nested', 'RValue', 'RefCounted', 'Swift', 'WebKitPlatform', 'Wrapper',
 ])
 _SWIFT_COMPATIBLE_ENUM_ATTRIBUTES = frozenset(['AdditionalEncoder', 'CustomHeader', 'Nested', 'OptionSet', 'Swift', 'WebKitPlatform'])
-_SWIFT_COMPATIBLE_MEMBER_ATTRIBUTES = frozenset(['BitField', 'NotSerialized'])
+_SWIFT_COMPATIBLE_MEMBER_ATTRIBUTES = frozenset(['BitField', 'Const', 'NotSerialized'])
 
 # Types that generated Swift names without qualification, so must not be shadowed by a type in IPCTypes.
 _SWIFT_RESERVED_TYPE_NAMES = frozenset([

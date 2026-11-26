@@ -312,7 +312,7 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
         protect(layoutRoot)->absoluteQuads(layoutAreas);
 
         clearSubtreeLayoutRoot();
-        ASSERT(m_percentHeightIgnoreList.isEmptyIgnoringNullReferences());
+        ASSERT(m_percentHeightIgnoreList.computeIsEmpty());
 
 #if !LOG_DISABLED && ENABLE(TREE_DEBUGGING)
         auto layoutLogEnabled = [] {
@@ -1219,18 +1219,18 @@ Document* LocalFrameViewLayoutContext::document() const
     return frame().document();
 }
 
-ListItemExcludedMarkerScope::ListItemExcludedMarkerScope(LocalFrameViewLayoutContext& layoutContext, RenderListOutsideMarker& excludedMarker)
+ListItemOutsideMarkerScope::ListItemOutsideMarkerScope(LocalFrameViewLayoutContext& layoutContext, RenderListItem& listItem)
     : m_layoutContext(layoutContext)
 {
     // Nested list items lay out inside their ancestor's layout, so this is a stack: an ancestor stays in it while
     // its descendant list item lays out, because the line that descendant produces may well be the ancestor's
     // first formatted line too, and then it has to align both markers.
-    layoutContext.m_excludedMarkers.append(excludedMarker);
+    layoutContext.m_listItemsWithOutsideMarker.append(listItem);
 }
 
-ListItemExcludedMarkerScope::~ListItemExcludedMarkerScope()
+ListItemOutsideMarkerScope::~ListItemOutsideMarkerScope()
 {
-    m_layoutContext->m_excludedMarkers.removeLast();
+    m_layoutContext->m_listItemsWithOutsideMarker.removeLast();
 }
 
 } // namespace WebCore

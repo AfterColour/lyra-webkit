@@ -96,7 +96,7 @@ public:
     // On attach and parent style change.
     void inheritStyleFromParent();
     bool inheritsStyleFromDisplayContentsParent() const { return Layout::InlineTextBox::inheritsStyleFromDisplayContentsParent(); }
-    void setStyleInheritedFromDisplayContentsParent(Style::ComputedStyle&&);
+    void setStyleInheritedFromDisplayContentsParent(UniqueRef<Style::ComputedStyle>&&);
     void clearStyleInheritedFromDisplayContentsParent();
     const Style::ComputedStyle* lazyPseudoElementStyle(const Style::PseudoElementIdentifier&, const Style::ComputedStyle* parentStyle = nullptr) const LIFETIME_BOUND;
 
@@ -139,10 +139,6 @@ public:
     virtual void setTextWithOffset(const String&, unsigned offset);
 
     bool canBeSelectionLeaf() const override { return !layoutBox().contentGlyph(); }
-
-    // Alternative description from 'content' that can be used for accessibility instead of the text. Null (unspecified) is distinct from empty string.
-    NODELETE const String& altText() const LIFETIME_BOUND;
-    void setAltText(const String&);
 
     LayoutRect collectSelectionGeometriesForLineBoxes(const RenderLayerModelObject* repaintContainer, bool clipToVisibleContent, Vector<FloatQuad>&);
 
@@ -239,7 +235,6 @@ private:
     unsigned m_originalTextDiffersFromRendered : 1 { false };
     unsigned m_layoutBoxContentNeedsUpdate : 1 { false };
     unsigned m_hasSecureTextTimer : 1 { false };
-    unsigned m_hasAltText : 1 { false };
     unsigned m_fontCodePath : 2; // FontCascade::CodePath. Same type as the other bits so MSVC packs them together.
 
     // FIXME: This should probably be part of the text sizing structures in Document instead. That would save some memory.
@@ -267,21 +262,21 @@ inline const Style::ComputedStyle* RenderText::lazyPseudoElementStyle(const Styl
 
 inline Color RenderText::selectionBackgroundColor() const
 {
-    if (auto* ancestor = firstNonAnonymousAncestor())
+    if (CheckedPtr ancestor = firstNonAnonymousAncestor())
         return ancestor->selectionBackgroundColor();
     return Color();
 }
 
 inline Color RenderText::selectionForegroundColor() const
 {
-    if (auto* ancestor = firstNonAnonymousAncestor())
+    if (CheckedPtr ancestor = firstNonAnonymousAncestor())
         return ancestor->selectionForegroundColor();
     return Color();
 }
 
 inline Color RenderText::selectionEmphasisMarkColor() const
 {
-    if (auto* ancestor = firstNonAnonymousAncestor())
+    if (CheckedPtr ancestor = firstNonAnonymousAncestor())
         return ancestor->selectionEmphasisMarkColor();
     return Color();
 }

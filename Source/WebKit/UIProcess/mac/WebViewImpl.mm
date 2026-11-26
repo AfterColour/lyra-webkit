@@ -70,6 +70,9 @@
 #import "WKAlternatePDFHUDView.h"
 #import "WKAppKitGestureController.h"
 #import "WKDefaultPDFHUDView.h"
+#if ENABLE(DOCUMENT_PIP)
+#import "WKDocumentPictureInPictureWindowController.h"
+#endif
 #import "WKEditCommand.h"
 #import "WKErrorInternal.h"
 #import "WKFullScreenWindowController.h"
@@ -129,6 +132,7 @@
 #import <WebCore/LegacyNSPasteboardTypes.h>
 #import <WebCore/LoaderNSURLExtras.h>
 #import <WebCore/LocalizedStrings.h>
+#import <WebCore/NodeHTMLConverter.h>
 #import <WebCore/NowPlayingInfo.h>
 #import <WebCore/Pasteboard.h>
 #import <WebCore/PlatformDynamicRangeLimitCocoa.h>
@@ -1464,6 +1468,10 @@ WebViewImpl::~WebViewImpl()
     [m_windowVisibilityObserver stopObserving];
     m_targetWindowForMovePreparation = nil;
 
+#if ENABLE(DOCUMENT_PIP)
+    closeDocumentPictureInPictureWindowController();
+#endif
+
     m_page->close();
 
     WebProcessPool::statistics().wkViewCount--;
@@ -1525,6 +1533,11 @@ void WebViewImpl::processDidExit()
 void WebViewImpl::pageClosed()
 {
     updateRemoteAccessibilityRegistration(false);
+
+#if ENABLE(DOCUMENT_PIP)
+    // https://wicg.github.io/document-picture-in-picture/#close-on-destroy
+    closeDocumentPictureInPictureWindowController();
+#endif
 }
 
 void WebViewImpl::didRelaunchProcess()
@@ -1938,6 +1951,10 @@ void WebViewImpl::setFrameSize(CGSize)
 #endif
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)
     updateWebContentDistancesFromEdges();
+#endif
+
+#if HAVE(WINDOW_CAPTURE)
+    m_page->updateTabCaptureWindowSize();
 #endif
 }
 
@@ -2447,7 +2464,7 @@ bool WebViewImpl::acceptsFirstMouse(NSEvent *event)
         return false;
 
     auto previousEvent = setLastMouseDownEvent(event);
-    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven));
+    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default));
     bool result = m_page->acceptsFirstMouse(event.eventNumber, WTF::move(mouseEvent));
     setLastMouseDownEvent(previousEvent.get());
     return result;
@@ -2476,7 +2493,7 @@ bool WebViewImpl::shouldDelayWindowOrderingForEvent(NSEvent *event)
     }
 
     auto previousEvent = setLastMouseDownEvent(event);
-    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven));
+    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default));
     bool result = m_page->shouldDelayWindowOrderingForEvent(WTF::move(mouseEvent));
     setLastMouseDownEvent(previousEvent.get());
     return result;
@@ -2764,7 +2781,7 @@ void WebViewImpl::scheduleMouseDidMoveOverElementForModifierFlagsChange(NSEvent 
     RetainPtr fakeEvent = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:flagsChangedEvent.window.mouseLocationOutsideOfEventStream
         modifierFlags:flagsChangedEvent.modifierFlags timestamp:flagsChangedEvent.timestamp windowNumber:flagsChangedEvent.windowNumber
         context:nullptr eventNumber:0 clickCount:0 pressure:0];
-    Ref webEvent = NativeWebMouseEvent::create(fakeEvent.get(), m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven);
+    Ref webEvent = NativeWebMouseEvent::create(fakeEvent.get(), m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default);
     m_page->dispatchMouseDidMoveOverElementForModifierFlagsChange(WTF::move(webEvent));
 }
 
@@ -2968,7 +2985,7 @@ void WebViewImpl::pressureChangeWithEvent(NSEvent *event)
     if (event.phase != NSEventPhaseChanged && event.phase != NSEventPhaseBegan && event.phase != NSEventPhaseEnded)
         return;
 
-    Ref webEvent = NativeWebMouseEvent::create(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven);
+    Ref webEvent = NativeWebMouseEvent::create(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default);
     m_page->handleMouseEvent(WTF::move(webEvent));
 
     m_lastPressureEvent = event;
@@ -2995,6 +3012,38 @@ void WebViewImpl::closeFullScreenWindowController()
 
     [m_fullScreenWindowController close];
     m_fullScreenWindowController = nullptr;
+}
+#endif
+
+#if ENABLE(DOCUMENT_PIP)
+void WebViewImpl::createDocumentPictureInPicturePage(Ref<API::PageConfiguration>&& configuration, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& completionHandler)
+{
+    // https://wicg.github.io/document-picture-in-picture/#one-pip-window
+    closeDocumentPictureInPictureWindowController();
+
+    RetainPtr view = m_view.get();
+    if (!view)
+        return completionHandler(nullptr);
+
+    RetainPtr controller = adoptNS([[WKDocumentPictureInPictureWindowController alloc] initWithOpenerWebView:view.get() configuration:configuration.get()]);
+    RefPtr page = [controller page];
+    if (!page)
+        return completionHandler(nullptr);
+
+    m_documentPictureInPictureWindowController = WTF::move(controller);
+    completionHandler(WTF::move(page));
+}
+
+void WebViewImpl::closeDocumentPictureInPictureWindowController()
+{
+    if (RetainPtr controller = std::exchange(m_documentPictureInPictureWindowController, nil))
+        [controller close];
+}
+
+void WebViewImpl::documentPictureInPictureWindowControllerDidClose(WKDocumentPictureInPictureWindowController *controller)
+{
+    if (m_documentPictureInPictureWindowController == controller)
+        m_documentPictureInPictureWindowController = nil;
 }
 #endif
 
@@ -3073,6 +3122,7 @@ static String commandNameForSelector(SEL selector)
 bool WebViewImpl::executeSavedCommandBySelector(SEL selector)
 {
     LOG(TextInput, "Executing previously saved command %s", sel_getName(selector));
+    SetForScope isExecutingSavedCommand { m_isExecutingSavedCommandBySelector, true };
     // The sink does two things: 1) Tells us if the responder went unhandled, and
     // 2) prevents any NSBeep; we don't ever want to beep here.
     RetainPtr<WKResponderChainSink> sink = adoptNS([[WKResponderChainSink alloc] initWithResponderChain:m_view.get().get()]);
@@ -3083,6 +3133,10 @@ bool WebViewImpl::executeSavedCommandBySelector(SEL selector)
 
 void WebViewImpl::executeEditCommandForSelector(SEL selector, const String& argument)
 {
+    if (selector == @selector(copy:) && !m_isExecutingSavedCommandBySelector) {
+        m_page->executeUserInitiatedCopyCommand();
+        return;
+    }
     m_page->executeEditCommand(commandNameForSelector(selector), argument);
 }
 
@@ -3345,6 +3399,17 @@ void WebViewImpl::changeFontAttributesFromSender(id sender)
     auto& editorState = m_page->editorState();
     if (!editorState.isContentEditable || editorState.selectionType == WebCore::SelectionType::None)
         return;
+
+    // A formatting style can carry a block intent, as in -[NSTextView changeAttributes:]. Its other attributes then
+    // describe how the block looks, which the page's style sheet decides, so they are not applied inline.
+    if (WebCore::presentationIntentHTMLInterchangeEnabled() && [sender respondsToSelector:@selector(convertAttributes:)]) {
+        RetainPtr<NSDictionary> convertedAttributes = [sender convertAttributes:@{ }];
+        RetainPtr intent = dynamic_objc_cast<NSPresentationIntent>([convertedAttributes objectForKey:NSPresentationIntentAttributeName]);
+        if (auto blockIntent = WebCore::BlockPresentationIntent::fromPresentationIntent(intent.get())) {
+            m_page->applyBlockPresentationIntent(*blockIntent);
+            return;
+        }
+    }
 
     m_page->changeFontAttributes(WebCore::computedFontAttributeChanges(NSFontManager.sharedFontManager, sender));
 }
@@ -5213,7 +5278,6 @@ void WebViewImpl::provideDataForPasteboard(NSPasteboard *pasteboard, NSString *t
             [pasteboard setData:(__bridge NSData *)platformData.get() forType:type];
     }
 
-    // FIXME: Need to support NSRTFDPboardType.
     if ([type isEqual:WebCore::legacyTIFFPasteboardTypeSingleton()])
         [pasteboard setData:(__bridge NSData *)RetainPtr { promisedImage->adapter().tiffRepresentation(WebCore::ImageDrawDescriptor { WebCore::ConcreteObjectSize::fixed(promisedImage->size()) }) }.get() forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
 }
@@ -5797,7 +5861,7 @@ void WebViewImpl::gestureEventWasNotHandledByWebCoreFromViewOnly(NSEvent *event)
 
 void WebViewImpl::magnificationGestureEventWasNotHandledByWebCoreFromViewOnly(NSEventPhase phase, CGFloat magnification, NSPoint locationInWindow)
 {
-    applyNativeMagnification(magnification, WebEventFactory::phaseForNativeEventPhase(phase), [m_view.get() convertPoint:locationInWindow fromView:nil], WebEventInputSource::Automation);
+    applyNativeMagnification(magnification, WebEventFactory::phaseForNativeEventPhase(phase), [m_view.get() convertPoint:locationInWindow fromView:nil], WebEventInputSource::Touch);
 }
 
 void WebViewImpl::applyNativeMagnification(float magnification, WebEventPhase phase, FloatPoint originInViewCoordinates, WebEventInputSource inputSource)
@@ -6077,9 +6141,9 @@ void WebViewImpl::insertText(id string, NSRange replacementRange)
         WebCore::collectDictationTextAlternatives(attributedString, dictationAlternatives);
         registerUndoGroup = WebCore::shouldRegisterInsertionUndoGroup(attributedString);
         // FIXME: We ignore most attributes from the string, so for example inserting from Character Palette loses font and glyph variation data.
-        text = [string string];
+        text = [attributedString string];
     } else
-        text = string;
+        text = checked_objc_cast<NSString>(string);
 
     m_isTextInsertionReplacingSoftSpace = false;
     if (m_softSpaceRange.location != NSNotFound && (replacementRange.location == NSMaxRange(m_softSpaceRange) || replacementRange.location == NSNotFound) && !replacementRange.length && [[NSSpellChecker sharedSpellChecker] deletesAutospaceBeforeString:text.get() language:nil]) {
@@ -6543,9 +6607,9 @@ void WebViewImpl::setMarkedText(id string, NSRange selectedRange, NSRange replac
     RetainPtr<NSString> text;
 
     if (isAttributedString) {
-        // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
-        text = [string string];
         RetainPtr attributedString = checked_objc_cast<NSAttributedString>(string);
+        // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
+        text = [attributedString string];
 #if HAVE(REDESIGNED_TEXT_CURSOR)
         if (shouldUseHighlightsForMarkedText(attributedString))
             highlights = compositionHighlights(attributedString);
@@ -6553,7 +6617,7 @@ void WebViewImpl::setMarkedText(id string, NSRange selectedRange, NSRange replac
 #endif
             underlines = compositionUnderlines(attributedString);
     } else {
-        text = string;
+        text = checked_objc_cast<NSString>(string);
         underlines.append(WebCore::CompositionUnderline(0, [text length], WebCore::CompositionUnderlineColor::TextColor, WebCore::Color::black, false));
     }
 
@@ -6965,7 +7029,7 @@ void WebViewImpl::mouseEntered(NSEvent *event)
         return;
     }
 
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::mouseExited(NSEvent *event)
@@ -6978,37 +7042,37 @@ void WebViewImpl::mouseExited(NSEvent *event)
         return;
     }
 
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::otherMouseDown(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::otherMouseDragged(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::otherMouseUp(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::rightMouseDown(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::rightMouseDragged(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::rightMouseUp(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::mouseMovedInternal(NSEvent *event, WebEventInputSource inputSource)
@@ -7859,7 +7923,7 @@ void WebViewImpl::endPreviewPanelControl(QLPreviewPanel *panel)
 void WebViewImpl::handleClickForDataDetectionResult(const WebCore::DataDetectorElementInfo& info, const WebCore::IntPoint& clickLocation)
 {
 #if ENABLE(REVEAL)
-    m_revealItemPresenter = adoptNS([[WKRevealItemPresenter alloc] initWithWebViewImpl:*this item:adoptNS([PAL::allocRVItemInstance() initWithDDResult:info.result.get()]).get() frame:info.elementBounds menuLocation:clickLocation]);
+    m_revealItemPresenter = adoptNS([[WKRevealItemPresenter alloc] initWithWebView:protect(view()) item:adoptNS([PAL::allocRVItemInstance() initWithDDResult:info.result.get()]).get() frame:info.elementBounds menuLocation:clickLocation]);
     [m_revealItemPresenter setShouldUseDefaultHighlight:NO];
     [protect(m_revealItemPresenter) showContextMenu];
 #else

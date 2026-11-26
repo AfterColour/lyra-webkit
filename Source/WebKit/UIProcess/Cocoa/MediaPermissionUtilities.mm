@@ -245,7 +245,7 @@ bool checkUsageDescriptionStringForSpeechRecognition()
 
 static RetainPtr<NSString> visibleDomain(const String& host)
 {
-    auto domain = WTF::URLHelpers::userVisibleURL(host.utf8().span());
+    auto domain = WTF::URLHelpers::userVisibleURL(makeUTF8CString(host).span());
     return startsWithLettersIgnoringASCIICase(domain, "www."_s) ? StringView(domain).substring(4).createNSString() : domain.createNSString();
 }
 
@@ -626,6 +626,8 @@ public:
 
     Vector<Device> cameras() const final { return devicesForTesting(CapturePreviewDeviceType::Camera); }
     Vector<Device> microphones() const final { return devicesForTesting(CapturePreviewDeviceType::Microphone); }
+    bool cameraMenuEnabled() const final { return [m_prompt selection].isMenuEnabled(CapturePreviewDeviceType::Camera); }
+    bool microphoneMenuEnabled() const final { return [m_prompt selection].isMenuEnabled(CapturePreviewDeviceType::Microphone); }
     String selectedCameraID() const final { return [m_prompt selection].selectedDeviceID(CapturePreviewDeviceType::Camera); }
     String selectedMicrophoneID() const final { return [m_prompt selection].selectedDeviceID(CapturePreviewDeviceType::Microphone); }
     unsigned audioLevelUpdateCount() const final { return [m_prompt audioLevelUpdateCount]; }
@@ -774,8 +776,9 @@ CapturePreviewPromptHandles alertForPermissionWithCapturePreview(WebPageProxy& p
     RetainPtr allowButton = [sheet addButtonWithTitle:promptAllowButtonText(textRequest).get() response:NSAlertFirstButtonReturn];
 
     RetainPtr allowButtons = adoptNS([[NSMutableArray alloc] initWithObjects:allowButton.get(), nil]);
-    for (size_t index = 0; index < request.customization.additionalActions.size(); ++index) {
-        auto& action = request.customization.additionalActions[index];
+    Borrow additionalActions = request.customization.additionalActions;
+    for (size_t index = 0; index < additionalActions->size(); ++index) {
+        auto& action = additionalActions->at(index);
         RetainPtr additionalButton = [sheet addButtonWithTitle:action.title.createNSString().get() response:NSAlertThirdButtonReturn + index];
         if (action.decision == MediaPermissionPromptAdditionalAction::Decision::Allow)
             [allowButtons addObject:additionalButton.get()];

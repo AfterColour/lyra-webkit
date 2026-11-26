@@ -347,6 +347,7 @@ if (ENABLE_WEBCORE)
         Tests/WebCore/ParsedContentType.cpp
         Tests/WebCore/PathTests.cpp
         Tests/WebCore/PixelBufferConversionTests.cpp
+        Tests/WebCore/PlanarImageConverterTests.cpp
         Tests/WebCore/PlatformDynamicRangeLimitTests.cpp
         Tests/WebCore/PlatformMediaSessionManagerTests.cpp
         Tests/WebCore/PrivateClickMeasurement.cpp
@@ -359,6 +360,7 @@ if (ENABLE_WEBCORE)
         Tests/WebCore/RegionTests.cpp
         Tests/WebCore/RegistrableDomain.cpp
         Tests/WebCore/RenderStyleChange.cpp
+        Tests/WebCore/ResourceResponsePersistence.cpp
         Tests/WebCore/STUNMessageParsingTest.cpp
         Tests/WebCore/SampleMap.cpp
         Tests/WebCore/SecurityOrigin.cpp
@@ -389,6 +391,12 @@ if (ENABLE_WEBCORE)
         Tests/WebCore/WritingModeTests.cpp
         Tests/WebCore/XRCompositionLayer.cpp
     )
+
+    if (APPLE)
+        list(APPEND TestWebCore_SOURCES
+            Tests/WebCore/AdaptiveDarkModeTests.mm
+        )
+    endif ()
 
     if (USE_SKIA)
         list(APPEND TestWebCore_SOURCES

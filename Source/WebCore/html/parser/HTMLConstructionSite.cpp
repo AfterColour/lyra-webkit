@@ -53,6 +53,7 @@
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "LocalFrameLoaderClient.h"
+#include "NameValidation.h"
 #include "NodeName.h"
 #include "NotImplemented.h"
 #include "ProcessingInstruction.h"
@@ -840,6 +841,8 @@ static inline QualifiedName qualifiedNameForHTMLTag(const AtomHTMLToken& token)
 Ref<Element> HTMLConstructionSite::createElement(AtomHTMLToken& token, const AtomString& namespaceURI)
 {
     SUPPRESS_UNCOUNTED_ARG auto element = ownerDocumentForCurrentNode().createElement(qualifiedNameForTag(token, namespaceURI), true);
+    if (containerForCurrentNode().usesNullCustomElementRegistry() && element->document().customElementRegistry()) [[unlikely]]
+        element->setUsesNullCustomElementRegistry();
     setAttributes(element, token, m_parserContentPolicy);
     return element;
 }
@@ -902,7 +905,9 @@ std::tuple<RefPtr<HTMLElement>, RefPtr<JSCustomElementInterface>, RefPtr<CustomE
         }
         if (!element) {
             auto qualifiedName = qualifiedNameForHTMLTag(token);
-            if (Document::validateCustomElementName(token.name()) == CustomElementNameValidationStatus::Valid) {
+            // HTMLTagNames.in lists builtin SVG/MathML elements with "-" in their names explicitly as HTMLUnknownElement.
+            ASSERT(NameValidation::validateCustomElementName(token.name()) != CustomElementNameValidationStatus::ConflictsWithStandardElementName);
+            if (NameValidation::classifyElementName(token.name()) == NameValidation::ElementNameKind::CustomElementName) {
                 element = HTMLMaybeFormAssociatedCustomElement::create(qualifiedName, ownerDocument);
                 element->setIsCustomElementUpgradeCandidate();
             } else
@@ -910,7 +915,7 @@ std::tuple<RefPtr<HTMLElement>, RefPtr<JSCustomElementInterface>, RefPtr<CustomE
         }
     }
     ASSERT(element);
-    if (!registry && containerForCurrentNode().usesNullCustomElementRegistry())
+    if (!registry && ownerDocument->customElementRegistry() && containerForCurrentNode().usesNullCustomElementRegistry())
         element->setUsesNullCustomElementRegistry();
     if (registry && registry->isScoped() && registry != treeScope->customElementRegistry()) [[unlikely]]
         CustomElementRegistry::addToScopedCustomElementRegistryMap(*element, *registry);

@@ -27,9 +27,7 @@
 #include <WebCore/StylePrimitiveNumeric.h>
 #include <WebCore/StyleUnevaluatedCalcSize.h>
 
-namespace WebCore {
-namespace Style {
-
+namespace WebCore::Style {
 
 // `PrimitiveNumericOrKeyword` provides an efficient representation of `Variant<N, Ks...>`.
 // It should be preferred over `ValueOrKeyword<>` when the value is a numeric type.
@@ -281,6 +279,8 @@ public:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
+    // Unlike switchOn(), hands the <length-percentage> alternatives over as one Numeric copied whole,
+    // so its stretch() and quirk bits come along.
     template<typename... F> decltype(auto) switchOnUsingNumeric(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
@@ -522,7 +522,6 @@ template<typename T> T get(PrimitiveNumericOrKeywordDerived auto const& value)
     return value.template get<T>();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 template<typename N, WebCore::Style::CalcSizeSupport S, typename... Ks> inline constexpr auto WebCore::TreatAsVariantLike<WebCore::Style::PrimitiveNumericOrKeywordOrOptionalCalcSize<N, S, Ks...>> = true;

@@ -328,6 +328,7 @@ public:
     // Returns timeout duration for GPU process connections. Thread-safe.
     NODELETE Seconds gpuProcessTimeoutDuration() const;
     void gpuProcessConnectionClosed();
+    void gpuProcessConnectionDidClose(IPC::Connection&);
     void gpuProcessConnectionDidBecomeUnresponsive();
 
 #if PLATFORM(COCOA) && USE(LIBWEBRTC)
@@ -992,6 +993,7 @@ private:
 #endif
 
     bool m_childProcessDebuggabilityEnabled { false };
+    Seconds m_gpuProcessTimeoutForTesting;
 
 #if ENABLE(GPU_PROCESS)
     bool m_useGPUProcessForCanvasRendering { false };

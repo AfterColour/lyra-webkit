@@ -818,7 +818,7 @@ protected:
 
     bool isMediaElement() const final { return true; }
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
     bool isReplaced(const Style::ComputedStyle* = nullptr) const override { return true; }
 
     SecurityOriginData documentSecurityOrigin() const final;
@@ -871,6 +871,8 @@ protected:
     // ActiveDOMObject
     void stop() override;
     void suspend(ReasonForSuspension) override;
+
+    void configureMediaControls();
 
 private:
     friend class Internals;
@@ -1108,7 +1110,6 @@ private:
 
     NODELETE void invalidateOfficialPlaybackPosition();
 
-    void configureMediaControls();
     bool deferMediaControlsIfNeeded();
     void cancelDeferredMediaControls();
     void ensureMediaControlsStyleSheets();
@@ -1471,7 +1472,7 @@ private:
 
     std::optional<CaptionUserPreferences::CaptionDisplayMode> m_captionDisplayMode;
 
-    Ref<TrackOpaqueRoot> m_trackOpaqueRoot;
+    const Ref<TrackOpaqueRoot> m_trackOpaqueRoot;
     const RefPtr<AudioTrackList> m_audioTracks;
     const RefPtr<TextTrackList> m_textTracks;
     const RefPtr<VideoTrackList> m_videoTracks;

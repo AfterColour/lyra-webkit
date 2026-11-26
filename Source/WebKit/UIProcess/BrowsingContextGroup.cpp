@@ -49,9 +49,10 @@ namespace WebKit {
 
 using namespace WebCore;
 
-BrowsingContextGroup::BrowsingContextGroup(CrossOriginMode crossOriginMode, WebsiteDataStore& websiteDataStore, EnhancedSecurity enhancedSecurity)
+BrowsingContextGroup::BrowsingContextGroup(CrossOriginMode crossOriginMode, WebsiteDataStore& websiteDataStore, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity)
     : m_crossOriginMode(crossOriginMode)
     , m_websiteDataStore(websiteDataStore)
+    , m_lockdownMode(lockdownMode)
     , m_enhancedSecurity(enhancedSecurity)
 {
 }
@@ -68,7 +69,8 @@ static bool isLoopbackOrLocalNetworkSite(const Site& site, bool localNetworkAcce
 void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataStore, API::WebsitePolicies* websitePolicies, const WebPreferences& preferences, const WebCore::Site& site, const WebCore::Site& mainFrameSite,
     WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, API::PageConfiguration& pageConfiguration, IsMainFrame isMainFrame, CompletionHandler<void(FrameProcess*)>&& completionHandler)
 {
-    ASSERT(&websiteDataStore == m_websiteDataStore.get());
+    ASSERT(&websiteDataStore == m_websiteDataStore.ptr());
+    ASSERT(lockdownMode == m_lockdownMode);
 
     if (!preferences.siteIsolationEnabled() || !preferences.siteIsolationSharedProcessEnabled())
         return completionHandler(nullptr);
@@ -118,9 +120,13 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
         ASSERT(existingSharedProcess->isSharedProcess());
         RELEASE_ASSERT(!existingSharedProcess->process().isInProcessCache());
         existingSharedProcess->process().addSharedProcessDomain(site.domain());
-        BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", site.loggingString().utf8(), existingSharedProcess->process().processID(), m_sharedProcessSites.size());
+        BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", makeUTF8CString(site.loggingString()), existingSharedProcess->process().processID(), m_sharedProcessSites.size());
         return completionHandler(existingSharedProcess.get());
     }
+
+    if (!isEnhancedSecurityEnabledForState(enhancedSecurity) && lockdownMode == WebProcessProxy::LockdownMode::Disabled
+        && preferences.siteIsolationSharedProcessEnhancedSecurityEnabled() && !preferences.enhancedSecurityForceDisabled())
+        enhancedSecurity = EnhancedSecurity::EnabledPolicy;
 
     Ref process = protect(pageConfiguration.processPool())->processForSite(websiteDataStore, WebProcessProxy::IsolatedProcessType::Shared, site, mainFrameSite, lockdownMode, enhancedSecurity, pageConfiguration, processCrossOriginIsolationForBrowsingContextGroup(m_crossOriginMode));
     ASSERT(!process->isInProcessCache());
@@ -129,7 +135,7 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
     ASSERT(frameProcess->process().isSharedProcess());
     frameProcess->process().addSharedProcessDomain(site.domain());
     m_sharedProcess = frameProcess.ptr();
-    BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: created shared process %d for site %" SENSITIVE_LOG_STRING, process->processID(), site.loggingString().utf8());
+    BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: created shared process %d (enhancedSecurity=%d) for site %" SENSITIVE_LOG_STRING, process->processID(), isEnhancedSecurityEnabledForState(process->enhancedSecurity()), makeUTF8CString(site.loggingString()));
     completionHandler(frameProcess.ptr());
 }
 
@@ -140,11 +146,35 @@ bool BrowsingContextGroup::canUseProcessForCrossOriginIsolation(const WebProcess
     return process.crossOriginIsolation() != ProcessCrossOriginIsolation::BrowsingContextGroup;
 }
 
+bool BrowsingContextGroup::canUseProcessForEnhancedSecurity(const WebProcessProxy& process, const WebPreferences& preferences) const
+{
+    if (enhancedSecurityStatesAreConsistent(process.enhancedSecurity(), m_enhancedSecurity))
+        return true;
+
+    // A process created for subframes, such as the shared process, can have Enhanced Security when the group does not.
+    return preferences.siteIsolationSharedProcessEnhancedSecurityEnabled() && isEnhancedSecurityEnabledForState(process.enhancedSecurity())
+        && (process.isolatedProcessType() == WebProcessProxy::IsolatedProcessType::SubFrame || process.isolatedProcessType() == WebProcessProxy::IsolatedProcessType::Shared);
+}
+
+bool BrowsingContextGroup::canUseProcess(const WebProcessProxy& process, const WebPreferences& preferences) const
+{
+    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == m_websiteDataStore.ptr() && process.lockdownMode() == m_lockdownMode && canUseProcessForEnhancedSecurity(process, preferences);
+}
+
+// Unlike canUseProcess(), this doesn't allow a subframe process with Enhanced Security the navigation doesn't have.
+bool BrowsingContextGroup::canUseProcessForNavigation(const WebProcessProxy& process, const WebsiteDataStore& websiteDataStore, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity) const
+{
+    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == &websiteDataStore && process.matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity);
+}
+
+bool BrowsingContextGroup::hasSameModesAs(const BrowsingContextGroup& other) const
+{
+    return m_crossOriginMode == other.m_crossOriginMode && m_websiteDataStore.ptr() == other.m_websiteDataStore.ptr() && m_lockdownMode == other.m_lockdownMode && enhancedSecurityStatesAreConsistent(m_enhancedSecurity, other.m_enhancedSecurity);
+}
+
 Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, const Site& mainFrameSite, WebProcessProxy& process, const WebPreferences& preferences, LoadedWebArchive loadedWebArchive, BrowsingContextGroupUpdate browsingContextGroupUpdate)
 {
-    ASSERT(process.isDummyProcessProxy() || canUseProcessForCrossOriginIsolation(process));
-    ASSERT(process.isDummyProcessProxy() || process.websiteDataStore() == m_websiteDataStore.get());
-    ASSERT(process.isDummyProcessProxy() || enhancedSecurityStatesAreConsistent(process.enhancedSecurity(), m_enhancedSecurity));
+    ASSERT(process.isDummyProcessProxy() || canUseProcess(process, preferences));
 
     if (preferences.siteIsolationEnabled()) {
         RefPtr sharedProcess = liveSharedProcess();
@@ -152,7 +182,7 @@ Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, c
             ASSERT(&sharedProcess->process() == &process);
             if (m_sharedProcessSites.add(site).isNewEntry) {
                 process.addSharedProcessDomain(site.domain());
-                BROWSINGCONTEXTGROUP_RELEASE_LOG("ensureProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", site.loggingString().utf8(), process.processID(), m_sharedProcessSites.size());
+                BROWSINGCONTEXTGROUP_RELEASE_LOG("ensureProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", makeUTF8CString(site.loggingString()), process.processID(), m_sharedProcessSites.size());
             }
             return sharedProcess.releaseNonNull();
         }
@@ -211,6 +241,17 @@ RefPtr<FrameProcess> BrowsingContextGroup::processForSite(const Site& site, Proc
     if (!process)
         return nullptr;
     if (process->process().wasTerminated())
+        return nullptr;
+    return process;
+}
+
+RefPtr<WebProcessProxy> BrowsingContextGroup::processForNavigationToSite(const Site& site, ProcessCrossOriginIsolation crossOriginIsolation, const WebsiteDataStore& websiteDataStore, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity)
+{
+    RefPtr frameProcess = processForSite(site, crossOriginIsolation);
+    if (!frameProcess)
+        return nullptr;
+    Ref process = frameProcess->process();
+    if (process->isInProcessCache() || !canUseProcessForNavigation(process, websiteDataStore, lockdownMode, enhancedSecurity))
         return nullptr;
     return process;
 }

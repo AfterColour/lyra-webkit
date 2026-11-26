@@ -125,17 +125,6 @@ FloatBoxExtent PrintContext::computedPageMargin(FloatBoxExtent printMargin)
     };
 }
 
-FloatSize PrintContext::computedPageSize(FloatSize pageSize, FloatBoxExtent printMargin)
-{
-    auto computedMargin = computedPageMargin(printMargin);
-    if (computedMargin == printMargin)
-        return pageSize;
-
-    auto horizontalMarginDelta = (printMargin.left() - computedMargin.left()) + (printMargin.right() - computedMargin.right()); 
-    auto verticalMarginDelta = (printMargin.top() - computedMargin.top()) + (printMargin.bottom() - computedMargin.bottom());
-    return { pageSize.width() + horizontalMarginDelta, pageSize.height() + verticalMarginDelta };
-}
-
 void PrintContext::computePageRectsWithPageSize(const FloatSize& pageSizeInPixels, bool allowHorizontalTiling)
 {
     RELEASE_LOG(Printing, "Computing page rects with page size and clearing existing page rects. Existing page rects size = %zu", m_pageRects.size());
@@ -583,10 +572,7 @@ auto PrintContext::beginWithPrintBox(const PrintBox& defaultPrintBox) -> std::op
     if (printBox.pageAreaSize.isEmpty())
         printBox = defaultPrintBox;
 
-    // FIXME: Make the first page's page area the initial containing block, as css-page-3 does (rdar://191464194).
-    // Only its width is used. Viewport units and percentage heights still resolve against the view, since
-    // LocalFrameView::calculateSizeForCSSViewportUnitsOverride() has no printing case and
-    // RenderView::availableLogicalHeight() uses the layout size. Real printing has the same problem.
+    // FIXME: Fixed-position boxes and boxes positioned against the view still size against the view, not the page area.
     if (printBox.pageAreaSize != defaultPageAreaSize)
         frame->setPrinting(true, printBox.pageAreaSize, printBox.pageAreaSize, 1, AdjustViewSize::Yes);
 

@@ -26,9 +26,13 @@
 #include "config.h"
 #include "LayoutIntegrationInlineContentPainter.h"
 
+#include "BlockPainter.h"
 #include "EllipsisBoxPainter.h"
 #include "InlineBoxPainter.h"
 #include "InlineDisplayBoxInlines.h"
+#include "InlineIteratorBoxInlines.h"
+#include "InlineIteratorLineBoxInlines.h"
+#include "LineSelection.h"
 #include "OutlinePainter.h"
 #include "PaintInfo.h"
 #include "PaintInfoInlines.h"
@@ -39,8 +43,7 @@
 #include "TextBoxPainter.h"
 #include <wtf/Assertions.h>
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 InlineContentPainter::InlineContentPainter(PaintInfo& paintInfo, const LayoutPoint& paintOffset, const RenderBoxModelObject* inlineBoxWithLayer, const InlineContent& inlineContent, const RenderBlockFlow& root)
     : m_paintInfo(paintInfo)
@@ -64,7 +67,7 @@ void InlineContentPainter::paintEllipsis(size_t lineIndex)
     auto lineBox = InlineIterator::LineBox { m_inlineContent, lineIndex };
     if (!lineBox.hasEllipsis())
         return;
-    EllipsisBoxPainter { lineBox, m_paintInfo, m_paintOffset, root().selectionForegroundColor(), root().selectionBackgroundColor() }.paint();
+    Paint::EllipsisBoxPainter { lineBox, m_paintInfo, m_paintOffset, root().selectionForegroundColor(), root().selectionBackgroundColor() }.paint();
 }
 
 void InlineContentPainter::paintDisplayBox(const InlineDisplay::Box& box)
@@ -115,12 +118,20 @@ void InlineContentPainter::paintDisplayBox(const InlineDisplay::Box& box)
         inlineBoxPaintInfo.phase = m_paintInfo.phase == PaintPhase::ChildOutlines ? PaintPhase::Outline : m_paintInfo.phase;
         inlineBoxPaintInfo.outlineObjects = &m_outlineObjects;
 
-        InlineBoxPainter { m_inlineContent, box, inlineBoxPaintInfo, m_paintOffset }.paint();
+        Paint::InlineBoxPainter { m_inlineContent, box, inlineBoxPaintInfo, m_paintOffset }.paint();
         return;
     }
 
     if (box.isText()) {
-        auto hasVisibleDamage = box.text().length() && box.isVisible() && hasDamage(box);
+        // A selected box paints its selection over the line's selection extent, which can reach past its glyphs.
+        auto hasSelectionDamage = [&] {
+            CheckedPtr renderer = box.layoutBox().rendererForIntegration();
+            if (renderer->selectionState() == RenderObject::HighlightState::None)
+                return false;
+            auto selectionRect = enclosingLayoutRect(LineSelection::physicalRect(InlineIterator::LineBox { m_inlineContent, box.lineIndex() }));
+            return m_damageRect.maxY() > selectionRect.y() && m_damageRect.y() < selectionRect.maxY();
+        };
+        auto hasVisibleDamage = box.text().length() && box.isVisible() && (hasDamage(box) || hasSelectionDamage());
         if (!hasVisibleDamage)
             return;
 
@@ -130,7 +141,7 @@ void InlineContentPainter::paintDisplayBox(const InlineDisplay::Box& box)
                 return;
         }
 
-        TextBoxPainter { m_inlineContent, box, protect(box.style()), m_paintInfo, m_paintOffset }.paint();
+        Paint::TextBoxPainter { m_inlineContent, box, protect(box.style()), m_paintInfo, m_paintOffset }.paint();
         return;
     }
 
@@ -141,7 +152,7 @@ void InlineContentPainter::paintDisplayBox(const InlineDisplay::Box& box)
             auto childPaintOffset = paintOffsetForChild(*renderer);
             if (box.isBlockLevelBox()) {
                 // Blocks-in-inline.
-                auto paintInfoForChild = m_root->paintInfoForBlockChildren(m_paintInfo);
+                auto paintInfoForChild = Paint::BlockPainter::paintInfoForBlockChildren(m_root, m_paintInfo);
                 paintRenderer->paint(paintInfoForChild, childPaintOffset);
             } else
                 paintRenderer->paintAsInlineBlock(m_paintInfo, childPaintOffset);
@@ -187,6 +198,9 @@ void InlineContentPainter::paint()
             case PaintPhase::ChildBlockBackground:
             case PaintPhase::ChildBlockBackgrounds:
                 return box.isBlockLevelBox();
+            case PaintPhase::EventRegion:
+                // InlineBoxPainter is a no-op here; text and atomic inlines inherit its style.
+                return !box.isInlineBox();
             default:
                 return true;
             }
@@ -202,7 +216,7 @@ void InlineContentPainter::paint()
     }
     paintLineEndingEllipsisIfApplicable({ });
 
-    OutlinePainter outlinePainter { m_paintInfo };
+    Paint::OutlinePainter outlinePainter { m_paintInfo };
     for (CheckedRef inlineBox : m_outlineObjects)
         outlinePainter.paintOutline(inlineBox, m_paintOffset);
 }
@@ -265,5 +279,3 @@ bool LayerPaintScope::testIsIncludesAndUpdate(const InlineDisplay::Box& box)
 }
 
 }
-}
-

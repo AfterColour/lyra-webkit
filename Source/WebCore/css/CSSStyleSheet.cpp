@@ -186,7 +186,7 @@ CSSStyleSheet::~CSSStyleSheet()
             m_childRuleCSSOMWrappers[i]->setParentStyleSheet(nullptr);
     }
     if (m_mediaCSSOMWrapper)
-        protect(m_mediaCSSOMWrapper)->detachFromParent();
+        m_mediaCSSOMWrapper->detachFromParent();
 
     protect(m_contents)->unregisterClient(this);
 }
@@ -245,7 +245,6 @@ void CSSStyleSheet::didMutateRules(RuleMutationType mutationType, ContentsCloned
 {
     ASSERT(m_contents->isMutable());
     ASSERT(m_contents->hasOneClient());
-    m_contents->setHasResolvedNesting(false);
 
     forEachStyleScope([&](Style::Scope& scope) {
         if ((mutationType == RuleInsertion || mutationType == RuleReplace) && contentsClonedForMutation == ContentsClonedForMutation::No && !scope.activeStyleSheetsContains(*this)) {
@@ -342,7 +341,7 @@ void CSSStyleSheet::setDisabled(bool disabled)
 
 void CSSStyleSheet::setMediaQueries(MQ::MediaQueryList&& mediaQueries)
 {
-    m_mediaQueries = WTF::move(mediaQueries);
+    m_mediaQueries = MQ::makeShared(WTF::move(mediaQueries));
 }
 
 unsigned CSSStyleSheet::length() const
@@ -497,9 +496,8 @@ bool CSSStyleSheet::isLoading() const
 
 MediaList* CSSStyleSheet::media() const 
 {
-    if (!m_mediaCSSOMWrapper) {
-        m_mediaCSSOMWrapper = MediaList::create(const_cast<CSSStyleSheet*>(this));
-    }
+    if (!m_mediaCSSOMWrapper)
+        lazyInitialize(m_mediaCSSOMWrapper, MediaList::create(const_cast<CSSStyleSheet*>(this)));
     return m_mediaCSSOMWrapper.get();
 }
 
@@ -629,7 +627,7 @@ bool CSSStyleSheet::isDetached() const
     assertIsOwnerThread();
     return !m_ownerNode
         && !m_ownerRule
-        && m_adoptingTreeScopes.isEmptyIgnoringNullReferences();
+        && m_adoptingTreeScopes.computeIsEmpty();
 }
 
 Document* CSSStyleSheet::constructorDocument() const

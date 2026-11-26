@@ -54,8 +54,7 @@
 #include <ranges>
 #include <wtf/MainThread.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace HTMLNames;
 
@@ -388,7 +387,7 @@ void RuleSet::addRuleToBucket(RuleData& ruleData)
             cueBackgroundSelector->setPseudoElement(CSSSelector::PseudoElement::UserAgentPart);
             cueBackgroundSelector->setValue(UserAgentParts::internalCueBackground());
 
-            Ref cueBackgroundStyleRule = StyleRule::create(protect(ruleData.styleRule())->properties().immutableCopyIfNeeded(), ruleData.styleRule().hasDocumentSecurityOrigin(), CSSSelectorList { MutableCSSSelectorList::from(WTF::move(cueBackgroundSelector)) });
+            Ref cueBackgroundStyleRule = StyleRule::create(protect(protect(ruleData.styleRule())->properties())->immutableCopyIfNeeded(), ruleData.styleRule().hasDocumentSecurityOrigin(), CSSSelectorList { MutableCSSSelectorList::from(WTF::move(cueBackgroundSelector)) });
 
             // Warning: Recursion!
             addRule(WTF::move(cueBackgroundStyleRule), 0, 0);
@@ -623,7 +622,7 @@ RuleSet::CollectedMediaQueryChanges RuleSet::evaluateDynamicMediaQueryRules(cons
         auto& dynamicRules = m_dynamicMediaQueryRules[i];
         bool result = true;
         for (auto& queryList : dynamicRules.mediaQueries) {
-            if (!evaluator.evaluate(queryList)) {
+            if (!evaluator.evaluate(*queryList)) {
                 result = false;
                 break;
             }
@@ -755,5 +754,4 @@ WTF::String RuleSet::selectorsForDebugging() const
     return ts.release();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -542,7 +542,7 @@ static void addMessageToConsole(WKPageRef, WKStringRef message, const void*)
     if (!invocation || invocation->gotFinalMessage())
         return;
     if (invocation->shouldDumpJSConsoleLogInStdErr()) {
-        if (auto string = messageString.tryGetUTF8())
+        if (auto string = tryMakeUTF8CString(messageString))
             SAFE_FPRINTF(stderr, "%s", *string);
         else
             SAFE_FPRINTF(stderr, "Out of memory\n");
@@ -1252,6 +1252,13 @@ bool TestController::denyNotificationPermissionOnPrompt(WKStringRef originString
     m_notificationOriginsToDenyOnPrompt.add(originName);
     return true;
 }
+
+#if !PLATFORM(MAC)
+void TestController::setScrollbarStyleOverride(const String&, CompletionHandler<void(WKTypeRef)>&& completionHandler)
+{
+    completionHandler(nullptr);
+}
+#endif
 
 #if !PLATFORM(COCOA)
 void TestController::updatePresentation(CompletionHandler<void(WKTypeRef)>&& completionHandler)
@@ -2021,7 +2028,7 @@ void TestController::dumpResponse(const String& result)
     unsigned resultLength = result.length();
     printf("Content-Type: text/plain\n");
     printf("Content-Length: %u\n", resultLength);
-    fwrite(result.utf8().legacyCStringPointer(), 1, resultLength, stdout);
+    fwrite(makeUTF8CString(result).legacyCStringPointer(), 1, resultLength, stdout);
     printf("#EOF\n");
     fprintf(stderr, "#EOF\n");
     fflush(stdout);
@@ -2208,19 +2215,19 @@ WKURLRef TestController::createTestURL(std::span<const char> pathOrURL)
         auto path = testPath(url.get());
         auto pathString = String::fromUTF8(std::span { path });
         if (!m_usingServerMode && !WTF::FileSystemImpl::fileExists(pathString)) {
-            SAFE_PRINTF("Failed: File for URL ‘%s’ was not found or is inaccessible\n", pathString.utf8());
+            SAFE_PRINTF("Failed: File for URL ‘%s’ was not found or is inaccessible\n", makeUTF8CString(pathString));
             return nullptr;
         }
         return url.leakRef();
     }
 
     // Creating from filesytem path.
-    auto urlString = makeString("file://"_s, FileSystem::realPath(String::fromUTF8(pathOrURL))).utf8();
+    auto urlString = makeUTF8CString(makeString("file://"_s, FileSystem::realPath(String::fromUTF8(pathOrURL))));
     auto url = toWKURL(urlString);
     auto path = testPath(url.get());
     auto pathString = String::fromUTF8(std::span { path });
     if (!m_usingServerMode && !FileSystem::fileExists(pathString)) {
-        SAFE_PRINTF("Failed: File ‘%s’ was not found or is inaccessible\n", pathString.utf8());
+        SAFE_PRINTF("Failed: File ‘%s’ was not found or is inaccessible\n", makeUTF8CString(pathString));
         return nullptr;
     }
     return url.leakRef();
@@ -2545,6 +2552,7 @@ if (window.testRunner) {
     testRunner.updatePresentation = () => post(['UpdatePresentation']);
     testRunner.setPageScaleFactor = (scaleFactor, x, y) => post(['SetPageScaleFactor', { scaleFactor: scaleFactor, x: x, y: y }]);
     testRunner.setObscuredContentInsets = (top, right, bottom, left) => post(['SetObscuredContentInsets', [top, right, bottom, left]]);
+    testRunner.setScrollbarStyleOverride = style => post(['SetScrollbarStyleOverride', style ?? '']);
     testRunner.setResourceMonitorList = (rulesText) => post(['SetResourceMonitorList', rulesText]);
     testRunner.findStringMatchesInPage = (target, options) => post(['FindStringMatches', { String: target, FindOptions: options }]);
     testRunner.setAuthenticationUsername = username => post(['SetAuthenticationUsername', username]);
@@ -2730,6 +2738,9 @@ void TestController::didReceiveScriptMessage(WKScriptMessageRef message, Complet
         auto left = static_cast<float>(doubleValue(WKArrayGetItemAtIndex(insetValues, 3)));
         return WKPageSetObscuredContentInsetsForTesting(TestController::singleton().mainWebView()->page(), top, right, bottom, left, completionHandler.leak(), adoptAndCallCompletionHandler);
     }
+
+    if (WKStringIsEqualToUTF8CString(command, "SetScrollbarStyleOverride"))
+        return setScrollbarStyleOverride(toWTFString(stringValue(argument)), WTF::move(completionHandler));
 
     if (WKStringIsEqualToUTF8CString(command, "UpdatePresentation"))
         return updatePresentation(WTF::move(completionHandler));
@@ -4184,7 +4195,7 @@ void TestController::didFailProvisionalNavigation(WKPageRef page, WKErrorRef err
     auto errorDescription = toWTFString(adoptWK(WKErrorCopyLocalizedDescription(error)));
     int errorCode = WKErrorGetErrorCode(error);
     auto errorMessage = makeString("Failed: "_s, errorDescription, " (errorDomain="_s, errorDomain, ", code="_s, errorCode, ") for URL "_s, failingURLString);
-    SAFE_PRINTF("%s\n", errorMessage.utf8());
+    SAFE_PRINTF("%s\n", makeUTF8CString(errorMessage));
 }
 
 WKRetainPtr<WKStringRef> TestController::lastProvisionalNavigationFailureURL() const
@@ -4722,7 +4733,7 @@ void TestController::decidePolicyForNavigationAction(WKPageRef page, WKNavigatio
                     auto blockedURL = sanitizeExternalURL(urlString.get());
                     auto message = makeString("CONSOLE MESSAGE: Blocked access to external URL "_s, blockedURL, '\n');
                     if (protectedCurrentInvocation()->shouldDumpJSConsoleLogInStdErr()) {
-                        if (auto string = message.tryGetUTF8())
+                        if (auto string = tryMakeUTF8CString(message))
                             SAFE_FPRINTF(stderr, "%s", *string);
                         else
                             SAFE_FPRINTF(stderr, "Out of memory\n");
@@ -5776,6 +5787,25 @@ static void privateClickMeasurementStringResultCallback(WKStringRef privateClick
     context->privateClickMeasurementRepresentation = privateClickMeasurementRepresentation;
     context->done = true;
     context->testController.notifyDone();
+}
+
+String TestController::dumpBackForwardListsForAllPages()
+{
+    auto dumpPage = [](WKPageRef page) {
+        auto history = adoptWK(WKPageCopyBackForwardListDumpForTesting(page, toWK("/LayoutTests/").get()));
+        return makeString(
+            "\n============== Back Forward List ==============\n"_s,
+            toWTFString(history.get()),
+            "===============================================\n"_s
+        );
+    };
+
+    StringBuilder builder;
+    if (m_mainWebView)
+        builder.append(dumpPage(m_mainWebView->page()));
+    for (auto& auxiliaryWebView : m_auxiliaryWebViews)
+        builder.append(dumpPage(auxiliaryWebView->page()));
+    return builder.toString();
 }
 
 String TestController::dumpPrivateClickMeasurement()

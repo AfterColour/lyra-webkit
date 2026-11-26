@@ -274,11 +274,6 @@ std::optional<WebCore::PageIdentifier> NetworkLoad::webPageID() const
     return std::nullopt;
 }
 
-NetworkProcess& NetworkLoad::networkProcess()
-{
-    return NetworkProcess::singleton();
-}
-
 void NetworkLoad::start()
 {
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
@@ -303,7 +298,7 @@ void NetworkLoad::startWithScheduling()
 
 NetworkLoad::~NetworkLoad()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (RefPtr scheduler = m_scheduler.get())
         scheduler->unschedule(*this);
@@ -468,6 +463,8 @@ void NetworkLoad::didReceiveChallenge(AuthenticationChallenge&& challenge, Negot
     
     if (RefPtr pendingDownload = m_task->pendingDownload())
         protect(NetworkProcess::singleton().authenticationManager())->didReceiveAuthenticationChallenge(*pendingDownload, challenge, WTF::move(completionHandler));
+    else if (scheme == ProtectionSpace::AuthenticationScheme::ClientCertificateRequested && m_parameters.storedCredentialsPolicy != StoredCredentialsPolicy::Use)
+        completionHandler(AuthenticationChallengeDisposition::RejectProtectionSpaceAndContinue, { });
     else
         protect(NetworkProcess::singleton().authenticationManager())->didReceiveAuthenticationChallenge(m_task->sessionID(), m_parameters.webPageProxyID, m_parameters.topOrigin ? &m_parameters.topOrigin->data() : nullptr, challenge, negotiatedLegacyTLS, WTF::move(completionHandler));
 }

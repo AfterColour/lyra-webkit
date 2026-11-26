@@ -39,6 +39,7 @@
 #include "PDFDisplayMode.h"
 #include "PageLoadState.h"
 #include "ProcessActivityGroup.h"
+#include "ProcessTerminationReason.h"
 #include "ProcessThrottler.h"
 #include "ScrollingAccelerationCurve.h"
 #include "TextExtractionCache.h"
@@ -60,6 +61,7 @@
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/FrameLoaderTypes.h>
 #include <WebCore/IntPointHash.h>
+#include <WebCore/NetworkInterception.h>
 #include <WebCore/PrivateClickMeasurement.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/RemoteUserInputEventData.h>
@@ -68,6 +70,7 @@
 #include <WebCore/ViewportSegments.h>
 #include <pal/HysteresisActivity.h>
 #include <wtf/CallbackAggregator.h>
+#include <wtf/Markable.h>
 #include <wtf/UUID.h>
 
 #if ENABLE(APPLE_PAY)
@@ -195,6 +198,17 @@ struct TouchEventTracking {
 
 #endif
 
+struct SubframeTerminationEvent {
+    unsigned identifier { 1 };
+    ProcessTerminationReason reason { ProcessTerminationReason::Crash };
+    bool clientNotified { false };
+};
+
+struct SubframeTerminationEventMarkableTraits {
+    static bool isEmptyValue(const SubframeTerminationEvent& event) { return !event.identifier; }
+    static SubframeTerminationEvent emptyValue() { return { .identifier = 0 }; }
+};
+
 struct WebPageProxy::Internals final : WebPopupMenuProxy::Client
 #if ENABLE(APPLE_PAY)
     , WebPaymentCoordinatorProxy::Client
@@ -221,6 +235,12 @@ public:
     std::optional<VirtualWalletBehavior> testingVirtualWalletBehavior;
     CompletionHandler<void(std::expected<WebCore::DigitalCredentialsResponseData, WebCore::ExceptionData>&&)> testingPendingDigitalCredentialHandler;
 #endif
+
+    // The authoritative network interception configuration for this page, the union of the
+    // patterns of every consumer; see WebPageProxy::networkInterception().
+    Inspector::NetworkInterception networkInterception;
+    Vector<Inspector::InterceptPattern> inspectorInterceptPatterns;
+    Vector<Inspector::InterceptPattern> automationInterceptPatterns;
 
     uint32_t checkedPtrCount() const { return WebPopupMenuProxy::Client::checkedPtrCount(); }
     uint32_t checkedPtrCountWithoutThreadCheck() const { return WebPopupMenuProxy::Client::checkedPtrCountWithoutThreadCheck(); }
@@ -251,11 +271,11 @@ public:
     std::optional<WebCore::Color> backgroundColor;
     WebCore::LayoutSize baseLayoutViewportSize;
     std::optional<WebCore::FontAttributes> cachedFontAttributesAtSelectionStart;
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingMouseEvents;
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingKeyEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingMouseEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingKeyEvents;
 #if ENABLE(TOUCH_EVENTS) && !ENABLE(IOS_TOUCH_EVENTS)
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingWheelEvents;
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingTouchEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingWheelEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingTouchEvents;
 #endif
     ContentInversion contentInversion { ContentInversion::System };
     WebCore::FloatSize defaultUnobscuredSize;
@@ -301,6 +321,8 @@ public:
     std::optional<PrivateClickMeasurementAndMetadata> privateClickMeasurement;
     WebCore::MediaProducerMediaStateFlags reportedMediaCaptureState;
     RunLoop::Timer resetRecentCrashCountTimer;
+    Markable<SubframeTerminationEvent, SubframeTerminationEventMarkableTraits> subframeTerminationEvent;
+    unsigned lastSubframeTerminationEventIdentifier { 0 };
     WebCore::RectEdges<bool> rubberBandableEdges { true, true, true, true };
     bool alwaysBounceVertical { true };
     bool alwaysBounceHorizontal { true };
@@ -400,6 +422,15 @@ public:
 #endif
 
     RefPtr<WebColorPicker> colorPicker;
+
+#if ENABLE(TWO_PHASE_CLICKS)
+    struct PotentialTap {
+        TapIdentifier identifier;
+        Vector<WebCore::FrameIdentifier> forwardedFrameIDs;
+        bool isCommitted { false };
+    };
+    std::optional<PotentialTap> potentialTap;
+#endif
 
 #if ENABLE(MAC_GESTURE_EVENTS)
     Deque<Ref<NativeWebGestureEvent>> gestureEventQueue;

@@ -103,6 +103,10 @@ private:
     void reportProcessCPUTime(Seconds, WebCore::ActivityStateForCPUSampling) final;
 
     bool isPopup() const final;
+#if ENABLE(DOCUMENT_PIP)
+    bool supportsDocumentPictureInPicture() const final;
+    void startDocumentPictureInPictureWindowDrag() final;
+#endif
     
     void setResizable(bool) final;
     
@@ -193,7 +197,7 @@ private:
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-    void didReceiveMobileDocType(bool) final;
+    void updateViewportDefaultConfiguration(bool hasMobileDoctype) final;
     void setNeedsScrollNotifications(WebCore::LocalFrame&, bool) final;
     void notifyRevealedSelectionByScrollingFrame(WebCore::LocalFrame&) final;
     bool isStopping() final;

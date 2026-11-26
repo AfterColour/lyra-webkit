@@ -34,6 +34,7 @@
 #include "AudioUtilities.h"
 #include "ChannelCountMode.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -56,7 +57,7 @@ AudioNodeInput::AudioNodeInput(AudioNode* node)
 void AudioNodeInput::connect(AudioNodeOutput* output)
 {
     ASSERT(context());
-    ASSERT_WITH_SECURITY_IMPLICATION(context()->isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isGraphOwner());
     
     ASSERT(output && node());
     if (!output || !node())
@@ -75,7 +76,7 @@ void AudioNodeInput::connect(AudioNodeOutput* output)
 void AudioNodeInput::disconnect(AudioNodeOutput* output)
 {
     ASSERT(context());
-    ASSERT_WITH_SECURITY_IMPLICATION(context()->isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isGraphOwner());
 
     ASSERT(output && node());
     if (!output || !node())
@@ -102,7 +103,7 @@ void AudioNodeInput::disconnect(AudioNodeOutput* output)
 void AudioNodeInput::disable(AudioNodeOutput* output)
 {
     ASSERT(context());
-    ASSERT_WITH_SECURITY_IMPLICATION(context()->isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isGraphOwner());
 
     ASSERT(output && node());
     if (!output || !node())
@@ -124,7 +125,7 @@ void AudioNodeInput::disable(AudioNodeOutput* output)
 void AudioNodeInput::enable(AudioNodeOutput* output)
 {
     ASSERT(context());
-    ASSERT_WITH_SECURITY_IMPLICATION(context()->isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isGraphOwner());
 
     ASSERT(output && node());
     if (!output || !node())
@@ -153,7 +154,7 @@ void AudioNodeInput::didUpdate()
 void AudioNodeInput::updateInternalBus()
 {
     ASSERT(context());
-    ASSERT_WITH_SECURITY_IMPLICATION(context()->isAudioThread() && context()->isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isAudioThread() && protect(context())->isGraphOwner());
 
     unsigned numberOfInputChannels = numberOfChannels();
 
@@ -214,7 +215,7 @@ void AudioNodeInput::sumAllConnections(AudioBus& summingBus, size_t framesToProc
 
     auto interpretation = node()->channelInterpretation();
 
-    for (auto& output : m_renderingOutputs) {
+    for (auto& output : borrow(m_renderingOutputs)) {
         ASSERT(output);
 
         // Render audio from this output.

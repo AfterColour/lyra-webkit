@@ -107,8 +107,13 @@ RemoteRenderingBackendProxy::~RemoteRenderingBackendProxy()
 
 void RemoteRenderingBackendProxy::ensureGPUProcessConnection()
 {
-    if (m_connection)
+    if (m_connection && m_gpuProcessIPCConnection && m_gpuProcessIPCConnection->isValid())
         return;
+    if (m_connection) {
+        gpuProcessConnectionDidClose();
+        if (m_connection)
+            return;
+    }
     constexpr unsigned connectionBufferSizeLog2 = 21u;
     auto connectionPair = IPC::StreamClientConnection::create(connectionBufferSizeLog2, WebProcess::singleton().gpuProcessTimeoutDuration());
     if (!connectionPair)
@@ -184,10 +189,29 @@ bool RemoteRenderingBackendProxy::isCurrent() const
     return dispatcher && dispatcher->isCurrent();
 }
 
+void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose(IPC::Connection& connection)
+{
+    assertIsCurrent(*this);
+    if (m_gpuProcessIPCConnection != &connection)
+        return;
+    gpuProcessConnectionDidClose();
+}
+
 void RemoteRenderingBackendProxy::didClose(IPC::Connection&)
+{
+    gpuProcessConnectionDidClose();
+}
+
+void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose()
 {
     if (!m_connection)
         return;
+    Ref protectedThis { *this };
+    if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection) {
+        ensureOnMainRunLoop([gpuProcessIPCConnection = WTF::move(gpuProcessIPCConnection)] {
+            WebProcess::singleton().gpuProcessConnectionDidClose(*gpuProcessIPCConnection);
+        });
+    }
     disconnectGPUProcess();
     m_remoteResourceCacheProxy->disconnect();
 
@@ -549,7 +573,7 @@ void RemoteRenderingBackendProxy::releaseFontCustomPlatformData(RenderingResourc
     send(Messages::RemoteRenderingBackend::ReleaseFontCustomPlatformData(identifier));
 }
 
-void RemoteRenderingBackendProxy::cacheGradient(Ref<Gradient>&& gradient, RemoteGradientIdentifier identifier)
+void RemoteRenderingBackendProxy::cacheGradient(Ref<const Gradient>&& gradient, RemoteGradientIdentifier identifier)
 {
     send(Messages::RemoteRenderingBackend::CacheGradient(WTF::move(gradient), identifier));
 }
@@ -559,6 +583,18 @@ void RemoteRenderingBackendProxy::releaseGradient(RemoteGradientIdentifier ident
     if (!m_connection)
         return;
     send(Messages::RemoteRenderingBackend::ReleaseGradient(identifier));
+}
+
+void RemoteRenderingBackendProxy::cacheFreeformGradient(Ref<FreeformGradient>&& gradient, RemoteFreeformGradientIdentifier identifier)
+{
+    send(Messages::RemoteRenderingBackend::CacheFreeformGradient(WTF::move(gradient), identifier));
+}
+
+void RemoteRenderingBackendProxy::releaseFreeformGradient(RemoteFreeformGradientIdentifier identifier)
+{
+    if (!m_connection)
+        return;
+    send(Messages::RemoteRenderingBackend::ReleaseFreeformGradient(identifier));
 }
 
 void RemoteRenderingBackendProxy::cacheMeshGradient(Ref<MeshGradient>&& gradient, RemoteMeshGradientIdentifier identifier)

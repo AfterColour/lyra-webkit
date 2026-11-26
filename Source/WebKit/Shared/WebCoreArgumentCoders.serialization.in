@@ -1133,7 +1133,7 @@ header: <WebCore/RectCorners.h>
 
 header: <WebCore/PlatformPathImpl.h>
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder, ConstructSubclass=PlatformPathImpl] class WebCore::PathImpl {
-    Vector<WebCore::PathSegment> segments();
+    [Const] Vector<WebCore::PathSegment> segments();
 }
 
 #if ENABLE(META_VIEWPORT)
@@ -1303,6 +1303,9 @@ struct WebCore::WindowFeatures {
 
     std::optional<bool> fullscreen;
     std::optional<bool> dialog;
+#if ENABLE(DOCUMENT_PIP)
+    bool isDocumentPictureInPicture;
+#endif
     std::optional<bool> noopener;
     [NotSerialized] std::optional<bool> noreferrer;
 
@@ -2145,12 +2148,24 @@ class WebCore::TransformOperations {
     float angleRadians;
 };
 
-[RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::Gradient {
+[RefCounted=Const, AdditionalEncoder=StreamConnectionEncoder] class WebCore::Gradient {
     Variant<WebCore::Gradient::LinearData, WebCore::Gradient::RadialData, WebCore::Gradient::ConicData> data();
     WebCore::ColorInterpolationMethod colorInterpolationMethod();
     WebCore::GradientSpreadMethod spreadMethod();
     WebCore::GradientColorStops stops();
     bool isTransient();
+}
+
+header: <WebCore/FreeformGradient.h>
+[Nested, AdditionalEncoder=StreamConnectionEncoder] struct WebCore::FreeformGradient::Stop {
+    WebCore::FloatPoint position;
+    WebCore::Color color;
+    float weight;
+};
+
+[RefCounted, AdditionalEncoder=StreamConnectionEncoder, CreateUsing=tryCreate] class WebCore::FreeformGradient {
+    WebCore::ColorInterpolationMethod colorInterpolationMethod();
+    Vector<WebCore::FreeformGradient::Stop> stops();
 }
 
 header: <WebCore/MeshGradient.h>
@@ -2992,9 +3007,6 @@ header: <WebCore/ScrollingStateNode.h>
     FooterLayer
     BehaviorForFixedElements
     ObscuredContentInsets
-#if HAVE(NSREFRESHCONTROLLER)
-    TopScrollStretchForRefreshController
-#endif
     VisualViewportIsSmallerThanLayoutViewport
     AsyncFrameOrOverflowScrollingEnabled
     WheelEventGesturesBecomeNonBlocking
@@ -4461,7 +4473,7 @@ enum class WebCore::DisplayCapturePromptType : uint8_t {
 
 header: <JavaScriptCore/ArrayBuffer.h>
 [RefCounted, CustomHeader] class JSC::ArrayBuffer {
-    Vector<uint8_t> toVector();
+    [Const] Vector<uint8_t> toVector();
 }
 
 header: <JavaScriptCore/ArrayBuffer.h>
@@ -4820,6 +4832,7 @@ enum class WebCore::AcceleratedEffectCoordBox : uint8_t {
     MarginBox,
     PaddingBox,
     BorderBox,
+    HalfBorderBox,
     FillBox,
     StrokeBox,
     ViewBox
@@ -5616,10 +5629,10 @@ header: <WebCore/InspectorOverlay.h>
     WebCore::Color borderColor;
     WebCore::Color marginColor;
     WebCore::InspectorOverlayHighlight::Type type;
+    bool usePageCoordinates;
     Vector<WebCore::FloatQuad> quads;
     Vector<WebCore::InspectorOverlayHighlight::GridHighlightOverlay> gridHighlightOverlays;
     Vector<WebCore::InspectorOverlayHighlight::FlexHighlightOverlay> flexHighlightOverlays;
-    bool usePageCoordinates;
 };
 
 #endif
@@ -6999,6 +7012,8 @@ struct WebCore::OwnerPermissionsPolicyData {
     Microphone,
     SpeakerSelection,
     DisplayCapture,
+    DeferredFetch,
+    DeferredFetchMinimal,
     Gamepad,
     Geolocation,
     Payment,
@@ -7200,12 +7215,20 @@ enum class WebCore::VideoPixelFormat : int {
     I420P10,
     I420P12,
     I420A,
+    I420AP10,
+    I420AP12,
     I422,
     I422P10,
     I422P12,
+    I422A,
+    I422AP10,
+    I422AP12,
     I444,
     I444P10,
     I444P12,
+    I444A,
+    I444AP10,
+    I444AP12,
     NV12,
     RGBA,
     RGBX,
@@ -7344,6 +7367,20 @@ header: <WebCore/PortalTransform.h>
     WebCore::TransformationMatrix transformAfterAuto;
 };
 
+header: <WebCore/PortalTransform.h>
+[CustomHeader] struct WebCore::PortalHostedLayer {
+    WebCore::NodeIdentifier nodeID;
+    WebCore::NodeIdentifier rootNodeID;
+    WebCore::FloatRect quadRectInChildSpace;
+    WebCore::FloatPoint childOriginInPortal;
+    WebCore::FloatSize childSize;
+    WebCore::TransformationMatrix transform;
+    bool isOpaque;
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    Vector<WebCore::InteractionRegion> interactionRegions;
+#endif
+};
+
 header: <WebCore/PortalAction.h>
 enum class WebCore::PortalActionKind : bool;
 #endif
@@ -7382,6 +7419,7 @@ struct WebCore::DocumentSecurityPolicy {
     WebCore::CrossOriginOpenerPolicy crossOriginOpenerPolicy;
     WebCore::IsSecureContext isSecureContext;
     std::optional<WebCore::AgentClusterIdentifier> agentClusterIdentifier;
+    bool isSandboxedOrigin;
 };
 
 struct WebCore::MessageForTesting {

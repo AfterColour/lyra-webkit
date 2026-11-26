@@ -785,7 +785,7 @@ void WebExtensionContext::requestPermissionMatchPatterns(const MatchPatternSet& 
 
     ++m_pendingPermissionRequests;
 
-    Ref callbackAggregator = EagerCallbackAggregator<void(NSSet *, NSDate *)>::create(WTF::move(internalCompletionHandler), nil, nil);
+    Ref callbackAggregator = EagerCallbackAggregator<void(RetainPtr<NSSet>, RetainPtr<NSDate>)>::create(WTF::move(internalCompletionHandler), nil, nil);
 
     // Timeout the request after a delay, denying all the requested match patterns.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, permissionRequestTimeout.nanosecondsAs<int64_t>()), mainDispatchQueueSingleton(), makeBlockPtr([callbackAggregator] {
@@ -864,7 +864,7 @@ void WebExtensionContext::requestPermissionToAccessURLs(const URLVector& request
 
     ++m_pendingPermissionRequests;
 
-    Ref callbackAggregator = EagerCallbackAggregator<void(NSSet *, NSDate *)>::create(WTF::move(internalCompletionHandler), nil, nil);
+    Ref callbackAggregator = EagerCallbackAggregator<void(RetainPtr<NSSet>, RetainPtr<NSDate>)>::create(WTF::move(internalCompletionHandler), nil, nil);
 
     // Timeout the request after a delay, denying all the requested URLs.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, permissionRequestTimeout.nanosecondsAs<int64_t>()), mainDispatchQueueSingleton(), makeBlockPtr([callbackAggregator] {
@@ -924,7 +924,7 @@ void WebExtensionContext::requestPermissions(const PermissionsSet& requestedPerm
 
     ++m_pendingPermissionRequests;
 
-    Ref callbackAggregator = EagerCallbackAggregator<void(NSSet *, NSDate *)>::create(WTF::move(internalCompletionHandler), nil, nil);
+    Ref callbackAggregator = EagerCallbackAggregator<void(RetainPtr<NSSet>, RetainPtr<NSDate>)>::create(WTF::move(internalCompletionHandler), nil, nil);
 
     // Timeout the request after a delay, denying all the requested permissions.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, permissionRequestTimeout.nanosecondsAs<int64_t>()), mainDispatchQueueSingleton(), makeBlockPtr([callbackAggregator] {
@@ -1957,7 +1957,7 @@ void WebExtensionContext::resourceLoadDidCompleteWithError(WebPageProxyIdentifie
     if (error.isAccessControl() && (loadInfo.type == ResourceLoadInfo::Type::Fetch || loadInfo.type == ResourceLoadInfo::Type::XMLHTTPRequest)) {
         RefPtr<WebFrameProxy> originatingFrame = loadInfo.frameID ? WebFrameProxy::webFrame(*loadInfo.frameID) : nullptr;
         if (originatingFrame && isURLForThisExtension(originatingFrame->url())) {
-            RELEASE_LOG_ERROR(Extensions, "Requesting permission to access URL due to CORS failure: %{sensitive}s", loadInfo.originalURL.string().utf8());
+            RELEASE_LOG_ERROR(Extensions, "Requesting permission to access URL due to CORS failure: %{sensitive}s", makeUTF8CString(loadInfo.originalURL.string()));
             requestPermissionToAccessURLs({ loadInfo.originalURL }, getTab(pageID), nullptr, GrantOnCompletion::Yes, { PermissionStateOptions::RequestedWithTabsPermission, PermissionStateOptions::IncludeOptionalPermissions });
         }
     }
@@ -2841,47 +2841,52 @@ bool WebExtensionContext::isOffscreenPage(WebPageProxyIdentifier pageProxyIdenti
 #endif
 }
 
-bool WebExtensionContext::isExtensionPage(WebPageProxyIdentifier pageProxyIdentifier) const
+std::optional<WebExtensionContext::WebViewPurpose> WebExtensionContext::purposeOfExtensionPage(WebPageProxyIdentifier pageProxyIdentifier) const
 {
     if (isBackgroundPage(pageProxyIdentifier))
-        return true;
+        return WebViewPurpose::Background;
 
     for (auto entry : m_popupPageActionMap) {
         if (entry.key.identifier() == pageProxyIdentifier)
-            return true;
+            return WebViewPurpose::Popup;
     }
 
     for (auto entry : m_extensionPageTabMap) {
         if (entry.key.identifier() == pageProxyIdentifier)
-            return true;
+            return WebViewPurpose::Tab;
     }
 
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
     for (auto entry : m_sidebarPageMap) {
         if (entry.key.identifier() == pageProxyIdentifier)
-            return true;
+            return WebViewPurpose::Sidebar;
     }
 #endif
 
 #if ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN)
     if (isOffscreenPage(pageProxyIdentifier))
-        return true;
+        return WebViewPurpose::Offscreen;
 #endif
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
     for (auto entry : m_inspectorContextMap) {
         WKWebView *backgroundWebView = entry.value.backgroundWebView.get();
         if (backgroundWebView && backgroundWebView._page->identifier() == pageProxyIdentifier)
-            return true;
+            return WebViewPurpose::Inspector;
     }
 
     for (auto entry : openInspectors()) {
         if (entry.first->inspectorPage()->identifier() == pageProxyIdentifier)
-            return true;
+            return WebViewPurpose::Inspector;
     }
 #endif
 
-    return false;
+    return std::nullopt;
+}
+
+bool WebExtensionContext::isExtensionPage(WebPageProxyIdentifier pageProxyIdentifier) const
+{
+    return !!purposeOfExtensionPage(pageProxyIdentifier);
 }
 
 bool WebExtensionContext::backgroundContentIsLoaded() const
@@ -3009,7 +3014,7 @@ void WebExtensionContext::unloadBackgroundContentIfPossible()
     }
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
-    if (!m_inspectorContextMap.isEmptyIgnoringNullReferences()) {
+    if (!m_inspectorContextMap.computeIsEmpty()) {
         scheduleBackgroundContentToUnload();
         RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because an inspector background page is open");
         return;
@@ -3787,7 +3792,7 @@ void WebExtensionContext::loadDeclarativeNetRequestRules(CompletionHandler<void(
             }
 
             NSError *serializationError;
-            NSData *dynamicRulesAsData = ::WebKit::wrapper(API::Data::create(rules->toJSONString().utf8().span())).autorelease();
+            NSData *dynamicRulesAsData = ::WebKit::wrapper(API::Data::create(makeUTF8CString(rules->toJSONString()).span())).autorelease();
             if (serializationError)
                 RELEASE_LOG_ERROR(Extensions, "Unable to serialize dynamic declarativeNetRequest rules for extension with identifier %{private}@ with error: %{public}@", uniqueIdentifier().createNSString().get(), privacyPreservingDescription(serializationError));
             else
@@ -3811,7 +3816,7 @@ void WebExtensionContext::loadDeclarativeNetRequestRules(CompletionHandler<void(
         }
 
         NSError *serializationError;
-        NSData *sessionRulesAsData = ::WebKit::wrapper(API::Data::create(rules->toJSONString().utf8().span())).autorelease();
+        NSData *sessionRulesAsData = ::WebKit::wrapper(API::Data::create(makeUTF8CString(rules->toJSONString()).span())).autorelease();
         if (serializationError)
             RELEASE_LOG_ERROR(Extensions, "Unable to serialize session declarativeNetRequest rules for extension with identifier %{private}@ with error: %{public}@", uniqueIdentifier().createNSString().get(), privacyPreservingDescription(serializationError));
         else

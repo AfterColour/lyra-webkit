@@ -219,7 +219,7 @@ public:
     bool isARIAGridRow() const override { return false; }
     bool isARIATreeGridRow() const override { return false; }
     AccessibilityChildrenVector disclosedRows() override; // ARIATreeItem implementation. Table rows are handled in AccessibilityNodeObject();
-    AccessibilityObject* disclosedByRow() const override { return nullptr; }
+    RefPtr<AXCoreObject> disclosedByRow() const override { return nullptr; }
 
     void postMenuClosedNotificationIfNecessary() const;
 
@@ -422,7 +422,10 @@ public:
 
     String description() const override { return { }; }
     virtual String helpText() const { return { }; }
-    String altTextFromAttributeOrStyle() const;
+    String altText() const;
+    String altTextFromContent() const;
+    // Only for pseudo-element boxes, whose alt text replaces their generated content as a whole. Empty marks it as decorative.
+    String altTextFromStyle() const;
 
     std::optional<String> textContent() const final;
     bool hasTextContent() const;
@@ -782,20 +785,20 @@ public:
 
     // Root components.
     std::optional<AccessibilityChildrenVector> mathRadicand() override { return std::nullopt; }
-    AXCoreObject* mathRootIndexObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathRootIndexObject() override { return nullptr; }
 
     // Under over components.
-    AXCoreObject* mathUnderObject() override { return nullptr; }
-    AXCoreObject* mathOverObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathUnderObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathOverObject() override { return nullptr; }
 
     // Fraction components.
-    AXCoreObject* mathNumeratorObject() override { return nullptr; }
-    AXCoreObject* mathDenominatorObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathNumeratorObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathDenominatorObject() override { return nullptr; }
 
     // Subscript/superscript components.
-    AXCoreObject* mathBaseObject() override { return nullptr; }
-    AXCoreObject* mathSubscriptObject() override { return nullptr; }
-    AXCoreObject* mathSuperscriptObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathBaseObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathSubscriptObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathSuperscriptObject() override { return nullptr; }
 
     // Fenced components.
     String mathFencedOpenString() const override { return String(); }

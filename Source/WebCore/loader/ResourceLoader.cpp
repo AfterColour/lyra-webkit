@@ -1008,7 +1008,7 @@ void ResourceLoader::loadPDFJSResourceFromBundle()
         std::optional<Vector<uint8_t>> data;
         if (path.length() > 1 && !path.contains(".."_s) && !path.contains('%') && !path.contains('\\') && !path.contains(':'))
             data = FileSystem::readEntireFile(webKitBundlePath(makeStringByReplacingAll(makeString("pdfjs"_s, path), '/', '\\')));
-        MEDIA_TRACE("pdfjs %s -> %d bytes", utf8(path).data(), data ? static_cast<int>(data->size()) : -1);
+        MEDIA_TRACE("pdfjs %s -> %d bytes", makeUTF8CString(path).data(), data ? static_cast<int>(data->size()) : -1);
         if (!data) {
             loader->didFail(ResourceError(errorDomainWebKitInternal, 404, url, "PDF.js resource not found"_s));
             return;

@@ -646,8 +646,17 @@ LRESULT WebView::onSizeEvent(HWND hwnd, UINT, WPARAM, LPARAM lParam, bool& handl
 
 LRESULT WebView::onWindowPositionChangedEvent(HWND, UINT, WPARAM, LPARAM lParam, bool& handled)
 {
-    if (reinterpret_cast<WINDOWPOS*>(lParam)->flags & SWP_SHOWWINDOW)
+    const UINT flags = reinterpret_cast<WINDOWPOS*>(lParam)->flags;
+    if (flags & SWP_SHOWWINDOW)
         updateActiveStateSoon();
+    // Lyra: SetWindowPos with SWP_SHOWWINDOW / SWP_HIDEWINDOW shows or hides the view without a
+    // WM_SHOWWINDOW, so m_isVisible kept the old state: a view hidden with ShowWindow and shown again
+    // by SetWindowPos stayed "hidden" for the page (no rendering updates, requestAnimationFrame
+    // stopped, CSS animations suspended) although it was on screen.
+    if ((flags & SWP_SHOWWINDOW) && !m_isVisible)
+        setIsVisible(true);
+    else if ((flags & SWP_HIDEWINDOW) && m_isVisible)
+        setIsVisible(false);
 
     handled = false;
     return 0;

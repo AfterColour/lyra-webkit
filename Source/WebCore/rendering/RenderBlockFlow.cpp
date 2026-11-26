@@ -2884,16 +2884,6 @@ void RenderBlockFlow::createFloatingObjects()
     m_floatingObjects = makeUnique<FloatingObjects>(*this);
 }
 
-void RenderBlockFlow::removeFloatingObjects()
-{
-    if (!m_floatingObjects)
-        return;
-
-    markSiblingsWithFloatsForLayout();
-
-    m_floatingObjects->clear();
-}
-
 void RenderBlockFlow::insertFloatingBoxAndMarkForLayout(RenderBox& floatBox)
 {
     // Our location is irrelevant if we're unsplittable or no pagination is in effect. Just lay out the float.
@@ -3182,7 +3172,6 @@ bool RenderBlockFlow::positionNewFloats()
             }
             
             if (newLogicalTop != logicalTop) {
-                floatingObject.setPaginationStrut(newLogicalTop - logicalTop);
                 computeLogicalLocationForFloat(floatingObject, newLogicalTop);
                 if (childBlock)
                     childBlock->setChildNeedsLayout(MarkingBehavior::OnlyThis);
@@ -3515,26 +3504,6 @@ LayoutUnit RenderBlockFlow::computedClearDeltaForChild(RenderBox& child, LayoutU
         ASSERT_NOT_REACHED();
     }
     return result;
-}
-
-bool RenderBlockFlow::hitTestInlineChildren(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
-{
-    ASSERT(childrenInline());
-
-    CheckedPtr inlineLayout = this->inlineLayout();
-    if (hitTestAction == HitTestAction::Float && inlineLayout && inlineLayout->hasFloats()) {
-        // Like BlockPainter::paintFloatsAndBlockLevelContentInInline, in reverse.
-        for (auto& child : inlineLayout->floatsAndBlockLevelBoxesInTreeOrder() | std::views::reverse) {
-            if (child->hasSelfPaintingLayer())
-                continue;
-            auto childPoint = blockStartRelativeToPhysicalForChild(child, accumulatedOffset);
-            if (child->isFloating() ? hitTestFloat(child, request, result, locationInContainer, childPoint) : child->nodeAtPoint(request, result, locationInContainer, childPoint, hitTestAction))
-                return true;
-        }
-        return false;
-    }
-
-    return inlineLayout && inlineLayout->hitTest(request, result, locationInContainer, accumulatedOffset, hitTestAction);
 }
 
 void RenderBlockFlow::addOverflowFromInlineChildren()

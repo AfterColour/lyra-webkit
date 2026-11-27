@@ -88,6 +88,18 @@ static Ref<SharedCursor> loadSharedCursor(HINSTANCE hInstance, LPCWSTR lpCursorN
     return SharedCursor::create(::LoadCursorW(hInstance, lpCursorName));
 }
 
+// "cursor: none" (video players hide the pointer with it): a fully transparent cursor. A null
+// HCURSOR would not do: WebView ignores it and keeps showing the previous cursor.
+static Ref<SharedCursor> createBlankCursor()
+{
+    constexpr int size = 32;
+    std::array<BYTE, size * size / 8> andMask;
+    std::array<BYTE, size * size / 8> xorMask;
+    andMask.fill(0xff);
+    xorMask.fill(0);
+    return SharedCursor::create(::CreateCursor(nullptr, 0, 0, size, size, andMask.data(), xorMask.data()));
+}
+
 static Ref<SharedCursor> loadCursorByName(StringView name, int x, int y)
 {
     RefPtr nativeImage = NativeImage::createFromPlatformResource(name);
@@ -108,10 +120,12 @@ void Cursor::ensurePlatformCursor() const
     case Type::ContextMenu:
     case Type::Alias:
     case Type::Copy:
-    case Type::None:
     case Type::Grab:
     case Type::Grabbing:
         m_platformCursor = loadSharedCursor(0, IDC_ARROW);
+        break;
+    case Type::None:
+        m_platformCursor = createBlankCursor();
         break;
     case Type::Cross:
         m_platformCursor = loadSharedCursor(0, IDC_CROSS);

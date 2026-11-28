@@ -20763,7 +20763,7 @@ void WebPageProxy::resetPointerLockState()
     });
 }
 
-#if !PLATFORM(COCOA)
+#if !PLATFORM(COCOA) && !PLATFORM(WIN)
 
 void WebPageProxy::platformLockPointer()
 {

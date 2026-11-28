@@ -79,6 +79,10 @@ private:
     void toolTipChanged(const WTF::String&, const WTF::String&) override;
     void setCursor(const WebCore::Cursor&) override;
     void setCursorHiddenUntilMouseMoves(bool) override;
+#if ENABLE(POINTER_LOCK)
+    void beginPointerLockMouseTracking() override;
+    void endPointerLockMouseTracking() override;
+#endif
     void registerEditCommand(Ref<WebEditCommandProxy>&&, UndoOrRedo) override;
     void clearAllEditCommands() override;
     bool canUndoRedo(UndoOrRedo) override;

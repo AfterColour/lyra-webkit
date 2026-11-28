@@ -32,6 +32,7 @@
 #include "WebPageProxy.h"
 #include <WebCore/COMPtr.h>
 #include <WebCore/WindowMessageListener.h>
+#include <optional>
 #include <wtf/Forward.h>
 #include <wtf/RefPtr.h>
 
@@ -77,6 +78,10 @@ public:
     // of the page) at `clientPoint` (device pixels in this window): touchpad gestures.
     void sendPreciseWheelEvent(POINT clientPoint, float deltaX, float deltaY, unsigned modifiers);
     void scalePageAroundPoint(double scale, POINT clientPoint);
+    // Lyra: Pointer Lock. The cursor is hidden and kept inside the view, and relative motion comes
+    // from Raw Input so it does not stop at the screen edge.
+    void beginPointerLock();
+    void endPointerLock();
     bool useDarkAppearance() const { return m_useDarkAppearance; }
     bool usesOffscreenRendering() const;
 
@@ -110,6 +115,8 @@ private:
     LRESULT onShowWindowEvent(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
     LRESULT onSetCursor(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
     LRESULT onMenuCommand(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
+    LRESULT onRawInput(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
+    void clipCursorToView();
 
     void paint(HDC, const WebCore::IntRect& dirtyRect);
     void setWasActivatedByMouseEvent(bool flag) { m_wasActivatedByMouseEvent = flag; }
@@ -162,6 +169,12 @@ private:
     bool m_isBeingDestroyed { false };
     bool m_usesOffscreenRendering { false };
     bool m_useDarkAppearance { false };
+
+    // Lyra: Pointer Lock state, and the last cursor position used for movementX / movementY.
+    bool m_isPointerLocked { false };
+    POINT m_pointerLockPoint { }; // Client coordinates where the cursor was when the lock began.
+    std::optional<POINT> m_lastRawAbsolutePoint; // For Raw Input devices that report absolute positions.
+    std::optional<POINT> m_lastMouseScreenPoint;
 
     const std::unique_ptr<WebKit::PageClientImpl> m_pageClient;
     const RefPtr<WebPageProxy> m_page;

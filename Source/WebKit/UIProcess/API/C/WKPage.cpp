@@ -2200,7 +2200,11 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
             if (!m_client.requestPointerLock)
                 return completionHandler(false);
 
-            Ref listener = API::CompletionListener::create([completionHandler = WTF::move(completionHandler)] (WKTypeRef) mutable { completionHandler(true); });
+            // Lyra: completing with a WKBoolean false denies the request; anything else allows it.
+            Ref listener = API::CompletionListener::create([completionHandler = WTF::move(completionHandler)] (WKTypeRef result) mutable {
+                RefPtr allowed = dynamicDowncast<API::Boolean>(toImpl(result));
+                completionHandler(!allowed || allowed->value());
+            });
             m_client.requestPointerLock(toAPI(page), toAPI(listener.ptr()), m_client.base.clientInfo);
         }
 

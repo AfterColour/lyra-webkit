@@ -90,4 +90,18 @@ void WebPageProxy::dispatchPendingCharEvents(const NativeWebKeyboardEvent& keydo
     }
 }
 
+#if ENABLE(POINTER_LOCK)
+void WebPageProxy::platformLockPointer()
+{
+    if (RefPtr pageClient = this->pageClient())
+        pageClient->beginPointerLockMouseTracking();
+}
+
+void WebPageProxy::platformUnlockPointer()
+{
+    if (RefPtr pageClient = this->pageClient())
+        pageClient->endPointerLockMouseTracking();
+}
+#endif
+
 } // namespace WebKit

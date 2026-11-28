@@ -188,6 +188,9 @@ LRESULT WebView::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_MENUCOMMAND:
         lResult = onMenuCommand(hWnd, message, wParam, lParam, handled);
         break;
+    case WM_INPUT:
+        lResult = onRawInput(hWnd, message, wParam, lParam, handled);
+        break;
     case WM_COMMAND:
         SendMessage(GetParent(hWnd), message, wParam, lParam);
         break;
@@ -349,7 +352,29 @@ void WebView::windowAncestryDidChange()
 
 LRESULT WebView::onMouseEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam, bool& handled)
 {
-    Ref mouseEvent = NativeWebMouseEvent::create(hWnd, message, wParam, lParam, m_wasActivatedByMouseEvent, m_page->intrinsicDeviceScaleFactor());
+    float movementX = 0;
+    float movementY = 0;
+    if (m_isPointerLocked) {
+        // Motion arrives as WM_INPUT while locked. The cursor stays put, so button events are
+        // reported where the lock began.
+        if (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) {
+            handled = true;
+            return 0;
+        }
+        lParam = MAKELPARAM(m_pointerLockPoint.x, m_pointerLockPoint.y);
+    } else if (message == WM_MOUSEMOVE) {
+        POINT screenPoint = { static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
+        ::ClientToScreen(hWnd, &screenPoint);
+        if (m_lastMouseScreenPoint) {
+            float scale = m_page->intrinsicDeviceScaleFactor();
+            movementX = (screenPoint.x - m_lastMouseScreenPoint->x) / scale;
+            movementY = (screenPoint.y - m_lastMouseScreenPoint->y) / scale;
+        }
+        m_lastMouseScreenPoint = screenPoint;
+    } else if (message == WM_MOUSELEAVE)
+        m_lastMouseScreenPoint = std::nullopt;
+
+    Ref mouseEvent = NativeWebMouseEvent::create(hWnd, message, wParam, lParam, m_wasActivatedByMouseEvent, m_page->intrinsicDeviceScaleFactor(), movementX, movementY);
     setWasActivatedByMouseEvent(false);
 
     switch (message) {
@@ -519,6 +544,13 @@ LRESULT WebView::onVerticalScroll(HWND hWnd, UINT message, WPARAM wParam, LPARAM
 
 LRESULT WebView::onKeyEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam, bool& handled)
 {
+#if ENABLE(POINTER_LOCK)
+    if (m_isPointerLocked && message == WM_KEYDOWN && wParam == VK_ESCAPE) {
+        m_page->resetPointerLockState();
+        handled = true;
+        return 0;
+    }
+#endif
     Vector<MSG> pendingCharEvents;
     if (message == WM_KEYDOWN) {
         MSG msg;
@@ -629,6 +661,8 @@ LRESULT WebView::onPrintClientEvent(HWND hWnd, UINT, WPARAM wParam, LPARAM, bool
 
 LRESULT WebView::onSizeEvent(HWND hwnd, UINT, WPARAM, LPARAM lParam, bool& handled)
 {
+    if (m_isPointerLocked)
+        clipCursorToView();
     float intrinsicDeviceScaleFactor = deviceScaleFactorForWindow(hwnd);
     if (m_page)
         m_page->setIntrinsicDeviceScaleFactor(intrinsicDeviceScaleFactor);
@@ -646,6 +680,8 @@ LRESULT WebView::onSizeEvent(HWND hwnd, UINT, WPARAM, LPARAM lParam, bool& handl
 
 LRESULT WebView::onWindowPositionChangedEvent(HWND, UINT, WPARAM, LPARAM lParam, bool& handled)
 {
+    if (m_isPointerLocked)
+        clipCursorToView();
     const UINT flags = reinterpret_cast<WINDOWPOS*>(lParam)->flags;
     if (flags & SWP_SHOWWINDOW)
         updateActiveStateSoon();
@@ -703,6 +739,10 @@ LRESULT WebView::onShowWindowEvent(HWND hWnd, UINT message, WPARAM wParam, LPARA
 
 LRESULT WebView::onSetCursor(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam, bool& handled)
 {
+    if (m_isPointerLocked && LOWORD(lParam) == HTCLIENT) {
+        ::SetCursor(nullptr);
+        return 0;
+    }
     if (!m_lastCursorSet) {
         handled = false;
         return 0;
@@ -894,10 +934,127 @@ void WebView::setCursor(const WebCore::Cursor& cursor)
     updateNativeCursor();
 }
 
+static WPARAM currentMouseKeyState()
+{
+    WPARAM state = 0;
+    if (::GetKeyState(VK_LBUTTON) & 0x8000)
+        state |= MK_LBUTTON;
+    if (::GetKeyState(VK_MBUTTON) & 0x8000)
+        state |= MK_MBUTTON;
+    if (::GetKeyState(VK_RBUTTON) & 0x8000)
+        state |= MK_RBUTTON;
+    if (::GetKeyState(VK_SHIFT) & 0x8000)
+        state |= MK_SHIFT;
+    if (::GetKeyState(VK_CONTROL) & 0x8000)
+        state |= MK_CONTROL;
+    return state;
+}
+
+void WebView::beginPointerLock()
+{
+    if (m_isPointerLocked || !m_window)
+        return;
+
+    RAWINPUTDEVICE mouse { };
+    mouse.usUsagePage = 0x01; // HID_USAGE_PAGE_GENERIC
+    mouse.usUsage = 0x02; // HID_USAGE_GENERIC_MOUSE
+    mouse.hwndTarget = m_window;
+    if (!::RegisterRawInputDevices(&mouse, 1, sizeof(mouse)))
+        return;
+
+    POINT cursor { };
+    ::GetCursorPos(&cursor);
+    POINT screenCursor = cursor;
+    ::ScreenToClient(m_window, &cursor);
+    RECT client { };
+    ::GetClientRect(m_window, &client);
+    if (!::PtInRect(&client, cursor))
+        cursor = { (client.left + client.right) / 2, (client.top + client.bottom) / 2 };
+
+    m_pointerLockPoint = cursor;
+    // Devices that report absolute positions are measured from here, so their first move counts.
+    m_lastRawAbsolutePoint = screenCursor;
+    m_isPointerLocked = true;
+    clipCursorToView();
+    ::SetCursor(nullptr);
+}
+
+void WebView::endPointerLock()
+{
+    if (!m_isPointerLocked)
+        return;
+    m_isPointerLocked = false;
+
+    RAWINPUTDEVICE mouse { };
+    mouse.usUsagePage = 0x01;
+    mouse.usUsage = 0x02;
+    mouse.dwFlags = RIDEV_REMOVE;
+    ::RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
+
+    ::ClipCursor(nullptr);
+    if (m_window) {
+        POINT screenPoint = m_pointerLockPoint;
+        ::ClientToScreen(m_window, &screenPoint);
+        ::SetCursorPos(screenPoint.x, screenPoint.y);
+        m_lastMouseScreenPoint = screenPoint;
+    }
+    if (m_lastCursorSet)
+        ::SetCursor(m_lastCursorSet);
+}
+
+void WebView::clipCursorToView()
+{
+    RECT client { };
+    ::GetClientRect(m_window, &client);
+    ::MapWindowPoints(m_window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    ::ClipCursor(&client);
+}
+
+LRESULT WebView::onRawInput(HWND hWnd, UINT, WPARAM, LPARAM lParam, bool& handled)
+{
+    // DefWindowProc must still see WM_INPUT to release the input's resources.
+    handled = false;
+    if (!m_isPointerLocked || !m_page)
+        return 0;
+
+    RAWINPUT input { };
+    UINT size = sizeof(input);
+    if (::GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)
+        || input.header.dwType != RIM_TYPEMOUSE)
+        return 0;
+
+    const RAWMOUSE& rawMouse = input.data.mouse;
+    LONG deltaX = rawMouse.lLastX;
+    LONG deltaY = rawMouse.lLastY;
+    if (rawMouse.usFlags & MOUSE_MOVE_ABSOLUTE) {
+        // Remote desktop sessions and pen tablets report positions; turn them into motion in
+        // screen pixels.
+        bool virtualDesktop = rawMouse.usFlags & MOUSE_VIRTUAL_DESKTOP;
+        int width = ::GetSystemMetrics(virtualDesktop ? SM_CXVIRTUALSCREEN : SM_CXSCREEN);
+        int height = ::GetSystemMetrics(virtualDesktop ? SM_CYVIRTUALSCREEN : SM_CYSCREEN);
+        POINT point { MulDiv(rawMouse.lLastX, width, 65535), MulDiv(rawMouse.lLastY, height, 65535) };
+        if (virtualDesktop) {
+            // Screen coordinates, as GetCursorPos gives them.
+            point.x += ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+            point.y += ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+        }
+        deltaX = m_lastRawAbsolutePoint ? point.x - m_lastRawAbsolutePoint->x : 0;
+        deltaY = m_lastRawAbsolutePoint ? point.y - m_lastRawAbsolutePoint->y : 0;
+        m_lastRawAbsolutePoint = point;
+    }
+    if (!deltaX && !deltaY)
+        return 0;
+
+    float scale = m_page->intrinsicDeviceScaleFactor();
+    LPARAM position = MAKELPARAM(m_pointerLockPoint.x, m_pointerLockPoint.y);
+    m_page->handleMouseEvent(NativeWebMouseEvent::create(hWnd, WM_MOUSEMOVE, currentMouseKeyState(), position, false, scale, deltaX / scale, deltaY / scale));
+    return 0;
+}
+
 void WebView::updateNativeCursor()
 {
     m_lastCursorSet = cursorToShow();
-    if (!m_lastCursorSet)
+    if (!m_lastCursorSet || m_isPointerLocked)
         return;
     ::SetCursor(m_lastCursorSet);
 }

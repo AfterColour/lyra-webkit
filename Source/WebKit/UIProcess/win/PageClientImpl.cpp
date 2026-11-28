@@ -129,6 +129,18 @@ void PageClientImpl::setCursorHiddenUntilMouseMoves(bool /* hiddenUntilMouseMove
     notImplemented();
 }
 
+#if ENABLE(POINTER_LOCK)
+void PageClientImpl::beginPointerLockMouseTracking()
+{
+    m_view.beginPointerLock();
+}
+
+void PageClientImpl::endPointerLockMouseTracking()
+{
+    m_view.endPointerLock();
+}
+#endif
+
 void PageClientImpl::registerEditCommand(Ref<WebEditCommandProxy>&& command, UndoOrRedo undoOrRedo)
 {
     m_undoController.registerEditCommand(WTF::move(command), undoOrRedo);

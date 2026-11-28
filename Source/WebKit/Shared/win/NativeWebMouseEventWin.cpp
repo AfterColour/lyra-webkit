@@ -40,6 +40,14 @@ Ref<NativeWebMouseEvent> NativeWebMouseEvent::create(HWND hwnd, UINT message, WP
         createNativeEvent(hwnd, message, wParam, lParam)));
 }
 
+Ref<NativeWebMouseEvent> NativeWebMouseEvent::create(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, bool didActivateWebView, float deviceScaleFactor, float movementX, float movementY)
+{
+    auto init = WebEventFactory::createWebMouseEvent(hwnd, message, wParam, lParam, didActivateWebView, deviceScaleFactor);
+    init.mouse.deltaX = movementX;
+    init.mouse.deltaY = movementY;
+    return adoptRef(*new NativeWebMouseEvent(WTF::move(init), createNativeEvent(hwnd, message, wParam, lParam)));
+}
+
 NativeWebMouseEvent::NativeWebMouseEvent(WebMouseEventInit&& init, const MSG& nativeEvent)
     : WebMouseEvent(WTF::move(init.event), WTF::move(init.mouse))
     , m_nativeEvent(nativeEvent)

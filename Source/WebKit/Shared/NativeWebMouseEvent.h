@@ -90,6 +90,8 @@ public:
     static Ref<NativeWebMouseEvent> create(struct wpe_input_pointer_event*, float deviceScaleFactor, WebMouseEventSyntheticClickType = WebMouseEventSyntheticClickType::NoTap);
 #elif PLATFORM(WIN)
     static Ref<NativeWebMouseEvent> create(HWND, UINT message, WPARAM, LPARAM, bool, float deviceScaleFactor);
+    // Lyra: movementDelta is MouseEvent.movementX / movementY, in CSS pixels.
+    static Ref<NativeWebMouseEvent> create(HWND, UINT message, WPARAM, LPARAM, bool, float deviceScaleFactor, float movementX, float movementY);
 #endif
 
 #if USE(APPKIT)

@@ -165,6 +165,15 @@ typedef uint32_t WKMediaMutedState;
 WK_EXPORT void WKPageSetMuted(WKPageRef page, WKMediaMutedState muted);
 
 WK_EXPORT void WKPageClearUserMediaState(WKPageRef page);
+
+// Lyra: stops the page's capture of the given kinds (any combination); its tracks end.
+enum {
+    kWKMediaCaptureKindMicrophone = 1 << 0,
+    kWKMediaCaptureKindCamera = 1 << 1,
+    kWKMediaCaptureKindDisplay = 1 << 2,
+};
+typedef uint32_t WKMediaCaptureKinds;
+WK_EXPORT void WKPageStopMediaCapture(WKPageRef page, WKMediaCaptureKinds kinds);
 WK_EXPORT void WKPageSetMediaCaptureEnabled(WKPageRef page, bool enabled);
 WK_EXPORT bool WKPageGetMediaCaptureEnabled(WKPageRef page);
 

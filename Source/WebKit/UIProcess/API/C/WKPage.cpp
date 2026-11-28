@@ -1716,12 +1716,15 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
     CRASH_IF_SUSPENDED;
     class UIClient : public API::Client<WKPageUIClientBase>, public API::UIClient {
     public:
-        explicit UIClient(const WKPageUIClientBase* client)
+        UIClient(const WKPageUIClientBase* client, WebPageProxy& page)
+            : m_page(page)
         {
             initialize(client);
         }
 
     private:
+        WeakPtr<WebPageProxy> m_page;
+
         void createNewPage(WebPageProxy& page, Ref<API::PageConfiguration>&& configuration, Ref<API::NavigationAction>&& navigationAction, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& completionHandler) final
         {
             ASSERT(configuration->windowFeatures());
@@ -2178,6 +2181,17 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
             m_client.isPlayingAudioDidChange(toAPI(&page), m_client.base.clientInfo);
         }
 
+        // Lyra: the capture state the page reports (WKPageGetMediaState) changes a little after the
+        // capture itself (WebKit keeps the indicator up for a moment); tell the client again then.
+        void mediaCaptureStateDidChange(WebCore::MediaProducerMediaStateFlags) final
+        {
+            RefPtr page = m_page.get();
+            if (!m_client.isPlayingAudioDidChange || !page)
+                return;
+
+            m_client.isPlayingAudioDidChange(toAPI(page.get()), m_client.base.clientInfo);
+        }
+
         void didClickAutoFillButton(WebPageProxy& page, API::Object* userInfo) final
         {
             if (!m_client.didClickAutoFillButton)
@@ -2342,7 +2356,7 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
         }
     };
 
-    protect(toImpl(pageRef))->setUIClient(makeUnique<UIClient>(wkClient));
+    protect(toImpl(pageRef))->setUIClient(makeUnique<UIClient>(wkClient, *toImpl(pageRef)));
 }
 
 void WKPageSetPageNavigationClient(WKPageRef pageRef, const WKPageNavigationClientBase* wkClient)
@@ -3215,6 +3229,18 @@ void WKPageSetMediaCaptureEnabled(WKPageRef pageRef, bool enabled)
 bool WKPageGetMediaCaptureEnabled(WKPageRef page)
 {
     return toImpl(page)->mediaCaptureEnabled();
+}
+
+void WKPageStopMediaCapture(WKPageRef pageRef, WKMediaCaptureKinds kinds)
+{
+    CRASH_IF_SUSPENDED;
+    Ref page = *toImpl(pageRef);
+    if (kinds & kWKMediaCaptureKindMicrophone)
+        page->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::Microphone);
+    if (kinds & kWKMediaCaptureKindCamera)
+        page->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::Camera);
+    if (kinds & kWKMediaCaptureKindDisplay)
+        page->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::Display);
 }
 
 void WKPageClearUserMediaState(WKPageRef pageRef)

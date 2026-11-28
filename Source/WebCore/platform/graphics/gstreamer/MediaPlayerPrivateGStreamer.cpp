@@ -4440,6 +4440,12 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
             // We're omitting a !previousBuffer assert here because on some embedded platforms the buffer can't be deep copied by flushCurrentBuffer().
             isDuplicateSample = buffer == previousBuffer ? IsDuplicateSample::Yes : IsDuplicateSample::No;
         }
+#if !USE(COORDINATED_GRAPHICS)
+        // Without the coordinated compositor (pushTextureToCompositor() counts there), count new
+        // frames here so videoFrameMetadata() and requestVideoFrameCallback see them.
+        if (isDuplicateSample == IsDuplicateSample::No)
+            ++m_sampleCount;
+#endif
         // m_videoInfo must describe the video information about m_sample, so update both in tandem.
         auto* caps = gst_sample_get_caps(sample.get());
         if (caps && (!m_videoInfo || !m_sample || caps != gst_sample_get_caps(m_sample.get())))

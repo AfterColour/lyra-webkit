@@ -146,6 +146,8 @@ list(APPEND WebCore_SOURCES
     platform/text/Hyphenation.cpp
     platform/text/LocaleICU.cpp
 
+    platform/gamepad/win/XInputGamepadProvider.cpp
+
     platform/win/BString.cpp
     platform/win/BitmapInfo.cpp
     platform/win/ClipboardUtilitiesWin.cpp
@@ -192,6 +194,8 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/win/FullScreenWindow.h
     platform/graphics/win/LocalWindowsContext.h
     platform/graphics/win/SharedGDIObject.h
+
+    platform/gamepad/win/XInputGamepadProvider.h
 
     platform/win/BString.h
     platform/win/BitmapInfo.h

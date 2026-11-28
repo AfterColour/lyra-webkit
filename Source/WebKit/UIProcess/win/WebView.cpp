@@ -40,6 +40,7 @@
 #include "WebKitDLL.h"
 #include "WebPageGroup.h"
 #include "WebPageProxy.h"
+#include "UIGamepadProvider.h"
 #include "WebProcessPool.h"
 #include <WebCore/Cursor.h>
 #include <WebCore/Document.h>
@@ -54,6 +55,7 @@
 #include <array>
 #include <commctrl.h>
 #include <wtf/FileSystem.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/SoftLinking.h>
 #include <wtf/text/StringBuffer.h>
 #include <wtf/text/StringBuilder.h>
@@ -270,10 +272,14 @@ WebView::WebView(RECT rect, const API::PageConfiguration& configuration, HWND pa
 
     // Initialize the top level parent window and register it with the WindowMessageBroadcaster.
     windowAncestryDidChange();
+
+    allWebViews().append(this);
 }
 
 WebView::~WebView()
 {
+    allWebViews().removeFirst(this);
+
     // Tooltip window needs to be explicitly destroyed since it isn't a WS_CHILD.
     if (::IsWindow(m_toolTipWindow))
         ::DestroyWindow(m_toolTipWindow);
@@ -701,6 +707,9 @@ LRESULT WebView::onWindowPositionChangedEvent(HWND, UINT, WPARAM, LPARAM lParam,
 LRESULT WebView::onSetFocusEvent(HWND, UINT, WPARAM, LPARAM lParam, bool& handled)
 {
     m_page->activityStateDidChange(ActivityState::IsFocused);
+#if ENABLE(GAMEPAD)
+    UIGamepadProvider::singleton().viewBecameActive(*m_page);
+#endif
     handled = true;
     return 0;
 }
@@ -794,6 +803,32 @@ LRESULT WebView::onMenuCommand(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
 void WebView::updateActiveState()
 {
     m_page->activityStateDidChange(ActivityState::WindowIsActive);
+#if ENABLE(GAMEPAD)
+    if (isWindowActive())
+        UIGamepadProvider::singleton().viewBecameActive(*m_page);
+    else
+        UIGamepadProvider::singleton().viewBecameInactive(*m_page);
+#endif
+}
+
+Vector<WebView*>& WebView::allWebViews()
+{
+    static NeverDestroyed<Vector<WebView*>> views;
+    return views;
+}
+
+WebPageProxy* WebView::pageForGamepadInput()
+{
+    WebView* candidate = nullptr;
+    for (auto* view : allWebViews()) {
+        if (!view->m_window || !view->m_page || !::IsWindowVisible(view->m_window) || !view->isWindowActive())
+            continue;
+        if (view->isFocused())
+            return view->m_page.get();
+        if (!candidate)
+            candidate = view;
+    }
+    return candidate ? candidate->m_page.get() : nullptr;
 }
 
 void WebView::updateActiveStateSoon()

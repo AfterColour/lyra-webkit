@@ -82,6 +82,10 @@ public:
     // from Raw Input so it does not stop at the screen edge.
     void beginPointerLock();
     void endPointerLock();
+
+    // Lyra: the page that receives gamepad input, the visible view in the active window (the
+    // focused one when there are several, as in a split view).
+    static WebPageProxy* pageForGamepadInput();
     bool useDarkAppearance() const { return m_useDarkAppearance; }
     bool usesOffscreenRendering() const;
 
@@ -117,6 +121,7 @@ private:
     LRESULT onMenuCommand(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
     LRESULT onRawInput(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
     void clipCursorToView();
+    static Vector<WebView*>& allWebViews();
 
     void paint(HDC, const WebCore::IntRect& dirtyRect);
     void setWasActivatedByMouseEvent(bool flag) { m_wasActivatedByMouseEvent = flag; }

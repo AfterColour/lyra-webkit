@@ -220,6 +220,11 @@ list(APPEND WebCore_LIBRARIES
     ws2_32
 )
 
+# Lyra: getDisplayMedia skips cloaked windows (DwmGetWindowAttribute) when listing what can be shared.
+if (ENABLE_MEDIA_STREAM)
+    list(APPEND WebCore_LIBRARIES dwmapi)
+endif ()
+
 # Lyra: speech synthesis through SAPI (platform/win/PlatformSpeechSynthesizerWin.cpp).
 if (ENABLE_SPEECH_SYNTHESIS)
     list(APPEND WebCore_LIBRARIES sapi)

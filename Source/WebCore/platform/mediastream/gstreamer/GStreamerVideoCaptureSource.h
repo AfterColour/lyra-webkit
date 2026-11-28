@@ -36,6 +36,9 @@ class GStreamerVideoCaptureSource final : public RealtimeVideoCaptureSource, GSt
 public:
     static CaptureSourceOrError create(String&& deviceID, MediaDeviceHashSalts&&, const MediaConstraints*);
     static CaptureSourceOrError createPipewireSource(const PipeWireCaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
+#if OS(WINDOWS)
+    static CaptureSourceOrError createWindowsDisplaySource(const CaptureDevice&, uint64_t windowsDisplayHandle, MediaDeviceHashSalts&&, const MediaConstraints*);
+#endif
 
     WEBCORE_EXPORT static VideoCaptureFactory& factory();
 
@@ -63,6 +66,9 @@ public:
 protected:
     GStreamerVideoCaptureSource(GStreamerCaptureDevice&&, MediaDeviceHashSalts&&);
     GStreamerVideoCaptureSource(const PipeWireCaptureDevice&, MediaDeviceHashSalts&&);
+#if OS(WINDOWS)
+    GStreamerVideoCaptureSource(const CaptureDevice&, uint64_t windowsDisplayHandle, MediaDeviceHashSalts&&);
+#endif
     virtual ~GStreamerVideoCaptureSource();
     void startProducingData() final;
     void stopProducingData() final;

@@ -114,6 +114,18 @@ CaptureSourceOrError GStreamerVideoCaptureSource::createPipewireSource(const Pip
     return CaptureSourceOrError(WTF::move(source));
 }
 
+#if OS(WINDOWS)
+CaptureSourceOrError GStreamerVideoCaptureSource::createWindowsDisplaySource(const CaptureDevice& device, uint64_t windowsDisplayHandle, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
+{
+    auto source = adoptRef(*new GStreamerVideoCaptureSource(device, windowsDisplayHandle, WTF::move(hashSalts)));
+    if (constraints) {
+        if (auto result = source->applyConstraints(*constraints))
+            return CaptureSourceOrError(CaptureSourceError { result->invalidConstraint });
+    }
+    return CaptureSourceOrError(WTF::move(source));
+}
+#endif
+
 VideoCaptureFactory& GStreamerVideoCaptureSource::factory()
 {
     static NeverDestroyed<GStreamerVideoCaptureSourceFactory> factory;
@@ -137,6 +149,20 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(const PipeWireCaptureDe
     auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
     singleton.registerCapturer(m_capturer.copyRef());
 }
+
+#if OS(WINDOWS)
+GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(const CaptureDevice& device, uint64_t windowsDisplayHandle, MediaDeviceHashSalts&& hashSalts)
+    : RealtimeVideoCaptureSource(device, WTF::move(hashSalts), { })
+    , m_capturer(adoptRef(*new GStreamerVideoCapturer(device, windowsDisplayHandle)))
+{
+    initializeVideoCaptureSourceDebugCategory();
+    m_deviceType = m_capturer->deviceType();
+    m_capturer->addObserver(*this);
+
+    auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
+    singleton.registerCapturer(m_capturer.copyRef());
+}
+#endif
 
 GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&& device, MediaDeviceHashSalts&& hashSalts)
     : RealtimeVideoCaptureSource(device, WTF::move(hashSalts), { })

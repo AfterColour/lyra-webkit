@@ -37,6 +37,9 @@ class GStreamerVideoCapturer final : public GStreamerCapturer {
 public:
     GStreamerVideoCapturer(GStreamerCaptureDevice&&);
     GStreamerVideoCapturer(const PipeWireCaptureDevice&);
+#if OS(WINDOWS)
+    GStreamerVideoCapturer(const CaptureDevice&, uint64_t windowsDisplayHandle);
+#endif
     ~GStreamerVideoCapturer() = default;
 
     void tearDown(bool disconnectSignals) final;

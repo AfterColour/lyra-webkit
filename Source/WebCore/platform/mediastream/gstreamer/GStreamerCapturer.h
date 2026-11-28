@@ -52,6 +52,11 @@ class GStreamerCapturer : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr
 public:
     GStreamerCapturer(GStreamerCaptureDevice&&, GRefPtr<GstCaps>&&);
     GStreamerCapturer(const PipeWireCaptureDevice&);
+#if OS(WINDOWS)
+    // Lyra: a monitor (HMONITOR, DeviceType::Screen) or a window (HWND, DeviceType::Window),
+    // captured with d3d11screencapturesrc.
+    GStreamerCapturer(const CaptureDevice&, uint64_t windowsDisplayHandle);
+#endif
     virtual ~GStreamerCapturer();
 
     virtual void tearDown(bool disconnectSignals);
@@ -103,6 +108,9 @@ protected:
     GRefPtr<GstElement> m_capsfilter;
     std::optional<GStreamerCaptureDevice> m_device { };
     std::optional<PipeWireCaptureDevice> m_pipewireDevice { };
+#if OS(WINDOWS)
+    std::optional<uint64_t> m_windowsDisplayHandle;
+#endif
     GRefPtr<GstCaps> m_caps;
     GRefPtr<GstElement> m_pipeline;
 

@@ -66,6 +66,17 @@ GStreamerCapturer::GStreamerCapturer(const PipeWireCaptureDevice& device)
     m_caps = device.caps();
 }
 
+#if OS(WINDOWS)
+GStreamerCapturer::GStreamerCapturer(const CaptureDevice& device, uint64_t windowsDisplayHandle)
+    : m_deviceType(device.type())
+{
+    initializeCapturerDebugCategory();
+    m_windowsDisplayHandle = windowsDisplayHandle;
+    // System memory BGRA, so that the frames can be read without a D3D11 device downstream.
+    m_caps = adoptGRef(gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGRA", nullptr));
+}
+#endif
+
 GStreamerCapturer::~GStreamerCapturer()
 {
     tearDown(true);
@@ -153,6 +164,18 @@ GstElement* GStreamerCapturer::createSource() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
         auto path = AtomString::number(m_pipewireDevice->objectId());
         // FIXME: The path property is deprecated in favor of target-object but the portal doesn't expose this object.
         g_object_set(m_src.get(), "path", path.string().ascii().data(), "fd", m_pipewireDevice->fd(), nullptr);
+#if OS(WINDOWS)
+    } else if (m_windowsDisplayHandle) {
+        m_src = makeElement("d3d11screencapturesrc");
+        ASSERT(m_src);
+        if (m_deviceType == CaptureDevice::DeviceType::Window) {
+            // Window capture needs Windows Graphics Capture (capture-api 1); DXGI only does monitors.
+            gst_util_set_object_arg(G_OBJECT(m_src.get()), "capture-api", "wgc");
+            g_object_set(m_src.get(), "window-handle", static_cast<guint64>(*m_windowsDisplayHandle), nullptr);
+        } else
+            g_object_set(m_src.get(), "monitor-handle", static_cast<guint64>(*m_windowsDisplayHandle), nullptr);
+        g_object_set(m_src.get(), "show-cursor", TRUE, nullptr);
+#endif
     } else {
         ASSERT(m_device);
         ASSERT(gst_device_has_classes(m_device->device(), GST_ELEMENT_FACTORY_KLASS_SRC));
@@ -164,7 +187,7 @@ GstElement* GStreamerCapturer::createSource() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 
     GST_DEBUG_OBJECT(m_pipeline.get(), "Source element created: %" GST_PTR_FORMAT " (factory: %" GST_PTR_FORMAT ")", m_src.get(), gst_element_get_factory(m_src.get()));
 
-    if (gstElementFactoryEquals(m_src.get(), "pipewiresrc"_s)) {
+    if (gstElementFactoryEquals(m_src.get(), "pipewiresrc"_s) || gstElementFactoryEquals(m_src.get(), "d3d11screencapturesrc"_s)) {
         GRefPtr srcPad = adoptGRef(gst_element_get_static_pad(m_src.get(), "src"));
         m_pipewireProbe = PadProbeHandle<GStreamerCapturer>::create(*this, WTF::move(srcPad), GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, [](const auto& self, const auto&, auto info) -> GstPadProbeReturn {
             auto event = gst_pad_probe_info_get_event(info);
@@ -211,6 +234,10 @@ GRefPtr<GstCaps> GStreamerCapturer::caps()
 {
     if (m_pipewireDevice)
         return m_pipewireDevice->caps();
+#if OS(WINDOWS)
+    if (m_windowsDisplayHandle)
+        return m_caps;
+#endif
 
     ASSERT(m_device);
     return adoptGRef(gst_device_get_caps(m_device->device()));

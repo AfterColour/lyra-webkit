@@ -55,6 +55,14 @@ GStreamerVideoCapturer::GStreamerVideoCapturer(const PipeWireCaptureDevice& devi
     initializeVideoCapturerDebugCategory();
 }
 
+#if OS(WINDOWS)
+GStreamerVideoCapturer::GStreamerVideoCapturer(const CaptureDevice& device, uint64_t windowsDisplayHandle)
+    : GStreamerCapturer(device, windowsDisplayHandle)
+{
+    initializeVideoCapturerDebugCategory();
+}
+#endif
+
 void GStreamerVideoCapturer::handleSample(GRefPtr<GstSample>&& sample)
 {
     VideoFrameTimeMetadata metadata;

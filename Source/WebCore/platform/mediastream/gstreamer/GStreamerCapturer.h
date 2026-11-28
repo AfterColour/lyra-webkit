@@ -54,7 +54,8 @@ public:
     GStreamerCapturer(const PipeWireCaptureDevice&);
 #if OS(WINDOWS)
     // Lyra: a monitor (HMONITOR, DeviceType::Screen) or a window (HWND, DeviceType::Window),
-    // captured with d3d11screencapturesrc.
+    // captured with d3d11screencapturesrc; or the system audio (DeviceType::SystemAudio, handle 0),
+    // recorded with wasapi2src from the default output device.
     GStreamerCapturer(const CaptureDevice&, uint64_t windowsDisplayHandle);
 #endif
     virtual ~GStreamerCapturer();

@@ -341,9 +341,17 @@ std::expected<RealtimeMediaSourceCenter::ValidDevices, MediaConstraintType> Real
     MediaConstraintType firstInvalidConstraint = MediaConstraintType::Unknown;
 
     auto& displayCaptureManager = displayCaptureFactory().displayCaptureDeviceManager();
-    if (displayCaptureManager.requiresCaptureDevicesEnumeration() && (request.type == MediaStreamRequest::Type::DisplayMedia || request.type == MediaStreamRequest::Type::DisplayMediaWithAudio))
+    if (displayCaptureManager.requiresCaptureDevicesEnumeration() && (request.type == MediaStreamRequest::Type::DisplayMedia || request.type == MediaStreamRequest::Type::DisplayMediaWithAudio)) {
         getDisplayMediaDevices(request, MediaDeviceHashSalts { deviceIdentifierHashSalts }, videoDeviceInfo, firstInvalidConstraint);
-    else
+#if OS(WINDOWS) && USE(GSTREAMER)
+        // Lyra: the system audio, recorded from the default output device (GStreamerAudioCaptureSource).
+        if (request.type == MediaStreamRequest::Type::DisplayMediaWithAudio && request.audioConstraints.isValid) {
+            CaptureDevice systemAudio("system-audio"_s, CaptureDevice::DeviceType::SystemAudio, "System audio"_s);
+            systemAudio.setEnabled(true);
+            audioDeviceInfo.append({ 1, WTF::move(systemAudio) });
+        }
+#endif
+    } else
         getUserMediaDevices(request, MediaDeviceHashSalts { deviceIdentifierHashSalts }, audioDeviceInfo, videoDeviceInfo, firstInvalidConstraint);
 
     if (request.audioConstraints.isValid && audioDeviceInfo.isEmpty()) {

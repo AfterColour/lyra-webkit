@@ -38,6 +38,11 @@
 GST_DEBUG_CATEGORY(webkit_capturer_debug);
 #define GST_CAT_DEFAULT webkit_capturer_debug
 
+#if OS(WINDOWS)
+#include <windows.h>
+#include <tlhelp32.h>
+#endif
+
 namespace WebCore {
 
 static void initializeCapturerDebugCategory()
@@ -67,11 +72,35 @@ GStreamerCapturer::GStreamerCapturer(const PipeWireCaptureDevice& device)
 }
 
 #if OS(WINDOWS)
+// The process that started this one: the browser (UI process) for a web process.
+static DWORD parentProcessID()
+{
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+    DWORD parent = 0;
+    PROCESSENTRY32W entry = { };
+    entry.dwSize = sizeof(entry);
+    const DWORD self = GetCurrentProcessId();
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ProcessID == self) {
+            parent = entry.th32ParentProcessID;
+            break;
+        }
+    }
+    CloseHandle(snapshot);
+    return parent;
+}
+
 GStreamerCapturer::GStreamerCapturer(const CaptureDevice& device, uint64_t windowsDisplayHandle)
     : m_deviceType(device.type())
 {
     initializeCapturerDebugCategory();
     m_windowsDisplayHandle = windowsDisplayHandle;
+    if (m_deviceType == CaptureDevice::DeviceType::SystemAudio) {
+        m_caps = adoptGRef(gst_caps_new_empty_simple("audio/x-raw"));
+        return;
+    }
     // System memory BGRA, so that the frames can be read without a D3D11 device downstream.
     m_caps = adoptGRef(gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGRA", nullptr));
 }
@@ -165,6 +194,16 @@ GstElement* GStreamerCapturer::createSource() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
         // FIXME: The path property is deprecated in favor of target-object but the portal doesn't expose this object.
         g_object_set(m_src.get(), "path", path.string().ascii().data(), "fd", m_pipewireDevice->fd(), nullptr);
 #if OS(WINDOWS)
+    } else if (m_windowsDisplayHandle && m_deviceType == CaptureDevice::DeviceType::SystemAudio) {
+        // What the default output device plays, except the browser's own processes: the page
+        // would otherwise record itself (an echo when it plays back what it shares).
+        m_src = makeElement("wasapi2src");
+        ASSERT(m_src);
+        g_object_set(m_src.get(), "loopback", TRUE, nullptr);
+        if (auto browserProcess = parentProcessID()) {
+            gst_util_set_object_arg(G_OBJECT(m_src.get()), "loopback-mode", "exclude-process-tree");
+            g_object_set(m_src.get(), "loopback-target-pid", static_cast<guint>(browserProcess), nullptr);
+        }
     } else if (m_windowsDisplayHandle) {
         m_src = makeElement("d3d11screencapturesrc");
         ASSERT(m_src);

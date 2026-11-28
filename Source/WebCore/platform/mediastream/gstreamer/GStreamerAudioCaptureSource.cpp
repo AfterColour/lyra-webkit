@@ -48,6 +48,10 @@ public:
     CaptureSourceOrError createAudioCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier>) final
     {
         ASSERT(!device.isSpeakerDevice());
+#if OS(WINDOWS)
+        if (device.type() == CaptureDevice::DeviceType::SystemAudio)
+            return GStreamerAudioCaptureSource::createSystemAudioSource(device, WTF::move(hashSalts), constraints);
+#endif
         // Here, like in GStreamerVideoCaptureSource, we could rely on the DesktopPortal and
         // PipeWireCaptureDeviceManager, but there is no audio desktop portal yet. See
         // https://github.com/flatpak/xdg-desktop-portal/discussions/1142.
@@ -75,6 +79,18 @@ CaptureSourceOrError GStreamerAudioCaptureSource::create(String&& deviceID, Medi
     return CaptureSourceOrError(WTF::move(source));
 }
 
+#if OS(WINDOWS)
+CaptureSourceOrError GStreamerAudioCaptureSource::createSystemAudioSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
+{
+    auto source = adoptRef(*new GStreamerAudioCaptureSource(device, WTF::move(hashSalts)));
+    if (constraints) {
+        if (auto result = source->applyConstraints(*constraints))
+            return CaptureSourceOrError(CaptureSourceError { result->invalidConstraint });
+    }
+    return CaptureSourceOrError(WTF::move(source));
+}
+#endif
+
 AudioCaptureFactory& GStreamerAudioCaptureSource::factory()
 {
     static NeverDestroyed<GStreamerAudioCaptureSourceFactory> factory;
@@ -96,6 +112,25 @@ GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(GStreamerCaptureDevice&
     auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
     singleton.registerCapturer(m_capturer.copyRef());
 }
+
+#if OS(WINDOWS)
+GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts)
+    : RealtimeMediaSource(device, WTF::move(hashSalts))
+    , m_capturer(adoptRef(*new GStreamerAudioCapturer(device)))
+    , m_deviceType(device.type())
+{
+    ensureGStreamerInitialized();
+
+    static std::once_flag debugRegisteredFlag;
+    std::call_once(debugRegisteredFlag, [] {
+        GST_DEBUG_CATEGORY_INIT(webkit_audio_capture_source_debug, "webkitaudiocapturesource", 0, "WebKit Audio Capture Source.");
+    });
+    GST_DEBUG_OBJECT(m_capturer->pipeline(), "Created system audio capture source");
+
+    auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
+    singleton.registerCapturer(m_capturer.copyRef());
+}
+#endif
 
 GStreamerAudioCaptureSource::~GStreamerAudioCaptureSource()
 {

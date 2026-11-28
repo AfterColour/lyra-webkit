@@ -36,6 +36,9 @@ class GStreamerAudioCapturer final : public GStreamerCapturer {
 public:
     GStreamerAudioCapturer(GStreamerCaptureDevice&&);
     GStreamerAudioCapturer(const PipeWireCaptureDevice&);
+#if OS(WINDOWS)
+    explicit GStreamerAudioCapturer(const CaptureDevice&); // Lyra: the system audio (WASAPI loopback)
+#endif
     ~GStreamerAudioCapturer() = default;
 
     GstElement* createConverter() final;

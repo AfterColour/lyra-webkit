@@ -128,6 +128,9 @@ void UserMediaPermissionRequestProxy::applyDeviceSelection(const String& audioDe
     m_selectedDeviceUIDs = { audioDeviceUID, videoDeviceUID };
     m_deviceSelectionWasExplicit = true;
 
+    // Lyra: no audio chosen for a screen with audio (the system audio) shares the screen alone.
+    if (audioDeviceUID.isEmpty() && requiresDisplayCaptureWithAudio())
+        m_eligibleAudioDevices.clear();
     if (!audioDeviceUID.isEmpty() && !moveDeviceToFront(borrow(m_eligibleAudioDevices)->mutableSpan(), hasPersistentID(audioDeviceUID)))
         RELEASE_LOG(WebRTC, "UserMediaPermissionRequestProxy::applyDeviceSelection: the chosen microphone is not eligible");
     if (!videoDeviceUID.isEmpty() && !moveDeviceToFront(borrow(m_eligibleVideoDevices)->mutableSpan(), hasPersistentID(videoDeviceUID)))

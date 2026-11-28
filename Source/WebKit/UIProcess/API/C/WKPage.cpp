@@ -3239,8 +3239,11 @@ void WKPageStopMediaCapture(WKPageRef pageRef, WKMediaCaptureKinds kinds)
         page->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::Microphone);
     if (kinds & kWKMediaCaptureKindCamera)
         page->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::Camera);
-    if (kinds & kWKMediaCaptureKindDisplay)
+    if (kinds & kWKMediaCaptureKindDisplay) {
+        // The system audio shared with a screen ends with it.
         page->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::Display);
+        page->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::SystemAudio);
+    }
 }
 
 void WKPageClearUserMediaState(WKPageRef pageRef)
@@ -3378,6 +3381,10 @@ WKMediaState WKPageGetMediaState(WKPageRef page)
         state |= kWKMediaHasActiveWindowCaptureDevice;
     if (coreState & WebCore::MediaProducerMediaState::HasMutedWindowCaptureDevice)
         state |= kWKMediaHasMutedWindowCaptureDevice;
+    if (coreState & WebCore::MediaProducerMediaState::HasActiveSystemAudioCaptureDevice)
+        state |= kWKMediaHasActiveSystemAudioCaptureDevice;
+    if (coreState & WebCore::MediaProducerMediaState::HasMutedSystemAudioCaptureDevice)
+        state |= kWKMediaHasMutedSystemAudioCaptureDevice;
 
     return state;
 }

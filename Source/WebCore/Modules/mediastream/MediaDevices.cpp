@@ -315,7 +315,16 @@ void MediaDevices::getDisplayMedia(DisplayMediaStreamConstraints&& constraints, 
         return;
     }
 
+#if OS(WINDOWS) && USE(GSTREAMER)
+    // Lyra: the system audio (WASAPI loopback) can come with the screen. Audio track constraints
+    // are not applied to it; asking for audio at all is enough.
+    MediaConstraints audioConstraints;
+    audioConstraints.isValid = WTF::switchOn(constraints.audio, [](bool requested) { return requested; }, [](const MediaTrackConstraints&) { return true; });
+    auto requestType = audioConstraints.isValid ? MediaStreamRequest::Type::DisplayMediaWithAudio : MediaStreamRequest::Type::DisplayMedia;
+    auto request = UserMediaRequest::create(*document, { requestType, WTF::move(audioConstraints), WTF::move(videoConstraints), isUserGesturePriviledged, *document->pageID() }, WTF::move(constraints.audio), WTF::move(constraints.video), WTF::move(promise));
+#else
     auto request = UserMediaRequest::create(*document, { MediaStreamRequest::Type::DisplayMedia, { }, WTF::move(videoConstraints), isUserGesturePriviledged, *document->pageID() }, WTF::move(constraints.audio), WTF::move(constraints.video), WTF::move(promise));
+#endif
     request->start();
 }
 

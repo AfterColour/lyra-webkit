@@ -53,6 +53,14 @@ GStreamerAudioCapturer::GStreamerAudioCapturer(const PipeWireCaptureDevice& devi
     initializeAudioCapturerDebugCategory();
 }
 
+#if OS(WINDOWS)
+GStreamerAudioCapturer::GStreamerAudioCapturer(const CaptureDevice& device)
+    : GStreamerCapturer(device, 0)
+{
+    initializeAudioCapturerDebugCategory();
+}
+#endif
+
 void GStreamerAudioCapturer::handleSample(GRefPtr<GstSample>&& sample)
 {
     auto presentationTime = fromGstClockTime(GST_BUFFER_PTS(gst_sample_get_buffer(sample.get())));

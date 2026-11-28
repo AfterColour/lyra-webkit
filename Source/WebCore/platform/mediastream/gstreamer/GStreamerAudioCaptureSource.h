@@ -33,6 +33,9 @@ namespace WebCore {
 class GStreamerAudioCaptureSource : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<GStreamerAudioCaptureSource>,  public GStreamerCapturerObserver {
 public:
     static CaptureSourceOrError create(String&& deviceID, MediaDeviceHashSalts&&, const MediaConstraints*);
+#if OS(WINDOWS)
+    static CaptureSourceOrError createSystemAudioSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
+#endif
     WEBCORE_EXPORT static AudioCaptureFactory& factory();
 
     const RealtimeMediaSourceCapabilities& capabilities() override;
@@ -57,9 +60,12 @@ public:
 
 protected:
     GStreamerAudioCaptureSource(GStreamerCaptureDevice&&, MediaDeviceHashSalts&&);
+#if OS(WINDOWS)
+    GStreamerAudioCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&);
+#endif
     void startProducingData() override;
     void stopProducingData() override;
-    CaptureDevice::DeviceType deviceType() const override { return CaptureDevice::DeviceType::Microphone; }
+    CaptureDevice::DeviceType deviceType() const override { return m_deviceType; }
 
     mutable std::optional<RealtimeMediaSourceCapabilities> m_capabilities;
     mutable std::optional<RealtimeMediaSourceSettings> m_currentSettings;
@@ -72,6 +78,7 @@ private:
     void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final;
 
     const RefPtr<GStreamerAudioCapturer> m_capturer;
+    CaptureDevice::DeviceType m_deviceType { CaptureDevice::DeviceType::Microphone };
 };
 
 } // namespace WebCore

@@ -191,6 +191,8 @@ enum {
     kWKMediaHasMutedDisplayCaptureDevice = kWKMediaHasMutedScreenCaptureDevice,
     kWKMediaHasActiveWindowCaptureDevice = 1 << 8,
     kWKMediaHasMutedWindowCaptureDevice = 1 << 9,
+    kWKMediaHasActiveSystemAudioCaptureDevice = 1 << 10,
+    kWKMediaHasMutedSystemAudioCaptureDevice = 1 << 11,
 };
 typedef uint32_t WKMediaState;
 

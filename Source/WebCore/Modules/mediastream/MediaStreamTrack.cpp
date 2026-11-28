@@ -491,6 +491,13 @@ MediaProducerMediaStateFlags MediaStreamTrack::captureState(const RealtimeMediaS
             return MediaProducerMediaState::HasActiveWindowCaptureDevice;
         break;
     case CaptureDevice::DeviceType::SystemAudio:
+        if (source.muted())
+            return MediaProducerMediaState::HasMutedSystemAudioCaptureDevice;
+        if (source.interrupted())
+            return MediaProducerMediaState::HasInterruptedSystemAudioCaptureDevice;
+        if (source.isProducingData())
+            return MediaProducerMediaState::HasActiveSystemAudioCaptureDevice;
+        break;
     case CaptureDevice::DeviceType::Speaker:
     case CaptureDevice::DeviceType::Unknown:
         ASSERT_NOT_REACHED();

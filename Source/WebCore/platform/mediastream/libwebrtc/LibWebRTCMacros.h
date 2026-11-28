@@ -41,7 +41,11 @@
 #endif
 
 #define WEBRTC_WEBKIT_BUILD 1
+#if OS(WINDOWS)
+#define WEBRTC_WIN 1
+#else
 #define WEBRTC_POSIX 1
+#endif
 #define _COMMON_INCLUDED_
 
 #define WEBRTC_NON_STATIC_TRACE_EVENT_HANDLERS 0
@@ -55,5 +59,12 @@
 #undef RoundTo
 #undef Read8
 #undef RoundUp
+
+// shlwapi.h maps StrCat to StrCatW, which breaks absl::StrCat. Including it here first means a
+// later include is a no-op and the macro stays gone.
+#if OS(WINDOWS)
+#include <shlwapi.h>
+#undef StrCat
+#endif
 
 #endif // USE(LIBWEBRTC)

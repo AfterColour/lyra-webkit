@@ -115,6 +115,17 @@ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEB_CODECS PRIVATE ON)
 # (Media Foundation video sources, WASAPI audio sources); GStreamer builds only, see below.
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MEDIA_STREAM PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MEDIA_RECORDER PRIVATE ON)
+# Lyra: WebRTC through the bundled libwebrtc (Source/ThirdParty/libwebrtc), with GStreamer codecs
+# as in the GTK and WPE ports; it needs ENABLE_MEDIA_STREAM, so GStreamer builds only.
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEB_RTC PRIVATE ON)
+# Lyra: switched on together so later work on them needs no full rebuild: pointer lock (games),
+# the Gamepad API (empty providers until a Windows one exists), speech synthesis (SAPI voices,
+# platform/win/PlatformSpeechSynthesizerWin.cpp) and OffscreenCanvas (Skia).
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_POINTER_LOCK PRIVATE ON)
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_GAMEPAD PRIVATE ON)
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_SPEECH_SYNTHESIS PRIVATE ON)
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_OFFSCREEN_CANVAS PRIVATE ON)
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_OFFSCREEN_CANVAS_IN_WORKERS PRIVATE ON)
 # Lyra: built-in PDF viewer (PDF.js), served from files in WebKit.resources\pdfjs.
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_PDFJS PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_GPU_PROCESS PRIVATE ON)

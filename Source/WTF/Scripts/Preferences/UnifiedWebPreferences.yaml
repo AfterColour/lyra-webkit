@@ -4767,7 +4767,7 @@ OffscreenCanvasEnabled:
   humanReadableDescription: "Support for the OffscreenCanvas APIs"
   condition: ENABLE(OFFSCREEN_CANVAS)
   defaultValue:
-    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)": true
+    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)": true
     default: false
     WebKitLegacy:
       "PLATFORM(COCOA)": true
@@ -4781,7 +4781,7 @@ OffscreenCanvasInWorkersEnabled:
   humanReadableDescription: "Support for the OffscreenCanvas APIs in Workers"
   condition: ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
   defaultValue:
-    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)": true
+    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)": true
     default: false
     WebKitLegacy:
       "PLATFORM(COCOA)": true

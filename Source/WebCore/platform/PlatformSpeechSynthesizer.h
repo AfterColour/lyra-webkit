@@ -48,6 +48,10 @@ namespace WebCore {
 class SpielSpeechWrapper;
 #endif
 
+#if PLATFORM(WIN)
+class SapiSpeechWrapper;
+#endif
+
 enum class SpeechBoundary : uint8_t {
     SpeechWordBoundary,
     SpeechSentenceBoundary
@@ -74,11 +78,11 @@ protected:
 class WEBCORE_EXPORT PlatformSpeechSynthesizer : public RefCountedAndCanMakeWeakPtr<PlatformSpeechSynthesizer> {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(PlatformSpeechSynthesizer, WEBCORE_EXPORT);
 public:
-    NODELETE WEBCORE_EXPORT static Ref<PlatformSpeechSynthesizer> create(PlatformSpeechSynthesizerClient&);
+    NODELETE static Ref<PlatformSpeechSynthesizer> create(PlatformSpeechSynthesizerClient&);
 
     // FIXME: We have multiple virtual functions just so we can support a mock for testing.
     // Seems wasteful. Would be nice to find a better way.
-    WEBCORE_EXPORT virtual ~PlatformSpeechSynthesizer();
+    virtual ~PlatformSpeechSynthesizer();
 
     const Vector<Ref<PlatformSpeechSynthesisVoice>>& voiceList() const;
     virtual void speak(RefPtr<PlatformSpeechSynthesisUtterance>&&);
@@ -111,6 +115,8 @@ private:
     const std::unique_ptr<GstSpeechSynthesisWrapper> m_platformSpeechWrapper;
 #elif USE(SPIEL)
     const std::unique_ptr<SpielSpeechWrapper> m_platformSpeechWrapper;
+#elif PLATFORM(WIN)
+    const std::unique_ptr<SapiSpeechWrapper> m_platformSpeechWrapper;
 #endif
 };
 

@@ -25,7 +25,15 @@
 
 #pragma once
 
+#include <wtf/Platform.h>
+
+#if OS(WINDOWS)
+// Winsock has the same sockaddr types.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <sys/socket.h>
+#endif
 #include <wtf/Compiler.h>
 #include <wtf/Function.h>
 #include <wtf/TypeCasts.h>

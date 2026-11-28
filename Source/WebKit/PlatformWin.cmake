@@ -153,6 +153,27 @@ if (ENABLE_MEDIA_STREAM)
     )
 endif ()
 
+# Lyra: WebRTC through the bundled libwebrtc. The network process opens the sockets for it, as on
+# the GLib ports.
+if (USE_LIBWEBRTC)
+    list(APPEND WebKit_SOURCES
+        NetworkProcess/webrtc/LibWebRTCSocketClient.cpp
+        NetworkProcess/webrtc/NetworkRTCMonitor.cpp
+        NetworkProcess/webrtc/NetworkRTCProvider.cpp
+        NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
+    )
+    # GetAdaptersAddresses (NetworkRTCMonitor.cpp).
+    list(APPEND WebKit_PRIVATE_LIBRARIES iphlpapi)
+endif ()
+
+# Lyra: speech synthesis runs in the UI process (SAPI); the page proxy's synthesizer client is the
+# GStreamer ports' one.
+if (ENABLE_SPEECH_SYNTHESIS)
+    list(APPEND WebKit_SOURCES
+        UIProcess/gstreamer/WebPageProxyGStreamer.cpp
+    )
+endif ()
+
 list(APPEND WebProcess_SOURCES
     WebProcess/EntryPoint/win/WebProcessMain.cpp
 

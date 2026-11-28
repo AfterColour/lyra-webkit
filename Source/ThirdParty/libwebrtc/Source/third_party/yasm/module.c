@@ -95,6 +95,13 @@ static module objfmt_modules[] = {
     {"macho", &yasm_macho_LTX_objfmt},
     {"macho32", &yasm_macho32_LTX_objfmt},
     {"macho64", &yasm_macho64_LTX_objfmt},
+#ifdef _WIN32
+    /* WebKit's Windows port assembles libvpx into COFF objects. */
+    {"coff", &yasm_coff_LTX_objfmt},
+    {"win32", &yasm_win32_LTX_objfmt},
+    {"win64", &yasm_win64_LTX_objfmt},
+    {"x64", &yasm_x64_LTX_objfmt},
+#endif
 /*
     {"rdf", &yasm_rdf_LTX_objfmt},
     {"win32", &yasm_win32_LTX_objfmt},

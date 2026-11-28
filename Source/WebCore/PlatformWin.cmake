@@ -161,6 +161,7 @@ list(APPEND WebCore_SOURCES
     platform/win/PlatformPasteboardWin.cpp
     platform/win/PlatformResourceWin.cpp
     platform/win/PlatformScreenWin.cpp
+    platform/win/PlatformSpeechSynthesizerWin.cpp
     platform/win/SearchPopupMenuDB.cpp
     platform/win/SharedMemoryWin.cpp
     platform/win/SystemInfo.cpp
@@ -214,6 +215,11 @@ list(APPEND WebCore_LIBRARIES
     usp10
     ws2_32
 )
+
+# Lyra: speech synthesis through SAPI (platform/win/PlatformSpeechSynthesizerWin.cpp).
+if (ENABLE_SPEECH_SYNTHESIS)
+    list(APPEND WebCore_LIBRARIES sapi)
+endif ()
 
 list(APPEND WebCoreTestSupport_LIBRARIES
     shlwapi

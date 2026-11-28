@@ -893,7 +893,9 @@ SocketDispatcher::~SocketDispatcher() {
 
 bool SocketDispatcher::Initialize() {
   RTC_DCHECK(s_ != INVALID_SOCKET);
-#if defined(WEBRTC_WEBKIT_BUILD)
+#if defined(WEBRTC_WEBKIT_BUILD) && !defined(WEBRTC_WIN)
+  // Windows socket handles are not small descriptors and Windows dispatches with WSAEventSelect
+  // rather than select(), so FD_SETSIZE does not apply there.
   if (s_ < 0 || s_ >= FD_SETSIZE) {
     RTC_LOG_ERR(LS_ERROR) << "SocketDispatcher::Initialize, file descriptor is invalid";
     return false;

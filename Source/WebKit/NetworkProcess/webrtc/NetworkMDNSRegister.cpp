@@ -196,8 +196,22 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
 {
     auto name = makeString(WTF::UUID::createVersion4(), ".local"_s);
 
+#if OS(WINDOWS)
+    // The name is not published on the network, but recording it lets NetworkRTCProvider::createResolver
+    // resolve it for peers in this browser, as the GLib port does while its Avahi registration is pending.
+    if (ipAddress == "0.0.0.0"_s || ipAddress == "::"_s) {
+        completionHandler(name, WebCore::MDNSRegisterError::BadParameter);
+        return;
+    }
+    m_registeredNames.add(name, ipAddress);
+    m_perDocumentRegisteredNames.ensure(documentIdentifier, [] {
+        return Vector<String>();
+    }).iterator->value.append(name);
+    completionHandler(name, { });
+#else
     MDNS_RELEASE_LOG("registerMDNSName not implemented");
     completionHandler(name, WebCore::MDNSRegisterError::NotImplemented);
+#endif
 }
 #endif // !USE(GLIB)
 #endif // ENABLE_MDNS

@@ -34,8 +34,6 @@
 #include "NetworkRTCSharedMonitor.h"
 #include "WebRTCMonitorMessages.h"
 #include <WebCore/Timer.h>
-#include <ifaddrs.h>
-#include <net/if.h>
 #include <ranges>
 #include <wtf/Borrow.h>
 #include <wtf/Function.h>
@@ -47,6 +45,13 @@
 #include <wtf/WorkQueue.h>
 #include <wtf/posix/SocketPOSIX.h>
 
+#if OS(WINDOWS)
+#include <iphlpapi.h>
+#else
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
+
 #if PLATFORM(COCOA)
 #include <pal/spi/cocoa/NetworkSPI.h>
 #include <wtf/BlockPtr.h>
@@ -56,6 +61,76 @@
 namespace WebKit {
 
 #define RTC_RELEASE_LOG(fmt, ...) RELEASE_LOG(Network, "%p - NetworkRTCMonitor::" fmt, this, ##__VA_ARGS__)
+
+#if OS(WINDOWS)
+
+static webrtc::AdapterType adapterTypeFromInterfaceType(IFTYPE type)
+{
+    switch (type) {
+    case IF_TYPE_ETHERNET_CSMACD:
+        return webrtc::ADAPTER_TYPE_ETHERNET;
+    case IF_TYPE_IEEE80211:
+        return webrtc::ADAPTER_TYPE_WIFI;
+    case IF_TYPE_WWANPP:
+    case IF_TYPE_WWANPP2:
+        return webrtc::ADAPTER_TYPE_CELLULAR;
+    case IF_TYPE_SOFTWARE_LOOPBACK:
+        return webrtc::ADAPTER_TYPE_LOOPBACK;
+    case IF_TYPE_PPP:
+    case IF_TYPE_TUNNEL:
+        return webrtc::ADAPTER_TYPE_VPN;
+    default:
+        return webrtc::ADAPTER_TYPE_UNKNOWN;
+    }
+}
+
+// Windows has no getifaddrs: the adapters and their unicast addresses come from
+// GetAdaptersAddresses, each address with its on-link prefix length.
+HashMap<String, RTCNetwork> NetworkRTCMonitor::gatherNetworkMap()
+{
+    constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG size = 16 * 1024;
+    Vector<uint64_t> buffer;
+    ULONG result = ERROR_BUFFER_OVERFLOW;
+    for (unsigned attempt = 0; attempt < 3 && result == ERROR_BUFFER_OVERFLOW; ++attempt) {
+        buffer.resize(size / sizeof(uint64_t) + 1);
+        result = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.mutableSpan().data()), &size);
+    }
+    if (result != NO_ERROR)
+        return { };
+
+    HashMap<String, RTCNetwork> networkMap;
+    for (auto* adapter = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.mutableSpan().data()); adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp)
+            continue;
+
+        String name { adapter->FriendlyName };
+        auto interfaceType = adapterTypeFromInterfaceType(adapter->IfType);
+        for (auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
+            auto* socketAddress = unicast->Address.lpSockaddr;
+            if (!socketAddress || (socketAddress->sa_family != AF_INET && socketAddress->sa_family != AF_INET6))
+                continue;
+
+            RTCNetwork::IPAddress address { *socketAddress };
+            int prefixLength = unicast->OnLinkPrefixLength;
+            RTCNetwork::IPAddress prefix { webrtc::TruncateIP(address.rtcAddress(), prefixLength) };
+
+            int scopeID = 0;
+            if (auto* address = dynamicCastToIPV6SocketAddress(*socketAddress))
+                scopeID = address->sin6_scope_id;
+
+            auto prefixString = prefix.rtcAddress().ToString();
+            auto networkKey = makeString(name, "-"_s, prefixLength, "-"_s, std::span { prefixString });
+            networkMap.ensure(networkKey, [&] {
+                return RTCNetwork { String { name }, String { networkKey }, prefix, prefixLength, interfaceType, 0, 0, true, false, scopeID, { } };
+            }).iterator->value.ips.append(RTCNetwork::InterfaceAddress { address, webrtc::IPV6_ADDRESS_FLAG_NONE });
+        }
+    }
+
+    return networkMap;
+}
+
+#else
 
 static std::optional<std::pair<RTCNetwork::InterfaceAddress, RTCNetwork::IPAddress>> addressFromInterface(const struct ifaddrs& interface)
 {
@@ -106,6 +181,8 @@ HashMap<String, RTCNetwork> NetworkRTCMonitor::gatherNetworkMap()
 
     return networkMap;
 }
+
+#endif // OS(WINDOWS)
 
 static bool connectToRemoteAddress(int socket, bool useIPv4)
 {

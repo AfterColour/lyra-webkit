@@ -48,7 +48,7 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
     endif ()
 endmacro()
 
-if (NOT APPLE)
+if (NOT APPLE AND NOT WIN32)
     find_package(LibEvent)
     if (NOT LIBEVENT_FOUND)
         message(FATAL_ERROR "libevent is needed for USE_LIBWEBRTC.")
@@ -58,6 +58,9 @@ if (NOT APPLE)
     if (NOT ALSALIB_FOUND)
         message(FATAL_ERROR "alsa-lib is needed for USE_LIBWEBRTC.")
     endif ()
+endif ()
+
+if (NOT APPLE)
 
     find_package(LibOpus 1.1)
     if (NOT LIBOPUS_FOUND)
@@ -1631,18 +1634,13 @@ if (APPLE)
 endif ()
 
 if (WIN32)
-    list(APPEND websrc_SOURCES
+    list(APPEND webrtc_SOURCES
         Source/webrtc/modules/audio_device/win/audio_device_core_win.cc
         Source/webrtc/modules/audio_device/win/audio_device_module_win.cc
         Source/webrtc/modules/audio_device/win/core_audio_base_win.cc
         Source/webrtc/modules/audio_device/win/core_audio_input_win.cc
         Source/webrtc/modules/audio_device/win/core_audio_output_win.cc
         Source/webrtc/modules/audio_device/win/core_audio_utility_win.cc
-        Source/webrtc/modules/video_capture/windows/device_info_ds.cc
-        Source/webrtc/modules/video_capture/windows/help_functions_ds.cc
-        Source/webrtc/modules/video_capture/windows/sink_filter_ds.cc
-        Source/webrtc/modules/video_capture/windows/video_capture_ds.cc
-        Source/webrtc/modules/video_capture/windows/video_capture_factory_windows.cc
         Source/webrtc/rtc_base/task_queue_win.cc
         Source/webrtc/rtc_base/win/create_direct3d_device.cc
         Source/webrtc/rtc_base/win/get_activation_factory.cc
@@ -1650,6 +1648,8 @@ if (WIN32)
         Source/webrtc/rtc_base/win/scoped_com_initializer.cc
         Source/webrtc/rtc_base/win/windows_version.cc
         Source/webrtc/rtc_base/win32.cc
+        Source/third_party/abseil-cpp/absl/synchronization/internal/win32_waiter.cc
+        Source/third_party/abseil-cpp/absl/time/internal/cctz/src/time_zone_name_win.cc
     )
 endif()
 
@@ -2260,6 +2260,10 @@ if (APPLE AND WTF_CPU_ARM64)
 endif ()
 
 # TODO: _NASM support for platforms that require it.
+if (WIN32)
+    set(BCM_SOURCES_ASM)
+    set(CRYPTO_SOURCES_ASM)
+endif ()
 list(APPEND webrtc_SOURCES ${BCM_SOURCES_ASM})
 list(APPEND webrtc_SOURCES ${CRYPTO_SOURCES_ASM})
 
@@ -2506,6 +2510,9 @@ if (APPLE)
         Source/third_party/opus/src/include/opus_defines.h
         Source/third_party/opus/src/include/opus_types.h
         DESTINATION ${libwebrtc_PRIVATE_HEADERS_DIR})
+elseif (WIN32)
+    # libyuv's *_win.cc sources are in the common list already.
+    configure_file(LibWebRTCWebKitMacros.h.in LibWebRTCWebKitMacros.h @ONLY)
 else ()
     configure_file(LibWebRTCWebKitMacros.h.in LibWebRTCWebKitMacros.h @ONLY)
 
@@ -2549,6 +2556,19 @@ set_source_files_properties(
     Source/third_party/boringssl/src/crypto/bio/connect.cc
     Source/third_party/boringssl/src/crypto/bio/socket.cc
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+
+if (WIN32)
+    # Capture goes through GStreamer as on Linux (video_capture_factory_null.cc), so the DirectShow
+    # capturer is not built; ifaddrs is POSIX, and the stdlib task queue would clash with the
+    # Windows one.
+    list(REMOVE_ITEM webrtc_SOURCES
+        Source/webrtc/api/task_queue/default_task_queue_factory_stdlib.cc
+        Source/webrtc/rtc_base/ifaddrs_converter.cc
+    )
+    # wingdi.h defines ERROR, an enumerator in VideoCaptureOptions.
+    set_source_files_properties(Source/webrtc/modules/video_capture/video_capture_options.cc
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS NOGDI)
+endif ()
 
 if (APPLE)
     list(REMOVE_ITEM webrtc_SOURCES ${webrtc_SOURCES_NOT_IN_XCODE})
@@ -2609,10 +2629,14 @@ else ()
     add_library(webrtc STATIC ${webrtc_SOURCES})
 endif ()
 
-target_compile_options(webrtc PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:-std=c++2b>"
-    "-UHAVE_CONFIG_H"
-)
+if (MSVC)
+    target_compile_options(webrtc PRIVATE "-UHAVE_CONFIG_H")
+else ()
+    target_compile_options(webrtc PRIVATE
+        "$<$<COMPILE_LANGUAGE:CXX>:-std=c++2b>"
+        "-UHAVE_CONFIG_H"
+    )
+endif ()
 
 # The Swift-enabled clang shipped in the wkdev-sdk picks up libstdc++'s
 # std::bind_front, whose result is not convertible to
@@ -2637,7 +2661,6 @@ target_compile_definitions(webrtc PRIVATE
   HAVE_CONFIG_H
   HAVE_LRINT
   HAVE_LRINTF
-  HAVE_NETINET_IN_H
   HAVE_SCTP
   HAVE_STDINT_H
   HAVE_STDLIB_H
@@ -2645,9 +2668,7 @@ target_compile_definitions(webrtc PRIVATE
   HAVE_WEBRTC_VIDEO
   HAVE_WEBRTC_VOICE
   JSON_USE_EXCEPTION=0
-  NON_WINDOWS_DEFINE
   NO_MAIN_THREAD_WRAPPING
-  OPENSSL_ASM
   $<$<STREQUAL:${PORT},Cocoa>:OPENSSL_SMALL>
   OPUS_BUILD
   OPUS_EXPORT=
@@ -2667,15 +2688,12 @@ target_compile_definitions(webrtc PRIVATE
   WEBRTC_OPUS_SUPPORT_120MS_PTIME=0
   WEBRTC_OPUS_VARIABLE_COMPLEXITY=0
   WEBRTC_USE_BUILTIN_OPUS=1
-  WEBRTC_POSIX
   WEBRTC_USE_BUILTIN_ISAC_FIX=1
   WEBRTC_USE_BUILTIN_ISAC_FLOAT=0
   WEBRTC_USE_H265=1
   WEBRTC_WITHOUT_RUST
   RTC_ENABLE_H265
   WTF_USE_DYNAMIC_ANNOTATIONS=1
-  _GNU_SOURCE
-  HWAES
 )
 
 if (ENABLE_AV1)
@@ -2700,6 +2718,30 @@ else ()
     target_compile_definitions(webrtc PRIVATE DISABLE_RTC_AV1)
 endif ()
 
+if (WIN32)
+    target_compile_definitions(webrtc PRIVATE
+        NOMINMAX
+        OPENSSL_NO_ASM
+        UNICODE
+        WEBRTC_ARCH_LITTLE_ENDIAN
+        WEBRTC_WIN
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+        _UNICODE
+        _USE_MATH_DEFINES
+        _WINSOCK_DEPRECATED_NO_WARNINGS
+    )
+else ()
+    target_compile_definitions(webrtc PRIVATE
+        HAVE_NETINET_IN_H
+        HWAES
+        NON_WINDOWS_DEFINE
+        OPENSSL_ASM
+        WEBRTC_POSIX
+        _GNU_SOURCE
+    )
+endif ()
+
 if (APPLE)
     target_compile_definitions(webrtc PRIVATE
         WEBRTC_ARCH_LITTLE_ENDIAN
@@ -2710,7 +2752,7 @@ if (APPLE)
     else ()
         target_compile_definitions(webrtc PRIVATE WEBRTC_IOS)
     endif ()
-else ()
+elseif (NOT WIN32)
     target_compile_definitions(webrtc PRIVATE
         SCTP_PROCESS_LEVEL_LOCKS
         SCTP_SIMPLE_ALLOCATOR
@@ -2787,6 +2829,13 @@ if (APPLE)
     if (ENABLE_AV1)
         target_link_libraries(webrtc aom dav1d)
     endif ()
+elseif (WIN32)
+    list(APPEND webrtc_INCLUDE_DIRECTORIES PRIVATE
+        Source/third_party/libvpx/source/libvpx
+    )
+    target_link_libraries(webrtc ${LIBOPUS_LIBRARY}
+        amstrmid crypt32 d3d11 dmoguids dxgi iphlpapi msdmo ole32 oleaut32 secur32 strmiids
+        winmm wmcodecdspuuid ws2_32)
 else ()
     target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
     target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
@@ -2850,13 +2899,11 @@ add_library(libsrtp OBJECT ${libsrtp_SOURCES})
 
 target_compile_definitions(libsrtp PRIVATE
     GCM
-    HAVE_ARPA_INET_H
     HAVE_CONFIG_H
     HAVE_INT16_T
     HAVE_INT32_T
     HAVE_INT8_T
     HAVE_INTTYPES_H
-    HAVE_NETINET_IN_H
     HAVE_STDINT_H
     HAVE_STDLIB_H
     HAVE_STRING_H
@@ -2865,11 +2912,15 @@ target_compile_definitions(libsrtp PRIVATE
     HAVE_UINT32_T
     HAVE_UINT64_T
     HAVE_UINT8_T
-    HAVE_UNISTD_H
     OPENSSL
     PACKAGE_STRING="libsrtp2 2.1.0-pre"
     PACKAGE_VERSION="2.1.0-pre"
 )
+if (WIN32)
+    target_compile_definitions(libsrtp PRIVATE HAVE_WINSOCK2_H WIN32_LEAN_AND_MEAN NOMINMAX)
+else ()
+    target_compile_definitions(libsrtp PRIVATE HAVE_ARPA_INET_H HAVE_NETINET_IN_H HAVE_UNISTD_H)
+endif ()
 
 if (BORINGSSL_PREFIX)
     target_compile_definitions(libsrtp PRIVATE BORINGSSL_PREFIX=${BORINGSSL_PREFIX})
@@ -3169,89 +3220,101 @@ if (APPLE)
         Source/third_party/libyuv/include
     )
 
-    # yasm only assembles the x86 libvpx sources below.
-    if (WTF_CPU_X86_64)
-        add_executable(yasm
-            Source/third_party/yasm/x86cpu.c
-            Source/third_party/yasm/nasm-version.c
-            Source/third_party/yasm/plugins/x86/init_plugin.c
-            Source/third_party/yasm/frontends/yasm/yasm.c
-            Source/third_party/yasm/frontends/yasm/yasm-options.c
-            Source/third_party/yasm/frontends/yasm/yasm-plugin.c
-            Source/third_party/yasm/module.c
-            Source/third_party/yasm/license.c
-            Source/third_party/yasm/nasm-macros.c
-            Source/third_party/yasm/nasm-token.c
-            Source/third_party/yasm/modules/parsers/gas/gas-parse-intel.c
-            Source/third_party/yasm/modules/parsers/gas/gas-parse.c
-            Source/third_party/yasm/modules/parsers/gas/gas-parser.c
-            Source/third_party/yasm/modules/parsers/nasm/nasm-parser.c
-            Source/third_party/yasm/modules/parsers/nasm/nasm-parse.c
-            Source/third_party/yasm/modules/objfmts/bin/bin-objfmt.c
-            Source/third_party/yasm/modules/objfmts/macho/macho-objfmt.c
-            Source/third_party/yasm/modules/objfmts/rdf/rdf-objfmt.c
-            Source/third_party/yasm/modules/objfmts/xdf/xdf-objfmt.c
-            Source/third_party/yasm/modules/arch/x86/x86arch.c
-            Source/third_party/yasm/modules/arch/x86/x86expr.c
-            Source/third_party/yasm/modules/arch/x86/x86bc.c
-            Source/third_party/yasm/modules/arch/x86/x86id.c
-            Source/third_party/yasm/modules/preprocs/gas/gas-preproc.c
-            Source/third_party/yasm/modules/preprocs/gas/gas-eval.c
-            Source/third_party/yasm/modules/preprocs/nasm/nasm-eval.c
-            Source/third_party/yasm/modules/preprocs/nasm/nasmlib.c
-            Source/third_party/yasm/modules/preprocs/nasm/nasm-pp.c
-            Source/third_party/yasm/modules/preprocs/nasm/nasm-preproc.c
-            Source/third_party/yasm/modules/preprocs/raw/raw-preproc.c
-            Source/third_party/yasm/modules/listfmts/nasm/nasm-listfmt.c
-            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-info.c
-            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-aranges.c
-            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-line.c
-            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-dbgfmt.c
-            Source/third_party/yasm/modules/dbgfmts/null/null-dbgfmt.c
-            Source/third_party/yasm/modules/dbgfmts/stabs/stabs-dbgfmt.c
-            Source/third_party/yasm/modules/dbgfmts/codeview/cv-type.c
-            Source/third_party/yasm/modules/dbgfmts/codeview/cv-dbgfmt.c
-            Source/third_party/yasm/modules/dbgfmts/codeview/cv-symline.c
-            Source/third_party/yasm/libyasm/bytecode.c
-            Source/third_party/yasm/libyasm/inttree.c
-            Source/third_party/yasm/libyasm/bc-incbin.c
-            Source/third_party/yasm/libyasm/phash.c
-            Source/third_party/yasm/libyasm/symrec.c
-            Source/third_party/yasm/libyasm/strsep.c
-            Source/third_party/yasm/libyasm/strcasecmp.c
-            Source/third_party/yasm/libyasm/insn.c
-            Source/third_party/yasm/libyasm/linemap.c
-            Source/third_party/yasm/libyasm/assocdat.c
-            Source/third_party/yasm/libyasm/hamt.c
-            Source/third_party/yasm/libyasm/xstrdup.c
-            Source/third_party/yasm/libyasm/intnum.c
-            Source/third_party/yasm/libyasm/floatnum.c
-            Source/third_party/yasm/libyasm/valparam.c
-            Source/third_party/yasm/libyasm/xmalloc.c
-            Source/third_party/yasm/libyasm/bc-align.c
-            Source/third_party/yasm/libyasm/bc-org.c
-            Source/third_party/yasm/libyasm/md5.c
-            Source/third_party/yasm/libyasm/errwarn.c
-            Source/third_party/yasm/libyasm/file.c
-            Source/third_party/yasm/libyasm/bitvect.c
-            Source/third_party/yasm/libyasm/mergesort.c
-            Source/third_party/yasm/libyasm/value.c
-            Source/third_party/yasm/libyasm/bc-data.c
-            Source/third_party/yasm/libyasm/expr.c
-            Source/third_party/yasm/libyasm/section.c
-            Source/third_party/yasm/libyasm/bc-reserve.c
-            Source/third_party/yasm/gas-token.c
-            Source/third_party/yasm/x86regtmod.c
+endif ()
+
+# yasm only assembles the x86 libvpx sources below (Apple and Windows; other ports use nasm).
+if (WTF_CPU_X86_64 AND (APPLE OR WIN32))
+    add_executable(yasm
+        Source/third_party/yasm/x86cpu.c
+        Source/third_party/yasm/nasm-version.c
+        Source/third_party/yasm/plugins/x86/init_plugin.c
+        Source/third_party/yasm/frontends/yasm/yasm.c
+        Source/third_party/yasm/frontends/yasm/yasm-options.c
+        Source/third_party/yasm/frontends/yasm/yasm-plugin.c
+        Source/third_party/yasm/module.c
+        Source/third_party/yasm/license.c
+        Source/third_party/yasm/nasm-macros.c
+        Source/third_party/yasm/nasm-token.c
+        Source/third_party/yasm/modules/parsers/gas/gas-parse-intel.c
+        Source/third_party/yasm/modules/parsers/gas/gas-parse.c
+        Source/third_party/yasm/modules/parsers/gas/gas-parser.c
+        Source/third_party/yasm/modules/parsers/nasm/nasm-parser.c
+        Source/third_party/yasm/modules/parsers/nasm/nasm-parse.c
+        Source/third_party/yasm/modules/objfmts/bin/bin-objfmt.c
+        Source/third_party/yasm/modules/objfmts/macho/macho-objfmt.c
+        Source/third_party/yasm/modules/objfmts/rdf/rdf-objfmt.c
+        Source/third_party/yasm/modules/objfmts/xdf/xdf-objfmt.c
+        Source/third_party/yasm/modules/arch/x86/x86arch.c
+        Source/third_party/yasm/modules/arch/x86/x86expr.c
+        Source/third_party/yasm/modules/arch/x86/x86bc.c
+        Source/third_party/yasm/modules/arch/x86/x86id.c
+        Source/third_party/yasm/modules/preprocs/gas/gas-preproc.c
+        Source/third_party/yasm/modules/preprocs/gas/gas-eval.c
+        Source/third_party/yasm/modules/preprocs/nasm/nasm-eval.c
+        Source/third_party/yasm/modules/preprocs/nasm/nasmlib.c
+        Source/third_party/yasm/modules/preprocs/nasm/nasm-pp.c
+        Source/third_party/yasm/modules/preprocs/nasm/nasm-preproc.c
+        Source/third_party/yasm/modules/preprocs/raw/raw-preproc.c
+        Source/third_party/yasm/modules/listfmts/nasm/nasm-listfmt.c
+        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-info.c
+        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-aranges.c
+        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-line.c
+        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-dbgfmt.c
+        Source/third_party/yasm/modules/dbgfmts/null/null-dbgfmt.c
+        Source/third_party/yasm/modules/dbgfmts/stabs/stabs-dbgfmt.c
+        Source/third_party/yasm/modules/dbgfmts/codeview/cv-type.c
+        Source/third_party/yasm/modules/dbgfmts/codeview/cv-dbgfmt.c
+        Source/third_party/yasm/modules/dbgfmts/codeview/cv-symline.c
+        Source/third_party/yasm/libyasm/bytecode.c
+        Source/third_party/yasm/libyasm/inttree.c
+        Source/third_party/yasm/libyasm/bc-incbin.c
+        Source/third_party/yasm/libyasm/phash.c
+        Source/third_party/yasm/libyasm/symrec.c
+        Source/third_party/yasm/libyasm/strsep.c
+        Source/third_party/yasm/libyasm/strcasecmp.c
+        Source/third_party/yasm/libyasm/insn.c
+        Source/third_party/yasm/libyasm/linemap.c
+        Source/third_party/yasm/libyasm/assocdat.c
+        Source/third_party/yasm/libyasm/hamt.c
+        Source/third_party/yasm/libyasm/xstrdup.c
+        Source/third_party/yasm/libyasm/intnum.c
+        Source/third_party/yasm/libyasm/floatnum.c
+        Source/third_party/yasm/libyasm/valparam.c
+        Source/third_party/yasm/libyasm/xmalloc.c
+        Source/third_party/yasm/libyasm/bc-align.c
+        Source/third_party/yasm/libyasm/bc-org.c
+        Source/third_party/yasm/libyasm/md5.c
+        Source/third_party/yasm/libyasm/errwarn.c
+        Source/third_party/yasm/libyasm/file.c
+        Source/third_party/yasm/libyasm/bitvect.c
+        Source/third_party/yasm/libyasm/mergesort.c
+        Source/third_party/yasm/libyasm/value.c
+        Source/third_party/yasm/libyasm/bc-data.c
+        Source/third_party/yasm/libyasm/expr.c
+        Source/third_party/yasm/libyasm/section.c
+        Source/third_party/yasm/libyasm/bc-reserve.c
+        Source/third_party/yasm/gas-token.c
+        Source/third_party/yasm/x86regtmod.c
+    )
+    if (WIN32)
+        target_sources(yasm PRIVATE
+            Source/third_party/yasm/modules/objfmts/coff/coff-objfmt.c
+            Source/third_party/yasm/modules/objfmts/coff/win64-except.c
         )
-        target_include_directories(yasm PRIVATE
-            Source/third_party/yasm
-        )
-        target_compile_definitions(yasm PRIVATE
-            PACKAGE_STRING="yasm 1.3.0"
-        )
-        # yasm is a build tool, so it needs to target the host system.
-        set_target_properties(yasm PROPERTIES OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+        # config.h and libyasm-stdint.h in the tree were generated on a POSIX host.
+        target_include_directories(yasm PRIVATE cmake/yasm-win)
+        target_compile_definitions(yasm PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+        # It calls the ANSI Win32 functions (LoadLibrary with char strings).
+        target_compile_options(yasm PRIVATE -UUNICODE -U_UNICODE)
     endif ()
+    target_include_directories(yasm PRIVATE
+        Source/third_party/yasm
+    )
+    target_compile_definitions(yasm PRIVATE
+        PACKAGE_STRING="yasm 1.3.0"
+    )
+    # yasm is a build tool, so it needs to target the host system.
+    set_target_properties(yasm PROPERTIES OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
 endif ()
 
 set(vpx_SOURCES
@@ -3452,7 +3515,7 @@ set(vpx_SOURCES
 )
 
 if (WTF_CPU_X86_64)
-    if (NOT APPLE)
+    if (NOT APPLE AND NOT WIN32)
         # Apple ports assemble the .asm sources with the in-tree yasm below,
         # matching the Xcode build. Everything else uses nasm.
         WEBKIT_ENABLE_LANGUAGE(ASM_NASM)
@@ -3584,7 +3647,13 @@ if (WTF_CPU_X86_64)
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/vpx_subpixel_bilinear_ssse3.asm
     )
 
-    if (NOT APPLE)
+    if (WIN32)
+        # vpx_ports/x86.h reads and sets the x87 control word through these on win64.
+        list(APPEND vpx_ASSEMBLY_SOURCES
+            Source/third_party/libvpx/source/libvpx/vpx_ports/float_control_word.asm
+        )
+    endif ()
+    if (NOT APPLE AND NOT WIN32)
         set_source_files_properties(${vpx_ASSEMBLY_SOURCES} PROPERTIES LANGUAGE ASM_NASM)
     endif ()
 
@@ -3713,6 +3782,13 @@ if (APPLE)
             Source/third_party/libvpx/source/libvpx/vpx_ports/aarch64_cpudetect.c
         )
     endif ()
+elseif (WIN32)
+    list(APPEND vpx_INCLUDE_DIRECTORIES
+        Source/third_party/libvpx/source/config/win/x64
+    )
+    list(APPEND vpx_SOURCES
+        Source/third_party/libvpx/source/config/win/x64/vpx_config.c
+    )
 else ()
     if (WTF_CPU_X86_64)
         list(APPEND vpx_INCLUDE_DIRECTORIES
@@ -3831,25 +3907,34 @@ if (APPLE)
 endif ()
 
 if (WTF_CPU_X86_64)
-    if (APPLE)
+    if (APPLE OR WIN32)
         # Assemble the .asm sources with the in-tree yasm, matching the Xcode
-        # build. Other ports assemble them as ASM_NASM sources of the vpx
-        # target instead.
+        # build (Windows: win64 COFF). Other ports assemble them as ASM_NASM
+        # sources of the vpx target instead.
         set(vpx_ASSEMBLY_OBJECTS "")
+        if (WIN32)
+            set(_yasm_format win64)
+            set(_yasm_object_suffix obj)
+            set(_yasm_config_dir win/x64)
+        else ()
+            set(_yasm_format macho64)
+            set(_yasm_object_suffix o)
+            set(_yasm_config_dir mac/x64)
+        endif ()
         set(_yasm_include_flags
-            -I${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/libvpx/source/config/mac/x64/
+            -I${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/libvpx/source/config/${_yasm_config_dir}/
             -I${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/libvpx/source/libvpx/
         )
         foreach (_asm IN LISTS vpx_ASSEMBLY_SOURCES)
             # Basenames repeat across the vp8/vp9/vpx_dsp trees, so key the object
             # on the full relative path.
             string(REGEX REPLACE "[/\\]" "_" _asm_object_name "${_asm}")
-            set(_asm_object "${CMAKE_CURRENT_BINARY_DIR}/vpx-asm/${_asm_object_name}.o")
+            set(_asm_object "${CMAKE_CURRENT_BINARY_DIR}/vpx-asm/${_asm_object_name}.${_yasm_object_suffix}")
             add_custom_command(
                 OUTPUT ${_asm_object}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/vpx-asm
                 COMMAND $<TARGET_FILE:yasm>
-                    -f macho64
+                    -f ${_yasm_format}
                     ${_yasm_include_flags}
                     -o ${_asm_object}
                     ${CMAKE_CURRENT_SOURCE_DIR}/${_asm}

@@ -35,6 +35,16 @@ static const UINT SetTimerMessage = WM_USER + 2;
 static const UINT FireTimerMessage = WM_USER + 3;
 static const LPCWSTR kRunLoopMessageWindowClassName = L"RunLoopMessageWindow";
 
+// RunLoop::run() and cycle() fire due timers themselves, but an embedder's own message loop (an
+// application's GetMessage loop) never calls them. A native timer on the message window wakes the
+// window when the earliest RunLoop timer is due, so timers fire with any loop that dispatches messages.
+static const UINT_PTR NativeTimerID = 1;
+
+static void scheduleNativeTimer(HWND window, DWORD milliseconds)
+{
+    ::SetTimer(window, NativeTimerID, std::max<DWORD>(milliseconds, USER_TIMER_MINIMUM), nullptr);
+}
+
 LRESULT CALLBACK RunLoop::RunLoopWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (RunLoop* runLoop = static_cast<RunLoop*>(getWindowPointer(hWnd, 0)))
@@ -53,13 +63,31 @@ LRESULT CALLBACK RunLoop::RunLoopWndProc(HWND hWnd, UINT message, WPARAM wParam,
 
 LRESULT RunLoop::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    auto scheduleNativeTimerIfNeeded = [&] {
+        bool hasTimers;
+        {
+            Locker locker { m_loopLock };
+            hasTimers = !m_timers.isEmpty();
+        }
+        if (hasTimers)
+            scheduleNativeTimer(hWnd, msTillNextTimer());
+    };
+
     switch (message) {
     case PerformWorkMessage:
         performWork();
         return 0;
     case SetTimerMessage:
+        scheduleNativeTimer(hWnd, msTillNextTimer());
         return 0;
-    case FireTimerMessage:
+    case WM_TIMER:
+        if (wParam != NativeTimerID)
+            break;
+        ::KillTimer(hWnd, NativeTimerID);
+        fireTimers();
+        scheduleNativeTimerIfNeeded();
+        return 0;
+    case FireTimerMessage: {
         RunLoop::TimerBase* timer = nullptr;
         {
             Locker locker { m_loopLock };
@@ -68,7 +96,10 @@ LRESULT RunLoop::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         if (timer)
             timer->timerFired();
+        // A repeating timer was queued again and may now be the earliest.
+        scheduleNativeTimerIfNeeded();
         return 0;
+    }
     }
 
     return ::DefWindowProc(hWnd, message, wParam, lParam);

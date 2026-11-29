@@ -899,7 +899,7 @@ void ScrollView::updateScrollbarSteps()
         m_verticalScrollbar->setSteps(Scrollbar::pixelsPerLineStep(visibleHeight()), Scrollbar::pageStep(visibleHeight()));
 }
 
-const int panIconSizeLength = 16;
+const int panIconSizeLength = 30;   // the vector mark of paintPanScrollIcon, with its shadow
 
 IntRect ScrollView::rectToCopyOnScroll() const
 {
@@ -1548,16 +1548,38 @@ bool ScrollView::shouldPaintScrollbars(OptionSet<ScrollbarPaintBehavior> paintBe
 
 void ScrollView::paintPanScrollIcon(GraphicsContext& context)
 {
-    static NeverDestroyed<RefPtr<NativeImage>> panScrollIcon = NativeImage::createFromPlatformResource("panIcon"_s);
-    RefPtr icon = panScrollIcon.get();
-    if (!icon)
-        return;
-
+    // Where the middle button went down: a white disc with a dark rim and four arrows, drawn as
+    // vectors so that it stays sharp and easy to see at any zoom (the 16 px panIcon was tiny).
     IntPoint iconGCPoint = m_panScrollIconPoint;
     if (parent())
         iconGCPoint = protect(parent())->windowToContents(iconGCPoint);
 
-    context.drawNativeImage(*icon, iconGCPoint);
+    const FloatPoint c { iconGCPoint.x() + panIconSizeLength / 2.0f, iconGCPoint.y() + panIconSizeLength / 2.0f };
+    const float radius = 12.0f;
+    const Color dark { SRGBA<uint8_t> { 32, 32, 32 } };
+
+    GraphicsContextStateSaver saver(context);
+    context.setFillColor(Color { SRGBA<uint8_t> { 0, 0, 0, 60 } });
+    context.fillEllipse(FloatRect { c.x() - radius - 1.5f, c.y() - radius - 0.5f, 2 * radius + 3, 2 * radius + 3 });
+    context.setFillColor(Color::white);
+    context.fillEllipse(FloatRect { c.x() - radius, c.y() - radius, 2 * radius, 2 * radius });
+    context.setStrokeColor(dark);
+    context.setStrokeThickness(1.5f);
+    context.strokeEllipse(FloatRect { c.x() - radius, c.y() - radius, 2 * radius, 2 * radius });
+    context.setFillColor(dark);
+    context.fillEllipse(FloatRect { c.x() - 2, c.y() - 2, 4, 4 });
+
+    const float tip = 9.0f, base = 4.5f, half = 3.5f;
+    const FloatSize directions[] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
+    for (auto d : directions) {
+        const FloatSize across { -d.height(), d.width() };
+        Path arrow;
+        arrow.moveTo(c + d * tip);
+        arrow.addLineTo(c + d * base + across * half);
+        arrow.addLineTo(c + d * base - across * half);
+        arrow.closeSubpath();
+        context.fillPath(arrow);
+    }
 }
 
 void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOriginPaintPolicy securityOriginPaintPolicy, RegionContext* regionContext)

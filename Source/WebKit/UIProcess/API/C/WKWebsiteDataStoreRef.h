@@ -197,6 +197,14 @@ enum {
 typedef uint32_t WKWebsiteDataKinds;
 typedef void (*WKWebsiteDataStoreRemoveDataModifiedSinceCallback)(void* functionContext);
 WK_EXPORT void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, double sinceSeconds, void* context, WKWebsiteDataStoreRemoveDataModifiedSinceCallback callback);
+// Lyra: the same kinds of data for one site only: `host` and every host under its registrable
+// domain (www.example.com -> example.com, mail.example.com...). The size callback gets the total
+// size in bytes and the number of records (0, 0: the site keeps nothing); the remove callback is
+// called once the data is gone.
+typedef void (*WKWebsiteDataStoreGetDataSizeForSiteCallback)(uint64_t totalSize, uint32_t recordCount, void* functionContext);
+WK_EXPORT void WKWebsiteDataStoreGetDataSizeForSite(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, WKStringRef host, void* context, WKWebsiteDataStoreGetDataSizeForSiteCallback callback);
+typedef void (*WKWebsiteDataStoreRemoveDataForSiteCallback)(void* functionContext);
+WK_EXPORT void WKWebsiteDataStoreRemoveDataForSite(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, WKStringRef host, void* context, WKWebsiteDataStoreRemoveDataForSiteCallback callback);
 
 WK_EXPORT void WKWebsiteDataStoreRemoveLocalStorage(WKWebsiteDataStoreRef dataStoreRef, void* context, WKWebsiteDataStoreRemoveLocalStorageCallback callback);
 

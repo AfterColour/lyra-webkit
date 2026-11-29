@@ -52,6 +52,7 @@
 #include <wtf/Borrow.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/URL.h>
+#include <wtf/text/MakeString.h>
 
 WKTypeID WKWebsiteDataStoreGetTypeID()
 {
@@ -631,7 +632,7 @@ void WKWebsiteDataStoreRemoveAllIndexedDatabases(WKWebsiteDataStoreRef dataStore
     });
 }
 
-void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, double sinceSeconds, void* context, WKWebsiteDataStoreRemoveDataModifiedSinceCallback callback)
+static OptionSet<WebKit::WebsiteDataType> websiteDataTypesForKinds(WKWebsiteDataKinds kinds)
 {
     using WebKit::WebsiteDataType;
     OptionSet<WebsiteDataType> dataTypes;
@@ -644,6 +645,12 @@ void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRe
     }
     if (kinds & kWKWebsiteDataCaches)
         dataTypes.add({ WebsiteDataType::DiskCache, WebsiteDataType::MemoryCache });
+    return dataTypes;
+}
+
+void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, double sinceSeconds, void* context, WKWebsiteDataStoreRemoveDataModifiedSinceCallback callback)
+{
+    auto dataTypes = websiteDataTypesForKinds(kinds);
     if (dataTypes.isEmpty()) {
         if (callback)
             callback(context);
@@ -653,6 +660,54 @@ void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRe
     protect(WebKit::toImpl(dataStoreRef))->removeData(dataTypes, since, [context, callback] {
         if (callback)
             callback(context);
+    });
+}
+
+static WebCore::RegistrableDomain registrableDomainForHost(WKStringRef host)
+{
+    return WebCore::RegistrableDomain { URL { makeString("https://"_s, protect(WebKit::toImpl(host))->string()) } };
+}
+
+void WKWebsiteDataStoreGetDataSizeForSite(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, WKStringRef host, void* context, WKWebsiteDataStoreGetDataSizeForSiteCallback callback)
+{
+    auto dataTypes = websiteDataTypesForKinds(kinds);
+    auto domain = registrableDomainForHost(host);
+    if (dataTypes.isEmpty() || domain.isEmpty()) {
+        if (callback)
+            callback(0, 0, context);
+        return;
+    }
+    protect(WebKit::toImpl(dataStoreRef))->fetchDataForRegistrableDomains(dataTypes, WebKit::WebsiteDataFetchOption::ComputeSizes, { WTF::move(domain) }, [context, callback](Vector<WebKit::WebsiteDataRecord>&& records, HashSet<WebCore::RegistrableDomain>&&) {
+        uint64_t total = 0;
+        for (auto& record : records) {
+            if (record.size)
+                total += record.size->totalSize;
+        }
+        if (callback)
+            callback(total, static_cast<uint32_t>(records.size()), context);
+    });
+}
+
+void WKWebsiteDataStoreRemoveDataForSite(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, WKStringRef host, void* context, WKWebsiteDataStoreRemoveDataForSiteCallback callback)
+{
+    auto dataTypes = websiteDataTypesForKinds(kinds);
+    auto domain = registrableDomainForHost(host);
+    if (dataTypes.isEmpty() || domain.isEmpty()) {
+        if (callback)
+            callback(context);
+        return;
+    }
+    Ref store = *WebKit::toImpl(dataStoreRef);
+    store->fetchDataForRegistrableDomains(dataTypes, { }, { WTF::move(domain) }, [store, dataTypes, context, callback](Vector<WebKit::WebsiteDataRecord>&& records, HashSet<WebCore::RegistrableDomain>&&) {
+        if (records.isEmpty()) {
+            if (callback)
+                callback(context);
+            return;
+        }
+        store->removeData(dataTypes, records, [context, callback] {
+            if (callback)
+                callback(context);
+        });
     });
 }
 

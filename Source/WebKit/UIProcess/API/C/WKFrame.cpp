@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WKFrame.h"
 
+#include "APIArray.h"
 #include "APIData.h"
 #include "APIFrameHandle.h"
 #include "APIFrameInfo.h"
@@ -98,6 +99,33 @@ WKPageRef WKFrameGetPage(WKFrameRef frameRef)
 WKCertificateInfoRef WKFrameGetCertificateInfo(WKFrameRef frameRef)
 {
     return nullptr;
+}
+
+WKArrayRef WKFrameCopyCertificateChain(WKFrameRef frameRef, int* verificationError, WKStringRef* errorDescription)
+{
+    if (verificationError)
+        *verificationError = 0;
+    if (errorDescription)
+        *errorDescription = nullptr;
+#if USE(CURL)
+    auto& info = protect(toImpl(frameRef))->certificateInfo();
+    Vector<RefPtr<API::Object>> certificates;
+    for (auto& certificate : info.certificateChain())
+        certificates.append(API::Data::create(certificate.span()));
+    if (!certificates.isEmpty()) {
+        if (verificationError)
+            *verificationError = info.verificationError();
+        if (errorDescription && info.verificationError()) {
+            auto description = info.verificationErrorDescription();
+            if (!description.isEmpty())
+                *errorDescription = toCopiedAPI(description);
+        }
+    }
+    return toAPILeakingRef(API::Array::create(WTF::move(certificates)));
+#else
+    UNUSED_PARAM(frameRef);
+    return nullptr;
+#endif
 }
 
 bool WKFrameCanProvideSource(WKFrameRef frameRef)

@@ -60,6 +60,11 @@ WK_EXPORT WKStringRef WKFrameCopyTitle(WKFrameRef frame);
 WK_EXPORT WKPageRef WKFrameGetPage(WKFrameRef frame);
 
 WK_EXPORT WKCertificateInfoRef WKFrameGetCertificateInfo(WKFrameRef frame) WK_C_API_DEPRECATED;
+// Lyra: the certificate chain the frame's document came with (DER, the server's own first) as an
+// array of WKData; empty for a page without TLS. `verificationError` (may be null) gets the
+// TLS library's verification result, 0 when the chain was trusted; `errorDescription` (may be
+// null) gets its text or null. Curl network backend only; null elsewhere.
+WK_EXPORT WKArrayRef WKFrameCopyCertificateChain(WKFrameRef frame, int* verificationError, WKStringRef* errorDescription);
 
 WK_EXPORT bool WKFrameCanProvideSource(WKFrameRef frame);
 WK_EXPORT bool WKFrameCanShowMIMEType(WKFrameRef frame, WKStringRef mimeType) WK_C_API_DEPRECATED;

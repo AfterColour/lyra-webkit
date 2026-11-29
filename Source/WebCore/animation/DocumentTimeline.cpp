@@ -360,7 +360,18 @@ void DocumentTimeline::scheduleNextTick()
 
     Seconds scheduleDelay = Seconds::infinity();
 
+#if USE(GRAPHICS_LAYER_WC)
+    // Lyra: the WC drawing area starts a rendering update as soon as it is asked for one, not at the
+    // next display refresh. Asking one animation interval (plus a millisecond) early made the update
+    // land before an animation's frame-rate-aligned time: the update did nothing, the animation
+    // asked again and the next update drew the frame - two updates for every 60 fps frame. Ask at
+    // the tick itself.
+    const auto nextTickTimeEpsilon = 0_ms;
+    const auto animationInterval = 0_s;
+#else
     const auto nextTickTimeEpsilon = 1_ms;
+    auto animationInterval = this->animationInterval();
+#endif
 
     auto timeUntilNextTickForAnimationsWithFrameRate = [&](std::optional<FramesPerSecond> frameRate) -> std::optional<Seconds> {
         if (frameRate) {
@@ -370,8 +381,6 @@ void DocumentTimeline::scheduleNextTick()
         return std::nullopt;
     };
 
-    auto animationInterval = this->animationInterval();
-    
     for (const auto& animation : m_animations) {
         if (!animation->isRelevant())
             continue;

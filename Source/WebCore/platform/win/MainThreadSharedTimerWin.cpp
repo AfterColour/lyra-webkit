@@ -58,6 +58,10 @@ const LPCWSTR kTimerWindowClassName = L"TimerWindowClass";
 
 static UINT timerFiredMessage = 0;
 static HANDLE timerQueue;
+// Lyra: a high-resolution waitable timer and a thread pool wait on it. Timer queue timers fire on the
+// 15.6 ms system tick even under timeBeginPeriod(1), so setTimeout(f, 4) took 15 ms.
+static HANDLE highResolutionTimer;
+static HANDLE highResolutionTimerWait;
 static bool highResTimerActive;
 static bool processingCustomTimerMessage = false;
 static LONG pendingTimers;
@@ -119,6 +123,30 @@ static void NTAPI queueTimerProc(PVOID, BOOLEAN)
         PostMessage(timerWindowHandle, timerFiredMessage, 0, 0);
 }
 
+static bool setHighResolutionTimer(Seconds interval)
+{
+    if (!highResolutionTimer) {
+        // Windows 10 1803 and later.
+        highResolutionTimer = ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!highResolutionTimer)
+            return false;
+        if (!::RegisterWaitForSingleObject(&highResolutionTimerWait, highResolutionTimer, queueTimerProc, nullptr, INFINITE, WT_EXECUTEINWAITTHREAD)) {
+            ::CloseHandle(std::exchange(highResolutionTimer, nullptr));
+            return false;
+        }
+    }
+    // Relative due time in 100 ns units.
+    LARGE_INTEGER dueTime;
+    dueTime.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(interval.microseconds() * 10));
+    return ::SetWaitableTimer(highResolutionTimer, &dueTime, 0, nullptr, nullptr, FALSE);
+}
+
+static void cancelHighResolutionTimer()
+{
+    if (highResolutionTimer)
+        ::CancelWaitableTimer(highResolutionTimer);
+}
+
 void MainThreadSharedTimer::setFireInterval(Seconds intervalInSeconds)
 {
     ASSERT(m_firedFunction);
@@ -150,8 +178,15 @@ void MainThreadSharedTimer::setFireInterval(Seconds intervalInSeconds)
         if (intervalInMS < USER_TIMER_MINIMUM && !processingCustomTimerMessage && !(queueStatus & QS_PAINT)) {
             // Call PostMessage immediately if the timer is already expired, unless a paint is pending.
             // (we prioritize paints over timers)
+            cancelHighResolutionTimer();
             if (InterlockedIncrement(&pendingTimers) == 1)
                 PostMessage(timerWindowHandle, timerFiredMessage, 0, 0);
+            timerSet = true;
+        } else if (setHighResolutionTimer(intervalInSeconds)) {
+            if (timer) {
+                DeleteTimerQueueTimer(timerQueue, timer, 0);
+                timer = 0;
+            }
             timerSet = true;
         } else {
             // Otherwise, delay the PostMessage via a CreateTimerQueueTimer
@@ -169,6 +204,7 @@ void MainThreadSharedTimer::setFireInterval(Seconds intervalInSeconds)
             timerID = 0;
         }
     } else {
+        cancelHighResolutionTimer();
         timerID = SetTimer(timerWindowHandle, sharedTimerID, intervalInMS, 0);
         timer = 0;
     }
@@ -176,6 +212,8 @@ void MainThreadSharedTimer::setFireInterval(Seconds intervalInSeconds)
 
 void MainThreadSharedTimer::stop()
 {
+    cancelHighResolutionTimer();
+
     if (timerQueue && timer) {
         DeleteTimerQueueTimer(timerQueue, timer, 0);
         timer = 0;

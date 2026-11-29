@@ -769,6 +769,68 @@ void WebAnimation::setBindingsFrameRate(Variant<FramesPerSecond, AnimationFrameR
     }
 }
 
+#if PLATFORM(WIN)
+// Lyra: properties whose animation moves nothing on screen; a change of color or opacity at 60 fps
+// looks the same as at the display's rate.
+static bool animatesOnlyNonMotionProperties(KeyframeEffect& effect)
+{
+    auto& properties = effect.animatedProperties();
+    if (properties.isEmpty())
+        return false;
+    for (auto& property : properties) {
+        auto* id = std::get_if<CSSPropertyID>(&property);
+        if (!id)
+            return false; // a custom property may feed a transform
+        switch (*id) {
+        case CSSPropertyID::Opacity:
+        case CSSPropertyID::Color:
+        case CSSPropertyID::BackgroundColor:
+        case CSSPropertyID::BorderTopColor:
+        case CSSPropertyID::BorderRightColor:
+        case CSSPropertyID::BorderBottomColor:
+        case CSSPropertyID::BorderLeftColor:
+        case CSSPropertyID::OutlineColor:
+        case CSSPropertyID::TextDecorationColor:
+        case CSSPropertyID::CaretColor:
+        case CSSPropertyID::ColumnRuleColor:
+        case CSSPropertyID::Fill:
+        case CSSPropertyID::FillOpacity:
+        case CSSPropertyID::Stroke:
+        case CSSPropertyID::StrokeOpacity:
+        case CSSPropertyID::StopColor:
+        case CSSPropertyID::FloodColor:
+        case CSSPropertyID::LightingColor:
+        case CSSPropertyID::Visibility:
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
+std::optional<FramesPerSecond> WebAnimation::frameRate() const
+{
+#if PLATFORM(WIN)
+    // Lyra: a small endless pulse (Wikipedia's dot) made a full rendering update and a composite
+    // on every refresh of a 240 Hz display, ~30% of a core. Animations of color and opacity on the
+    // document timeline, with no frame rate of their own, tick at most 60 times a second
+    // (AnimationTimelinesController and DocumentTimeline::scheduleNextTick follow this rate).
+    if (!m_effectiveFrameRate && std::holds_alternative<AnimationFrameRatePreset>(m_bindingsFrameRate)
+        && std::get<AnimationFrameRatePreset>(m_bindingsFrameRate) == AnimationFrameRatePreset::Auto) {
+        if (RefPtr timeline = dynamicDowncast<DocumentTimeline>(m_timeline)) {
+            if (RefPtr effect = dynamicDowncast<KeyframeEffect>(m_effect); effect && animatesOnlyNonMotionProperties(*effect)) {
+                auto maximum = timeline->maximumFrameRate();
+                if (maximum && *maximum > AnimationFrameRatePresetHigh)
+                    return AnimationFrameRatePresetHigh;
+            }
+        }
+    }
+#endif
+    return m_effectiveFrameRate;
+}
+
 void WebAnimation::setEffectiveFrameRate(std::optional<FramesPerSecond> effectiveFrameRate)
 {
     if (m_effectiveFrameRate == effectiveFrameRate)

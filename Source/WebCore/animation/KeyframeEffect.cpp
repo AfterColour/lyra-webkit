@@ -2000,6 +2000,14 @@ bool KeyframeEffect::canBeAccelerated() const
 
 bool KeyframeEffect::canBeAccelerated(AccountForTimelineAccelerationAbility accountForTimelineAccelerationAbility) const
 {
+#if USE(GRAPHICS_LAYER_WC)
+    // Lyra: GraphicsLayerWC runs no animations (addAnimation() returns false). Trying anyway made
+    // an endless opacity animation start, fail and ask for another rendering update on every
+    // refresh of the display, composited and decomposited its layer each time, and ignored the
+    // animation's frame rate: a 10 px pulsing dot cost ~30% of a core at 240 Hz.
+    UNUSED_PARAM(accountForTimelineAccelerationAbility);
+    return false;
+#else
     RefPtr animation = this->animation();
     if (!animation || !animation->timeline() || animation->isSkippedContentAnimation())
         return false;
@@ -2055,6 +2063,7 @@ bool KeyframeEffect::canBeAccelerated(AccountForTimelineAccelerationAbility acco
         return false;
 
     return true;
+#endif
 }
 
 bool KeyframeEffect::animatesMotionPath() const

@@ -164,8 +164,8 @@ if (USE_LIBWEBRTC)
         NetworkProcess/webrtc/NetworkRTCProvider.cpp
         NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
     )
-    # GetAdaptersAddresses (NetworkRTCMonitor.cpp).
-    list(APPEND WebKit_PRIVATE_LIBRARIES iphlpapi)
+    # GetAdaptersAddresses (NetworkRTCMonitor.cpp, NetworkMDNSRegister.cpp), Winsock (the mDNS responder).
+    list(APPEND WebKit_PRIVATE_LIBRARIES iphlpapi ws2_32)
 endif ()
 
 # Lyra: speech synthesis runs in the UI process (SAPI); the page proxy's synthesizer client is the

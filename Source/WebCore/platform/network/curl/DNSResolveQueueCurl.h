@@ -26,6 +26,8 @@
 #pragma once
 
 #include "DNSResolveQueue.h"
+#include <wtf/CompletionHandler.h>
+#include <wtf/HashMap.h>
 
 namespace WebCore {
 
@@ -40,6 +42,11 @@ public:
 private:
     void updateIsUsingProxy() final;
     void platformResolve(const String&) final;
+
+#if OS(WINDOWS)
+    // Lyra: lookups in flight, by identifier. A stopped lookup is removed, so its late result is dropped.
+    HashMap<uint64_t, DNSCompletionHandler> m_pendingRequests;
+#endif
 };
 
 using DNSResolveQueuePlatform = DNSResolveQueueCurl;

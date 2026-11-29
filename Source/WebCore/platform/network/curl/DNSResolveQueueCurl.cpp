@@ -31,6 +31,14 @@
 #include "NotImplemented.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#if OS(WINDOWS)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <wtf/MainThread.h>
+#include <wtf/WorkQueue.h>
+#include <string>
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DNSResolveQueueCurl);
@@ -45,6 +53,66 @@ void DNSResolveQueueCurl::platformResolve(const String& /* hostname */)
     notImplemented();
 }
 
+#if OS(WINDOWS)
+// Lyra: WebRTC asks here for the addresses of STUN/TURN servers and of peers' mDNS candidates
+// ("<uuid>.local"). getaddrinfo() answers both: Windows resolves .local names with mDNS itself.
+static Ref<ConcurrentWorkQueue> resolverQueue()
+{
+    static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue(ConcurrentWorkQueue::create("org.webkit.DNSResolver"_s, WorkQueue::QOS::UserInitiated));
+    return queue.get();
+}
+
+static DNSAddressesOrError lookUp(const std::string& hostname)
+{
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2, 2), &data))
+        return makeUnexpected(DNSError::Unknown);
+
+    ADDRINFOA hints = { };
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    ADDRINFOA* result = nullptr;
+    const int error = getaddrinfo(hostname.c_str(), nullptr, &hints, &result);
+    Vector<IPAddress> addresses;
+    for (auto* info = error ? nullptr : result; info; info = info->ai_next) {
+        if (info->ai_family == AF_INET)
+            addresses.append(IPAddress(reinterpret_cast<sockaddr_in*>(info->ai_addr)->sin_addr));
+        else if (info->ai_family == AF_INET6)
+            addresses.append(IPAddress(reinterpret_cast<sockaddr_in6*>(info->ai_addr)->sin6_addr));
+    }
+    if (result)
+        freeaddrinfo(result);
+    WSACleanup();
+
+    if (addresses.isEmpty())
+        return makeUnexpected(DNSError::CannotResolve);
+    return addresses;
+}
+
+void DNSResolveQueueCurl::resolve(const String& hostname, uint64_t identifier, DNSCompletionHandler&& completionHandler)
+{
+    ASSERT(isMainThread());
+    if (auto previous = m_pendingRequests.take(identifier))
+        previous(makeUnexpected(DNSError::Cancelled));
+    m_pendingRequests.add(identifier, WTF::move(completionHandler));
+
+    resolverQueue()->dispatch([hostname = std::string(makeUTF8CString(hostname).legacyCStringPointer()), identifier] {
+        auto result = lookUp(hostname);
+        callOnMainThread([identifier, result = WTF::move(result)]() mutable {
+            auto& queue = static_cast<DNSResolveQueueCurl&>(DNSResolveQueue::singleton());
+            if (auto completionHandler = queue.m_pendingRequests.take(identifier))
+                completionHandler(WTF::move(result));
+        });
+    });
+}
+
+void DNSResolveQueueCurl::stopResolve(uint64_t identifier)
+{
+    ASSERT(isMainThread());
+    if (auto completionHandler = m_pendingRequests.take(identifier))
+        completionHandler(makeUnexpected(DNSError::Cancelled));
+}
+#else
 void DNSResolveQueueCurl::resolve(const String& /* hostname */, uint64_t /* identifier */, DNSCompletionHandler&& /* completionHandler */)
 {
     notImplemented();
@@ -54,6 +122,7 @@ void DNSResolveQueueCurl::stopResolve(uint64_t /* identifier */)
 {
     notImplemented();
 }
+#endif
 
 }
 

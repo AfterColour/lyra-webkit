@@ -47,6 +47,9 @@ WK_EXPORT bool WKUserMediaPermissionRequestRequiresDisplayCapture(WKUserMediaPer
 WK_EXPORT bool WKUserMediaPermissionRequestRequiresMicrophoneCapture(WKUserMediaPermissionRequestRef);
 WK_EXPORT WKArrayRef WKUserMediaPermissionRequestVideoDeviceUIDs(WKUserMediaPermissionRequestRef);
 WK_EXPORT WKArrayRef WKUserMediaPermissionRequestAudioDeviceUIDs(WKUserMediaPermissionRequestRef);
+// The devices' names ("Microphone (USB Audio)"), in the same order as the UIDs above.
+WK_EXPORT WKArrayRef WKUserMediaPermissionRequestVideoDeviceLabels(WKUserMediaPermissionRequestRef);
+WK_EXPORT WKArrayRef WKUserMediaPermissionRequestAudioDeviceLabels(WKUserMediaPermissionRequestRef);
 
 #ifdef __cplusplus
 }

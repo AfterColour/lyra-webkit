@@ -103,6 +103,9 @@ public:
 
     Vector<String> videoDeviceUIDs() const;
     Vector<String> audioDeviceUIDs() const;
+    // The devices' names, in the same order as their UIDs.
+    Vector<String> videoDeviceLabels() const { return m_eligibleVideoDevices.map([](auto& device) { return device.label(); }); }
+    Vector<String> audioDeviceLabels() const { return m_eligibleAudioDevices.map([](auto& device) { return device.label(); }); }
     bool hasAudioDevice() const { return !m_eligibleAudioDevices.isEmpty(); }
     bool hasVideoDevice() const { return !m_eligibleVideoDevices.isEmpty(); }
 

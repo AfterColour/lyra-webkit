@@ -95,6 +95,26 @@ WKArrayRef WKUserMediaPermissionRequestAudioDeviceUIDs(WKUserMediaPermissionRequ
     return array;
 }
 
+WKArrayRef WKUserMediaPermissionRequestVideoDeviceLabels(WKUserMediaPermissionRequestRef userMediaPermissionRef)
+{
+    WKMutableArrayRef array = WKMutableArrayCreate();
+#if ENABLE(MEDIA_STREAM)
+    for (auto& label : protect(toImpl(userMediaPermissionRef))->videoDeviceLabels())
+        WKArrayAppendItem(array, toAPI(API::String::create(label).ptr()));
+#endif
+    return array;
+}
+
+WKArrayRef WKUserMediaPermissionRequestAudioDeviceLabels(WKUserMediaPermissionRequestRef userMediaPermissionRef)
+{
+    WKMutableArrayRef array = WKMutableArrayCreate();
+#if ENABLE(MEDIA_STREAM)
+    for (auto& label : protect(toImpl(userMediaPermissionRef))->audioDeviceLabels())
+        WKArrayAppendItem(array, toAPI(API::String::create(label).ptr()));
+#endif
+    return array;
+}
+
 bool WKUserMediaPermissionRequestRequiresCameraCapture(WKUserMediaPermissionRequestRef userMediaPermissionRequestRef)
 {
     return toImpl(userMediaPermissionRequestRef)->requiresVideoCapture();

@@ -610,6 +610,18 @@ void UserMediaPermissionRequestManagerProxy::scheduleNextRejection()
 }
 
 #if ENABLE(MEDIA_STREAM)
+// Lyra: on Windows the embedder offers device menus in its own prompt, so a site granted again in
+// this session gets the devices the user chose there (not only with the WebKit preview prompt).
+static bool usesPreviousDeviceSelection(WebPreferences& preferences)
+{
+#if PLATFORM(WIN)
+    UNUSED_PARAM(preferences);
+    return true;
+#else
+    return preferences.captureDevicePreviewInPromptEnabled();
+#endif
+}
+
 UserMediaPermissionRequestManagerProxy::RequestAction UserMediaPermissionRequestManagerProxy::getRequestAction(const UserMediaPermissionRequestProxy& request)
 {
     bool requestingScreenCapture = request.requestType() == MediaStreamRequest::Type::DisplayMedia || request.requestType() == MediaStreamRequest::Type::DisplayMediaWithAudio;
@@ -811,7 +823,7 @@ void UserMediaPermissionRequestManagerProxy::processUserMediaPermissionValidRequ
     }
 
     // Use the device(s) the user chose before unless the constraints have a better match.
-    if (!currentUserMediaRequest->requiresDisplayCapture() && protect(page->preferences())->captureDevicePreviewInPromptEnabled()) {
+    if (!currentUserMediaRequest->requiresDisplayCapture() && usesPreviousDeviceSelection(protect(page->preferences()))) {
         auto selected = previouslySelectedDeviceUIDs(currentUserMediaRequest->userMediaDocumentSecurityOrigin(), currentUserMediaRequest->topLevelDocumentSecurityOrigin(), currentUserMediaRequest->frameID());
         currentUserMediaRequest->preferDevices(selected, { validDevices.bestMatchingAudioDeviceCount, validDevices.bestMatchingVideoDeviceCount });
     }
@@ -1248,7 +1260,7 @@ void UserMediaPermissionRequestManagerProxy::enumerateMediaDevicesForFrame(Frame
             MediaDeviceHashSalts hashSaltsForRequest = { deviceIDHashSalt, protectedThis->ephemeralDeviceHashSaltForFrame(frameID) };
 
             UserMediaPermissionRequestProxy::DeviceUIDs previouslySelectedDeviceUIDs;
-            if (protect(page->preferences())->captureDevicePreviewInPromptEnabled())
+            if (usesPreviousDeviceSelection(protect(page->preferences())))
                 previouslySelectedDeviceUIDs = protectedThis->previouslySelectedDeviceUIDs(userMediaDocumentOrigin, topLevelDocumentOrigin, frameID);
 
             callCompletionHandler.release();

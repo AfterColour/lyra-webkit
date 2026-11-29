@@ -757,9 +757,20 @@ void RemoteRenderingBackend::releaseMemory()
 }
 
 #if USE(GRAPHICS_LAYER_WC)
-void RemoteRenderingBackend::flush(IPC::Semaphore&& semaphore)
+// Lyra: the web process sends its flush semaphore once instead of with every Flush. Decoding a semaphore
+// opens the sender process and duplicates the handle, which cost about 14% of the GPU process during
+// an animation.
+void RemoteRenderingBackend::setFlushSemaphore(IPC::Semaphore&& semaphore)
 {
-    semaphore.signal();
+    assertIsCurrent(workQueue());
+    m_flushSemaphore = WTF::move(semaphore);
+}
+
+void RemoteRenderingBackend::flush()
+{
+    assertIsCurrent(workQueue());
+    MESSAGE_CHECK(m_flushSemaphore, "Flush without a flush semaphore");
+    m_flushSemaphore->signal();
 }
 #endif
 

@@ -195,7 +195,8 @@ private:
     void releaseImageBufferSet(WebKit::ImageBufferSetIdentifier);
 
 #if USE(GRAPHICS_LAYER_WC)
-    void flush(IPC::Semaphore&&);
+    void setFlushSemaphore(IPC::Semaphore&&);
+    void flush();
 #endif
 
 #if PLATFORM(COCOA)
@@ -230,6 +231,9 @@ private:
     WebCore::ProcessIdentity m_resourceOwner;
     RemoteRenderingBackendIdentifier m_renderingBackendIdentifier;
     RefPtr<WebCore::SharedMemory> m_getPixelBufferSharedMemory;
+#if USE(GRAPHICS_LAYER_WC)
+    std::optional<IPC::Semaphore> m_flushSemaphore;
+#endif
 
     HashMap<WebCore::RenderingResourceIdentifier, IPC::ScopedActiveMessageReceiveQueue<RemoteImageBuffer>> m_remoteImageBuffers WTF_GUARDED_BY_CAPABILITY(workQueue());
 

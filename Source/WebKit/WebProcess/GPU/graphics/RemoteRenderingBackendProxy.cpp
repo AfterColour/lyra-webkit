@@ -278,6 +278,9 @@ void RemoteRenderingBackendProxy::disconnectGPUProcess()
     m_didRenderingUpdateID = { };
     protect(m_connection)->invalidate();
     m_connection = nullptr;
+#if USE(GRAPHICS_LAYER_WC)
+    m_flushSemaphore = nullptr;
+#endif
     m_isResponsive = false;
     m_gpuProcessConnection = nullptr;
     m_gpuProcessIPCConnection = nullptr;
@@ -825,15 +828,30 @@ RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::cachedImageBuffer(co
 // This should take Vector<Ref<ImageBuffer>> as an argument if a RemoteImageBuffer uses own stream connection.
 Function<bool()> RemoteRenderingBackendProxy::flushImageBuffers()
 {
-    IPC::Semaphore flushSemaphore;
-    auto result = send(Messages::RemoteRenderingBackend::Flush(flushSemaphore));
+    // Lyra: one semaphore for all flushes. A new one with every Flush cost a semaphore creation here and,
+    // in the GPU process, OpenProcess() plus DuplicateHandle() to decode it, for every frame.
+    if (!m_flushSemaphore || m_flushSemaphore->isOutOfStep) {
+        // A counting semaphore: the commit queue may wait on a fence after the GPU process already
+        // signalled a later one, and IPC::Semaphore's maximum count of 1 would lose that signal.
+        IPC::Semaphore semaphore { Win32Handle::adopt(::CreateSemaphoreW(nullptr, 0, LONG_MAX, nullptr)) };
+        if (send(Messages::RemoteRenderingBackend::SetFlushSemaphore(semaphore)) != IPC::Error::NoError) {
+            return []() {
+                return false;
+            };
+        }
+        m_flushSemaphore = adoptRef(*new FlushSemaphore(WTF::move(semaphore)));
+    }
+    auto result = send(Messages::RemoteRenderingBackend::Flush());
     if (result != IPC::Error::NoError) {
         return []() {
             return false;
         };
     }
-    return [flushSemaphore = WTF::move(flushSemaphore), timeoutDuration = m_connection->defaultTimeoutDuration()]() mutable {
-        return flushSemaphore.waitFor(timeoutDuration);
+    return [flushSemaphore = m_flushSemaphore, timeoutDuration = m_connection->defaultTimeoutDuration()] {
+        if (flushSemaphore->semaphore.waitFor(timeoutDuration))
+            return true;
+        flushSemaphore->isOutOfStep = true;
+        return false;
     };
 }
 

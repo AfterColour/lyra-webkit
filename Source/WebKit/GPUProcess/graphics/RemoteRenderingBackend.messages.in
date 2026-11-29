@@ -68,7 +68,8 @@ messages -> RemoteRenderingBackend Stream {
     FinalizeRenderingUpdate(WebKit::RenderingUpdateID renderingUpdateID)
 
 #if USE(GRAPHICS_LAYER_WC)
-    Flush(IPC::Semaphore semaphore) NotStreamEncodable
+    SetFlushSemaphore(IPC::Semaphore semaphore) NotStreamEncodable
+    Flush()
 #endif
 
     MoveToSerializedBuffer(WebCore::RenderingResourceIdentifier identifier, WebKit::RemoteSerializedImageBufferIdentifier serializedIdentifier)

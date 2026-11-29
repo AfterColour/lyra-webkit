@@ -272,6 +272,20 @@ private:
     RenderingUpdateID m_renderingUpdateID;
     RenderingUpdateID m_didRenderingUpdateID;
     bool m_isResponsive { true };
+
+#if USE(GRAPHICS_LAYER_WC)
+    // The semaphore the GPU process signals for every Flush, sent to it once per connection.
+    struct FlushSemaphore : ThreadSafeRefCounted<FlushSemaphore> {
+        explicit FlushSemaphore(IPC::Semaphore&& semaphore)
+            : semaphore(WTF::move(semaphore))
+        {
+        }
+        IPC::Semaphore semaphore;
+        // A wait timed out, so a late signal may still arrive and end the next wait early.
+        std::atomic<bool> isOutOfStep { false };
+    };
+    RefPtr<FlushSemaphore> m_flushSemaphore;
+#endif
 };
 
 } // namespace WebKit

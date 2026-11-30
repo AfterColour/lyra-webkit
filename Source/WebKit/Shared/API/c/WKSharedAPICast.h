@@ -901,6 +901,8 @@ inline OptionSet<FindOptions> toFindOptions(WKFindOptions wkFindOptions)
         findOptions.add(FindOptions::ShowFindIndicator);
     if (wkFindOptions & kWKFindOptionsShowHighlight)
         findOptions.add(FindOptions::ShowHighlight);
+    if (wkFindOptions & kWKFindOptionsAtWordEnds)
+        findOptions.add(FindOptions::AtWordEnds);
 
     return findOptions;
 }

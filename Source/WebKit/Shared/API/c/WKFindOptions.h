@@ -40,7 +40,8 @@ enum {
     kWKFindOptionsWrapAround = 1 << 4,
     kWKFindOptionsShowOverlay = 1 << 5,
     kWKFindOptionsShowFindIndicator = 1 << 6,
-    kWKFindOptionsShowHighlight = 1 << 7
+    kWKFindOptionsShowHighlight = 1 << 7,
+    kWKFindOptionsAtWordEnds = 1 << 8
 };
 typedef uint32_t WKFindOptions;
 

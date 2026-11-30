@@ -68,6 +68,9 @@ private:
     WeakPtr<WebPage> m_page;
     WeakPtr<WebCore::SpeechSynthesisClientObserver> m_observer;
     Vector<Ref<WebCore::PlatformSpeechSynthesisVoice>> m_voices;
+    // Each speak() and cancel() starts a new generation. The UI process answers "finished" without
+    // saying for which utterance, so a cancelled utterance's late answer must not end the next one.
+    uint64_t m_speakGeneration { 0 };
 };
 
 } // namespace WebKit

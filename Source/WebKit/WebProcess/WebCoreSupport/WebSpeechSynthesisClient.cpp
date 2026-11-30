@@ -84,17 +84,18 @@ void WebSpeechSynthesisClient::resetState()
 
 void WebSpeechSynthesisClient::speak(RefPtr<WebCore::PlatformSpeechSynthesisUtterance> utterance)
 {
-    CompletionHandler<void()> startedCompletionHandler = [weakThis = WeakPtr { *this }]() mutable {
+    const uint64_t generation = ++m_speakGeneration;
+    CompletionHandler<void()> startedCompletionHandler = [weakThis = WeakPtr { *this }, generation]() mutable {
         RefPtr protectedThis = weakThis.get();
-        if (!protectedThis)
+        if (!protectedThis || protectedThis->m_speakGeneration != generation)
             return;
         if (RefPtr observer = protectedThis->corePageObserver())
             observer->didStartSpeaking();
     };
 
-    CompletionHandler<void()> finishedCompletionHandler = [weakThis = WeakPtr { *this }]() mutable {
+    CompletionHandler<void()> finishedCompletionHandler = [weakThis = WeakPtr { *this }, generation]() mutable {
         RefPtr protectedThis = weakThis.get();
-        if (!protectedThis)
+        if (!protectedThis || protectedThis->m_speakGeneration != generation)
             return;
         if (RefPtr observer = protectedThis->corePageObserver())
             observer->didFinishSpeaking();
@@ -117,6 +118,7 @@ void WebSpeechSynthesisClient::speak(RefPtr<WebCore::PlatformSpeechSynthesisUtte
 
 void WebSpeechSynthesisClient::cancel()
 {
+    ++m_speakGeneration;                     // (WebCore ends the current utterance itself)
     if (RefPtr page = m_page.get())
         page->send(Messages::WebPageProxy::SpeechSynthesisCancel());
 }

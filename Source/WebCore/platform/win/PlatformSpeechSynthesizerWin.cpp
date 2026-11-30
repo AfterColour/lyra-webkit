@@ -72,6 +72,13 @@ private:
     HashMap<String, COMPtr<ISpObjectToken>> m_tokens;
     RefPtr<PlatformSpeechSynthesisUtterance> m_utterance;
     ULONG m_stream { 0 };            // the stream of m_utterance; 0: none
+    // SAPI numbers streams per queue, so after a purge the next utterance can get the number of
+    // the purged one, whose late events would then end it. Each utterance's XML therefore starts
+    // and ends with a bookmark of its own number: 2 * m_mark and 2 * m_mark + 1.
+    long m_mark { 0 };
+    bool m_heardStart { false };     // the start bookmark of m_utterance came
+    bool m_startSent { false };
+    bool m_bookmarks { false };      // the voice reports bookmarks (else streams have to do)
     bool m_paused { false };
     size_t m_prefixLength { 0 };     // the XML put before the text
     Vector<unsigned> m_textIndex;    // per character of the escaped text: its index in the utterance
@@ -88,7 +95,7 @@ SapiSpeechWrapper::SapiSpeechWrapper(const PlatformSpeechSynthesizer& synthesize
         return;
     }
     const ULONGLONG interest = SPFEI(SPEI_START_INPUT_STREAM) | SPFEI(SPEI_END_INPUT_STREAM)
-        | SPFEI(SPEI_WORD_BOUNDARY) | SPFEI(SPEI_SENTENCE_BOUNDARY);
+        | SPFEI(SPEI_TTS_BOOKMARK) | SPFEI(SPEI_WORD_BOUNDARY) | SPFEI(SPEI_SENTENCE_BOUNDARY);
     m_voice->SetInterest(interest, interest);
     m_voice->SetNotifyCallbackFunction(&SapiSpeechWrapper::notify, 0, reinterpret_cast<LPARAM>(this));
 }
@@ -197,7 +204,8 @@ void SapiSpeechWrapper::speakUtterance(RefPtr<PlatformSpeechSynthesisUtterance>&
     // The text as SAPI XML, for the pitch (-10..10; the page's 0..2 with 1 normal): escaped, and
     // each character of it mapped to the utterance's for the word boundary events.
     const long pitch = std::lround(std::clamp((utterance->pitch() - 1.0f) * 10.0f, -10.0f, 10.0f));
-    const String prefix = makeString("<pitch absmiddle=\""_s, pitch, "\">"_s);
+    m_mark = m_mark >= 0x3FFFFFFF ? 1 : m_mark + 1;
+    const String prefix = makeString("<bookmark mark=\""_s, 2 * m_mark, "\"/><pitch absmiddle=\""_s, pitch, "\">"_s);
     StringBuilder xml;
     xml.append(prefix);
     m_prefixLength = prefix.length();
@@ -223,10 +231,12 @@ void SapiSpeechWrapper::speakUtterance(RefPtr<PlatformSpeechSynthesisUtterance>&
         }
     }
     m_textIndex.append(text.length());
-    xml.append("</pitch>"_s);
+    xml.append("</pitch><bookmark mark=\""_s, 2 * m_mark + 1, "\"/>"_s);
 
     m_utterance = WTF::move(utterance);
     m_paused = false;
+    m_heardStart = false;
+    m_startSent = false;
     ULONG stream = 0;
     const String spoken = xml.toString();
     if (FAILED(m_voice->Speak(spoken.wideCharacters().span().data(), SPF_ASYNC | SPF_IS_XML | SPF_PURGEBEFORESPEAK, &stream))) {
@@ -302,13 +312,29 @@ void SapiSpeechWrapper::handleEvents()
             reinterpret_cast<IUnknown*>(event.lParam)->Release();
         else if ((event.elParamType == SPET_LPARAM_IS_POINTER || event.elParamType == SPET_LPARAM_IS_STRING) && event.lParam)
             CoTaskMemFree(reinterpret_cast<void*>(event.lParam));
-        if (!m_utterance || stream != m_stream)
+        if (!m_utterance)
             continue;
         RefPtr client = m_platformSynthesizer.client();
+        if (kind == SPEI_TTS_BOOKMARK) {             // (wParam: the mark as a number)
+            m_bookmarks = true;
+            if (static_cast<long>(length) == 2 * m_mark) {
+                m_heardStart = true;
+                if (client && !m_startSent) {
+                    m_startSent = true;
+                    client->didStartSpeaking(*m_utterance);
+                }
+            } else if (static_cast<long>(length) == 2 * m_mark + 1 && m_heardStart)
+                finish(false);
+            continue;
+        }
+        if (stream != m_stream || (m_bookmarks && !m_heardStart))
+            continue;
         switch (kind) {
         case SPEI_START_INPUT_STREAM:
-            if (client)
+            if (client && !m_startSent) {
+                m_startSent = true;
                 client->didStartSpeaking(*m_utterance);
+            }
             break;
         case SPEI_END_INPUT_STREAM:
             finish(false);

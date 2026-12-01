@@ -53,6 +53,9 @@ struct GPUProcessConnectionParameters {
     String applicationBundleIdentifier;
 #endif
     std::optional<GPUProcessMediaCodecCapabilities> mediaCodecCapabilities;
+#if OS(WINDOWS)
+    uint32_t sandboxedWebProcessID { 0 }; // Zero when the web process is not sandboxed.
+#endif
 };
 
 }; // namespace WebKit

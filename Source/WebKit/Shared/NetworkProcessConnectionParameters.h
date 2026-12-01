@@ -48,6 +48,9 @@ struct NetworkProcessConnectionParameters {
     std::optional<HashSet<WebCore::RegistrableDomain>> hostedDomains;
     HashMap<WebCore::PageIdentifier, Vector<String>> corsDisablingPatternsPerPage;
     ProcessCrossOriginIsolation crossOriginIsolation { ProcessCrossOriginIsolation::None };
+#if OS(WINDOWS)
+    uint32_t sandboxedWebProcessID { 0 }; // Zero when the web process is not sandboxed.
+#endif
 };
 
 } // namespace WebKit

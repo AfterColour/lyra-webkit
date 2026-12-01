@@ -100,6 +100,17 @@ public:
 #endif
     void reserve(size_t);
 
+#if OS(WINDOWS)
+    // Where each Win32Handle::IPCData sits in the buffer, so that a connection to a sandboxed
+    // process can move the handles into it before sending (see Connection::sendOutgoingMessage).
+    struct Win32HandleLocation {
+        size_t handleOffset;
+        size_t processIDOffset;
+    };
+    void addWin32HandleLocation(Win32HandleLocation location) { m_win32HandleLocations.append(location); }
+    std::span<const Win32HandleLocation> win32HandleLocations() const LIFETIME_BOUND { return m_win32HandleLocations.span(); }
+#endif
+
 #if PLATFORM(COCOA)
     static constexpr size_t maximumInlineBodySize = 4096;
 
@@ -127,6 +138,9 @@ private:
     uint64_t m_destinationID;
 
     Vector<Attachment> m_attachments;
+#if OS(WINDOWS)
+    Vector<Win32HandleLocation> m_win32HandleLocations;
+#endif
 
     size_t m_bufferSize { 0 };
 #if PLATFORM(COCOA)

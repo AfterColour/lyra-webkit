@@ -36,6 +36,9 @@
     String applicationBundleIdentifier;
 #endif
     std::optional<WebKit::GPUProcessMediaCodecCapabilities> mediaCodecCapabilities;
+#if OS(WINDOWS)
+    uint32_t sandboxedWebProcessID;
+#endif
 };
 
 #endif

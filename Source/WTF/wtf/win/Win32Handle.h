@@ -56,6 +56,12 @@ public:
     WTF_EXPORT_PRIVATE IPCData toIPCData();
     WTF_EXPORT_PRIVATE static Win32Handle createFromIPCData(IPCData&&);
 
+    // A process ID of zero in IPCData means the sender already moved the handle into this
+    // process. Only sandboxed (low integrity) processes are sent handles that way, because
+    // they cannot open other processes to take handles out of them.
+    static constexpr DWORD alreadyInReceiverProcessID = 0;
+    WTF_EXPORT_PRIVATE static bool currentProcessIsSandboxed();
+
 private:
     explicit Win32Handle(HANDLE);
 

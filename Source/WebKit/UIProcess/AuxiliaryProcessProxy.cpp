@@ -453,6 +453,10 @@ void AuxiliaryProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::C
     auto addResult = connectionToProcessMap().add(m_connection->uniqueID(), *this);
     ASSERT_UNUSED(addResult, addResult.isNewEntry);
 
+#if PLATFORM(WIN)
+    if (launcher && launcher->isSandboxed())
+        connection->setSandboxedPeerProcess(launcher->processHandle());
+#endif
     connectionWillOpen(*connection);
     connection->open(*this);
     connection->setOutgoingMessageQueueIsGrowingLargeCallback([weakThis = WeakPtr { *this }] {

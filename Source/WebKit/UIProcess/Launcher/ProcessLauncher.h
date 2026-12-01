@@ -148,6 +148,11 @@ public:
 
     bool isLaunching() const { return m_isLaunching; }
     ProcessID processID() const { return m_processID; }
+#if PLATFORM(WIN)
+    // Whether the process runs at low integrity in a job (see ProcessLauncherWin.cpp).
+    bool isSandboxed() const { return m_isSandboxed; }
+    WTF::Win32Handle processHandle() const { return WTF::Win32Handle { m_hProcess }; }
+#endif
 
     void terminateProcess(const String& reason = { });
     void invalidate();
@@ -190,6 +195,8 @@ private:
 
 #if PLATFORM(WIN)
     WTF::Win32Handle m_hProcess;
+    WTF::Win32Handle m_job;
+    bool m_isSandboxed { false };
 #endif
 
     const LaunchOptions m_launchOptions;

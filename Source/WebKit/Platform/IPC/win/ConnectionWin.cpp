@@ -28,6 +28,7 @@
 
 #include "Decoder.h"
 #include "Encoder.h"
+#include "GeneratedSerializers.h"
 #include "IPCUtilities.h"
 #include <wtf/ArgumentCoder.h>
 #include <wtf/CryptographicallyRandomNumber.h>
@@ -38,6 +39,38 @@ namespace IPC {
 
 // FIXME: Rename this or use a different constant on windows.
 static const size_t inlineMessageMaxSize = 4096;
+
+void ArgumentCoder<Win32Handle>::encode(Encoder& encoder, Win32Handle&& instance)
+{
+    auto data = instance.toIPCData();
+    encoder << data.handle;
+    size_t handleOffset = encoder.span().size() - sizeof(data.handle);
+    encoder << data.processID;
+    size_t processIDOffset = encoder.span().size() - sizeof(data.processID);
+    encoder.addWin32HandleLocation({ handleOffset, processIDOffset });
+}
+
+// The receiver of a handle normally opens the sending process and duplicates the handle out of
+// it. A sandboxed receiver cannot do that, so the handles are moved into it before sending.
+static void moveHandlesIntoProcess(Encoder& encoder, HANDLE process)
+{
+    auto buffer = encoder.mutableSpan();
+    for (auto& location : encoder.win32HandleLocations()) {
+        uintptr_t value;
+        DWORD processID;
+        memcpySpan(asMutableByteSpan(value), buffer.subspan(location.handleOffset, sizeof(value)));
+        memcpySpan(asMutableByteSpan(processID), buffer.subspan(location.processIDOffset, sizeof(processID)));
+        if (processID != ::GetCurrentProcessId())
+            continue;
+        HANDLE moved = INVALID_HANDLE_VALUE;
+        if (!::DuplicateHandle(::GetCurrentProcess(), reinterpret_cast<HANDLE>(value), process, &moved, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
+            moved = INVALID_HANDLE_VALUE;
+        value = reinterpret_cast<uintptr_t>(moved);
+        processID = Win32Handle::alreadyInReceiverProcessID;
+        memcpySpan(buffer.subspan(location.handleOffset, sizeof(value)), asByteSpan(value));
+        memcpySpan(buffer.subspan(location.processIDOffset, sizeof(processID)), asByteSpan(processID));
+    }
+}
 
 bool createServerAndClientIdentifiers(HANDLE& serverIdentifier, HANDLE& clientIdentifier)
 {
@@ -69,6 +102,16 @@ bool createServerAndClientIdentifiers(HANDLE& serverIdentifier, HANDLE& clientId
     }
 
     return true;
+}
+
+void Connection::setSandboxedPeerProcessID(uint32_t processID)
+{
+    if (!processID)
+        return;
+    if (HANDLE process = ::OpenProcess(PROCESS_DUP_HANDLE, FALSE, processID))
+        m_sandboxedPeerProcess = Win32Handle::adopt(process);
+    else
+        LOG_ERROR("Cannot open sandboxed process %u to send it handles", processID);
 }
 
 void Connection::platformInitialize(Identifier&& identifier)
@@ -298,6 +341,9 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
     // Just bail if the handle has been closed.
     if (m_connectionPipe == INVALID_HANDLE_VALUE)
         return false;
+
+    if (m_sandboxedPeerProcess)
+        moveHandlesIntoProcess(encoder.get(), m_sandboxedPeerProcess.get());
 
     // We put the message ID last.
     encoder.get() << 0;

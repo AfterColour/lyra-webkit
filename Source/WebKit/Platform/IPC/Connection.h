@@ -410,6 +410,12 @@ public:
     std::optional<audit_token_t> getAuditToken();
     pid_t remoteProcessID() const;
 #endif
+#if OS(WINDOWS)
+    // A sandboxed process cannot open its peers to take handles out of them, so handles sent to
+    // it are moved into it here. The handle needs PROCESS_DUP_HANDLE. Call before open().
+    void setSandboxedPeerProcess(Win32Handle&& process) { m_sandboxedPeerProcess = WTF::move(process); }
+    void setSandboxedPeerProcessID(uint32_t); // Zero means the peer is not sandboxed.
+#endif
 
 #if USE(GLIB)
     void sendCredentials() const;
@@ -996,6 +1002,7 @@ private:
     std::unique_ptr<Encoder> m_pendingWriteEncoder;
     EventListener m_writeListener;
     HANDLE m_connectionPipe { INVALID_HANDLE_VALUE };
+    Win32Handle m_sandboxedPeerProcess;
 #endif
 
 #if ENABLE(IPC_TESTING_API)

@@ -66,6 +66,11 @@
 #include "WebKitAudioSinkGStreamer.h"
 #include "WebKitWebSourceGStreamer.h"
 
+#if OS(WINDOWS)
+#include <shlobj.h>
+#include <wtf/win/Win32Handle.h>
+#endif
+
 #if ENABLE(MEDIA_STREAM)
 #include "GStreamerMediaStreamSource.h"
 #include "MediaStreamPrivate.h"
@@ -3027,11 +3032,32 @@ void MediaPlayerPrivateGStreamer::configureDownloadBuffer(GstElement* element)
     auto mediaDiskCachePath = GMallocString::unsafeAdoptFromUTF8(g_strdup(std::getenv("WPE_SHELL_MEDIA_DISK_CACHE_PATH")));
     if (mediaDiskCachePath.isEmpty())
         mediaDiskCachePath = gBuildFilename(G_DIR_SEPARATOR_S, "var", "tmp");
+#elif OS(WINDOWS)
+    // There is no /var/tmp. A sandboxed (low integrity) web process can only write under LocalLow.
+    GMallocString mediaDiskCachePath;
+    if (WTF::Win32Handle::currentProcessIsSandboxed()) {
+        PWSTR localLow = nullptr;
+        if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, nullptr, &localLow))) {
+            GUniquePtr<char> localLowUTF8(g_utf16_to_utf8(reinterpret_cast<const gunichar2*>(localLow), -1, nullptr, nullptr, nullptr));
+            if (localLowUTF8) {
+                mediaDiskCachePath = gBuildFilename(localLowUTF8.get(), "WebKit", "MediaCache");
+                g_mkdir_with_parents(mediaDiskCachePath.utf8(), 0700);
+            }
+        }
+        ::CoTaskMemFree(localLow);
+    }
+    if (mediaDiskCachePath.isEmpty())
+        mediaDiskCachePath = GMallocString::unsafeAdoptFromUTF8(g_strdup(g_get_tmp_dir()));
 #else
     auto mediaDiskCachePath = gBuildFilename(G_DIR_SEPARATOR_S, "var", "tmp");
 #endif
 
+#if OS(WINDOWS)
+    // The path already starts with a drive letter.
+    auto newDownloadTemplate = gBuildFilename(mediaDiskCachePath, "WebKit-Media-XXXXXX");
+#else
     auto newDownloadTemplate = gBuildFilename(G_DIR_SEPARATOR_S, mediaDiskCachePath, "WebKit-Media-XXXXXX");
+#endif
     g_object_set(element, "temp-template", newDownloadTemplate.utf8(), nullptr);
     GST_DEBUG_OBJECT(pipeline(), "Reconfigured file download template from '%s' to '%s'", oldDownloadTemplate.get(), newDownloadTemplate.utf8());
 

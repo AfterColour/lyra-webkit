@@ -364,6 +364,9 @@ GPUConnectionToWebProcess::GPUConnectionToWebProcess(GPUProcess& gpuProcess, Web
     // reply from the GPU process, which would be unsafe.
     Ref connection = m_connection;
     connection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
+#if OS(WINDOWS)
+    connection->setSandboxedPeerProcessID(parameters.sandboxedWebProcessID);
+#endif
     connection->open(*this);
 
     auto capabilities = parameters.mediaCodecCapabilities.value_or(GPUProcessMediaCodecCapabilities {

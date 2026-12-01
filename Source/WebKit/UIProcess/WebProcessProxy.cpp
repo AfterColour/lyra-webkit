@@ -1581,6 +1581,9 @@ void WebProcessProxy::createGPUProcessConnection(GPUProcessConnectionIdentifier 
     parameters.ignoreInvalidMessageForTesting = ignoreInvalidMessageForTesting();
 #endif
     parameters.isLockdownModeEnabled = lockdownMode() == WebProcessProxy::LockdownMode::Enabled;
+#if OS(WINDOWS)
+    parameters.sandboxedWebProcessID = isSandboxed() ? static_cast<uint32_t>(processID()) : 0;
+#endif
 #if HAVE(AUDIT_TOKEN)
     parameters.presentingApplicationAuditTokens = presentingApplicationAuditTokens();
 #endif

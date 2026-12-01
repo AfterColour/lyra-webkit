@@ -94,6 +94,27 @@ Win32Handle::IPCData Win32Handle::toIPCData()
     return { reinterpret_cast<uintptr_t>(leak()), GetCurrentProcessId() };
 }
 
+bool Win32Handle::currentProcessIsSandboxed()
+{
+    static const bool isSandboxed = [] {
+        HANDLE token;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+            return false;
+        alignas(TOKEN_MANDATORY_LABEL) BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+        DWORD size = 0;
+        bool lowIntegrity = false;
+        if (::GetTokenInformation(token, TokenIntegrityLevel, buffer, sizeof(buffer), &size)) {
+            auto* label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buffer);
+            auto* subAuthorityCount = ::GetSidSubAuthorityCount(label->Label.Sid);
+            DWORD level = *::GetSidSubAuthority(label->Label.Sid, *subAuthorityCount - 1);
+            lowIntegrity = level < SECURITY_MANDATORY_MEDIUM_RID;
+        }
+        ::CloseHandle(token);
+        return lowIntegrity;
+    }();
+    return isSandboxed;
+}
+
 Win32Handle Win32Handle::createFromIPCData(IPCData&& data)
 {
     auto isValidHandle = [] (HANDLE h) {
@@ -106,6 +127,13 @@ Win32Handle Win32Handle::createFromIPCData(IPCData&& data)
     auto handle = reinterpret_cast<HANDLE>(data.handle);
     if (!isValidHandle(handle))
         return { };
+    if (data.processID == alreadyInReceiverProcessID) {
+        // Accepting a bare handle value would let a sender name any handle the receiver
+        // already owns, so only sandboxed processes, which get handles this way, take it.
+        if (!currentProcessIsSandboxed())
+            return { };
+        return Win32Handle::adopt(handle);
+    }
     auto sourceProcess = Win32Handle::adopt(OpenProcess(PROCESS_DUP_HANDLE, FALSE, data.processID));
     if (!sourceProcess)
         return { };

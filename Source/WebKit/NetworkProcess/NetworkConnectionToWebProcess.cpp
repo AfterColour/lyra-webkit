@@ -183,6 +183,9 @@ NetworkConnectionToWebProcess::NetworkConnectionToWebProcess(WebCore::ProcessIde
     // reply from the Network process, which would be unsafe.
     Ref protectedConnection = m_connection;
     protectedConnection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
+#if OS(WINDOWS)
+    protectedConnection->setSandboxedPeerProcessID(parameters.sandboxedWebProcessID);
+#endif
     protectedConnection->open(*this);
 #if USE(RUNNINGBOARD)
     protectedConnection->setOutgoingMessageQueueIsGrowingLargeCallback([weakThis = WeakPtr { *this }] {

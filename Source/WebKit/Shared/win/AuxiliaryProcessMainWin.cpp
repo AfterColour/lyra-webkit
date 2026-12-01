@@ -38,6 +38,9 @@ AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon() = default;
 void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationParameters&)
 {
     WTF::disableCRTDebugAssertDialog();
+    // DLLs loaded by name come from the application's folder and System32 only: not from the
+    // current directory or PATH, where a planted DLL could be picked up.
+    ::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 }
 
 bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)

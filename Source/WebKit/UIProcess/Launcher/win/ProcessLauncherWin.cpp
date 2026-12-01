@@ -95,12 +95,41 @@ void ProcessLauncher::launchProcess()
 
     auto commandLine = commandLineBuilder.toString().wideCharacters();
 
-    STARTUPINFO startupInfo { };
-    startupInfo.cb = sizeof(startupInfo);
-    startupInfo.dwFlags = STARTF_USESHOWWINDOW;
-    startupInfo.wShowWindow = SW_HIDE;
+    STARTUPINFOEX startupInfo { };
+    startupInfo.StartupInfo.cb = sizeof(startupInfo);
+    startupInfo.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+    startupInfo.StartupInfo.wShowWindow = SW_HIDE;
+
+    // The child inherits only its end of the connection, not every inheritable handle the
+    // embedder happens to have open, and starts with these mitigations:
+    // - no DLLs from network shares or with a low integrity label,
+    // - no legacy extension points (AppInit DLLs, global window hooks, Winsock LSPs),
+    // - termination on heap corruption,
+    // - in the network process, which runs no JIT, no dynamic code.
+    // (Network shares stay allowed when WebKit itself was installed on one.)
+    DWORD64 mitigations = PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON
+        | PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON
+        | PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON;
+    if (!::PathIsNetworkPath(pathStr))
+        mitigations |= PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON;
+    if (m_launchOptions.processType == ProcessLauncher::ProcessType::Network)
+        mitigations |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
+    HANDLE inheritedHandles[] = { clientIdentifier };
+
+    SIZE_T attributeListSize = 0;
+    ::InitializeProcThreadAttributeList(nullptr, 2, 0, &attributeListSize);
+    Vector<uint8_t> attributeListStorage(attributeListSize);
+    auto attributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeListStorage.mutableSpan().data());
+    bool haveAttributes = ::InitializeProcThreadAttributeList(attributeList, 2, 0, &attributeListSize)
+        && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)
+        && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof(mitigations), nullptr, nullptr);
+    if (haveAttributes)
+        startupInfo.lpAttributeList = attributeList;
+
     PROCESS_INFORMATION processInformation { };
-    BOOL result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, 0, 0, 0, &startupInfo, &processInformation);
+    BOOL result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, haveAttributes ? EXTENDED_STARTUPINFO_PRESENT : 0, 0, 0, &startupInfo.StartupInfo, &processInformation);
+    if (haveAttributes)
+        ::DeleteProcThreadAttributeList(attributeList);
 
     // We can now close the client identifier handle.
     ::CloseHandle(clientIdentifier);

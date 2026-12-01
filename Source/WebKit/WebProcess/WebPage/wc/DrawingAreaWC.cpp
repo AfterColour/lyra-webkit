@@ -51,7 +51,15 @@
 #include <windows.h>
 #endif
 #include <WebCore/LocalFrame.h>
+#include <WebCore/LocalFrameInlines.h>
 #include <WebCore/LocalFrameView.h>
+#include <WebCore/ColorConversion.h>
+#include <WebCore/ContainerNodeInlines.h>
+#include <WebCore/Document.h>
+#include <WebCore/Element.h>
+#include <WebCore/RenderElement.h>
+#include <WebCore/StyleComputedStyle+GettersInlines.h>
+#include <WebCore/StyleFilter.h>
 #include <WebCore/Page.h>
 #include <WebCore/Settings.h>
 #if ENABLE(SCROLLING_THREAD)
@@ -65,6 +73,37 @@
 #include <wtf/text/MakeString.h>
 
 namespace WebKit {
+
+#if ENABLE(SCROLLING_THREAD)
+// The scene's background shows where a layer has no tile yet (a fast scroll on the scrolling
+// thread). With a filter on the root element (a forced dark theme inverts the page this way),
+// the page is seen through that filter, so its background must be too, or unpainted parts of
+// a dark page flash in the original light colour.
+static WebCore::Color colorThroughRootFilter(WebCore::LocalFrameView& frameView, const WebCore::Color& color)
+{
+    RefPtr document = frameView.frame().document();
+    RefPtr root = document ? document->documentElement() : nullptr;
+    CheckedPtr renderer = root ? root->renderer() : nullptr;
+    if (!renderer || !color.isValid())
+        return color;
+    auto& filter = renderer->style().filter();
+    if (filter.isNone())
+        return color;
+    auto components = color.toColorTypeLossy<WebCore::SRGBA<float>>();
+    for (auto& value : filter) {
+        bool transformed = WTF::switchOn(value, [&](const auto& function) {
+            if constexpr (requires { function->transformColor(components); })
+                return function->transformColor(components);
+            else
+                return false;
+        });
+        if (!transformed)
+            return color;
+    }
+    return WebCore::convertColor<WebCore::SRGBA<uint8_t>>(components);
+}
+#endif
+
 using namespace WebCore;
 
 DrawingAreaWC::DrawingAreaWC(WebPage& webPage, const WebPageCreationParameters& parameters)
@@ -444,6 +483,7 @@ void DrawingAreaWC::sendUpdateAC()
             auto color = frameView->documentBackgroundColor();
             if (!color.isVisible())
                 color = frameView->baseBackgroundColor();
+            color = colorThroughRootFilter(*frameView, color);
             m_updateInfo.backgroundColor = color;
         }
 #endif

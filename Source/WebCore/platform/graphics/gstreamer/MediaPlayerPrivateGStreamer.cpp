@@ -4536,8 +4536,13 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
             return;
         m_drawTimer.startOneShot(0_s);
         {
+            // The wait is bounded: the main thread can itself be blocked on this sink, for instance
+            // when playsink reconfigures on a state change it requests, and cancelRepaint() does not
+            // run on that path. The sample stays in m_sample and is painted when the timer fires.
             MEDIA_TRACE_TIME("sink waits for main thread");
-            m_drawCondition.wait(m_drawLock);
+            static constexpr Seconds maximumDrawWait = 200_ms;
+            if (!m_drawCondition.waitFor(m_drawLock, maximumDrawWait))
+                GST_DEBUG_OBJECT(pipeline(), "Main thread did not draw within %.0f ms, not waiting any longer", maximumDrawWait.milliseconds());
         }
         return;
     }

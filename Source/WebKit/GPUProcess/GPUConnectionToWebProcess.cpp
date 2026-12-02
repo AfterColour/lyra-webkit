@@ -782,6 +782,9 @@ void GPUConnectionToWebProcess::createRenderingBackend(RemoteRenderingBackendIde
 #if ENABLE(IPC_TESTING_API)
     params.ignoreInvalidMessageForTesting = connection().ignoreInvalidMessageForTesting();
 #endif
+#if OS(WINDOWS)
+    params.sandboxedPeerProcess = Win32Handle { connection().sandboxedPeerProcess() };
+#endif
     auto streamConnection = IPC::StreamServerConnection::tryCreate(WTF::move(connectionHandle), params);
     MESSAGE_CHECK(streamConnection);
 
@@ -818,6 +821,9 @@ void GPUConnectionToWebProcess::createGraphicsContextGL(RemoteGraphicsContextGLI
     IPC::StreamServerConnectionParameters params;
 #if ENABLE(IPC_TESTING_API)
     params.ignoreInvalidMessageForTesting = connection().ignoreInvalidMessageForTesting();
+#endif
+#if OS(WINDOWS)
+    params.sandboxedPeerProcess = Win32Handle { connection().sandboxedPeerProcess() };
 #endif
     auto streamConnection = IPC::StreamServerConnection::tryCreate(WTF::move(connectionHandle), params);
     MESSAGE_CHECK(streamConnection);
@@ -880,6 +886,9 @@ void GPUConnectionToWebProcess::createGPU(RemoteGPUIdentifier identifier, Remote
     IPC::StreamServerConnectionParameters params;
 #if ENABLE(IPC_TESTING_API)
     params.ignoreInvalidMessageForTesting = connection().ignoreInvalidMessageForTesting();
+#endif
+#if OS(WINDOWS)
+    params.sandboxedPeerProcess = Win32Handle { connection().sandboxedPeerProcess() };
 #endif
     auto streamConnection = IPC::StreamServerConnection::tryCreate(WTF::move(connectionHandle), params);
     MESSAGE_CHECK(streamConnection);

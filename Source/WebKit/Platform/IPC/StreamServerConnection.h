@@ -61,6 +61,9 @@ struct StreamServerConnectionParameters {
 #if ENABLE(IPC_TESTING_API)
     bool ignoreInvalidMessageForTesting { false };
 #endif
+#if OS(WINDOWS)
+    Win32Handle sandboxedPeerProcess; // Null when the client is not sandboxed. See Connection::setSandboxedPeerProcess.
+#endif
 };
 
 class StreamServerConnectionClient : public StreamMessageReceiver, public CanMakeThreadSafeCheckedPtr<StreamServerConnectionClient> {

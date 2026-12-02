@@ -372,6 +372,24 @@ static bool isFeedWithNestedProtocolInHTTPFamily(const URL& url)
         || startsWithLettersIgnoringASCIICase(string, "feedsearch:https:"_s);
 }
 
+#if !PLATFORM(IOS_FAMILY) && !ENABLE(BUBBLEWRAP_SANDBOX)
+static bool filesHaveSameVolume(const String& pathA, const String& pathB)
+{
+#if OS(WINDOWS)
+    // FileSystem::filesHaveSameVolume opens both files, which the sandboxed web process may not
+    // do: file: pages lost their local images. The drive letters tell as much.
+    auto drive = [](const String& path) -> char16_t {
+        if (path.length() < 3 || !isASCIIAlpha(path[0]) || path[1] != ':' || (path[2] != '/' && path[2] != '\\'))
+            return 0;
+        return toASCIILower(path[0]);
+    };
+    if (auto driveA = drive(pathA))
+        return driveA == drive(pathB);
+#endif
+    return FileSystem::filesHaveSameVolume(pathA, pathB);
+}
+#endif
+
 bool SecurityOrigin::canDisplay(const URL& url, const OriginAccessPatterns& patterns) const
 {
     ASSERT(!isInNetworkProcess());
@@ -386,7 +404,7 @@ bool SecurityOrigin::canDisplay(const URL& url, const OriginAccessPatterns& patt
         return true;
 
 #if !PLATFORM(IOS_FAMILY) && !ENABLE(BUBBLEWRAP_SANDBOX)
-    if (m_data.protocol() == "file"_s && url.protocolIsFile() && !FileSystem::filesHaveSameVolume(m_filePath, url.fileSystemPath()))
+    if (m_data.protocol() == "file"_s && url.protocolIsFile() && !filesHaveSameVolume(m_filePath, url.fileSystemPath()))
         return false;
 #endif
 

@@ -414,6 +414,7 @@ public:
     // A sandboxed process cannot open its peers to take handles out of them, so handles sent to
     // it are moved into it here. The handle needs PROCESS_DUP_HANDLE. Call before open().
     void setSandboxedPeerProcess(Win32Handle&& process) { m_sandboxedPeerProcess = WTF::move(process); }
+    const Win32Handle& sandboxedPeerProcess() const LIFETIME_BOUND { return m_sandboxedPeerProcess; }
     void setSandboxedPeerProcessID(uint32_t); // Zero means the peer is not sandboxed.
 #endif
 

@@ -49,6 +49,12 @@ RefPtr<StreamServerConnection> StreamServerConnection::tryCreate(Handle&& handle
     if (params.ignoreInvalidMessageForTesting)
         connection->setIgnoreInvalidMessageForTesting();
 #endif
+#if OS(WINDOWS)
+    // This connection carries handles of its own to the client: the work queue's wake up
+    // semaphore first of all, without which the server misses the client's messages.
+    if (params.sandboxedPeerProcess)
+        connection->setSandboxedPeerProcess(Win32Handle { params.sandboxedPeerProcess });
+#endif
 
     return adoptRef(*new StreamServerConnection(WTF::move(connection), WTF::move(*buffer), WTF::move(handle.clientWaitSignal)));
 }

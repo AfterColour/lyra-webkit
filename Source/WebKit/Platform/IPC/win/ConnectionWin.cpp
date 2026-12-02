@@ -72,24 +72,50 @@ static void moveHandlesIntoProcess(Encoder& encoder, HANDLE process)
     }
 }
 
+// The pipe gets the process token's default DACL instead of the named pipe default, which
+// names the user as owner and lets Everyone read. In the sandboxed web process the default
+// DACL also names RESTRICTED, which its restricted token needs to open the pipe it created.
+static Vector<uint8_t> defaultDacl()
+{
+    HANDLE token;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+        return { };
+    DWORD size = 0;
+    ::GetTokenInformation(token, TokenDefaultDacl, nullptr, 0, &size);
+    Vector<uint8_t> buffer(size);
+    if (!size || !::GetTokenInformation(token, TokenDefaultDacl, buffer.mutableSpan().data(), size, &size))
+        buffer = { };
+    ::CloseHandle(token);
+    return buffer;
+}
+
 bool createServerAndClientIdentifiers(HANDLE& serverIdentifier, HANDLE& clientIdentifier)
 {
     String pipeName;
+
+    auto dacl = defaultDacl();
+    SECURITY_DESCRIPTOR descriptor;
+    SECURITY_ATTRIBUTES attributes { sizeof(attributes), nullptr, FALSE };
+    if (!dacl.isEmpty()) {
+        auto* acl = reinterpret_cast<TOKEN_DEFAULT_DACL*>(dacl.mutableSpan().data())->DefaultDacl;
+        if (acl && ::InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) && ::SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE))
+            attributes.lpSecurityDescriptor = &descriptor;
+    }
 
     do {
         pipeName = makeString("\\\\.\\pipe\\com.apple.WebKit."_s, hex(cryptographicallyRandomNumber<unsigned>()));
 
         serverIdentifier = ::CreateNamedPipe(pipeName.wideCharacters().span().data(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, inlineMessageMaxSize, inlineMessageMaxSize,
-            0, 0);
-    } while (!serverIdentifier && ::GetLastError() == ERROR_PIPE_BUSY);
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1, inlineMessageMaxSize, inlineMessageMaxSize,
+            0, attributes.lpSecurityDescriptor ? &attributes : nullptr);
+    } while (serverIdentifier == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_PIPE_BUSY);
 
-    if (!serverIdentifier)
+    if (serverIdentifier == INVALID_HANDLE_VALUE)
         return false;
 
     clientIdentifier = ::CreateFileW(pipeName.wideCharacters().span().data(), GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
-    if (!clientIdentifier) {
+    if (clientIdentifier == INVALID_HANDLE_VALUE) {
         ::CloseHandle(serverIdentifier);
         return false;
     }

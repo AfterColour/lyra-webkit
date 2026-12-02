@@ -124,6 +124,7 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
 list(APPEND WebKit_PRIVATE_LIBRARIES
     comctl32
     ole32
+    shell32
 )
 
 if (USE_GSTREAMER)

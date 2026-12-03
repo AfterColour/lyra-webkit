@@ -304,6 +304,31 @@ void AudioDestinationGStreamer::handleMessage(GstMessage* message)
 
 void AudioDestinationGStreamer::start(Function<void(Function<void()>&&)>&& dispatchToRenderThread, CompletionHandler<void(bool)>&& completionHandler)
 {
+    if (m_pipeline) {
+        startPipeline(WTF::move(dispatchToRenderThread), WTF::move(completionHandler));
+        return;
+    }
+
+    // Loading plugins can take hundreds of milliseconds, and waits for those that other threads load, so it is not done on the main thread.
+    m_stateQueue->dispatch([protectedThis = Ref { *this }, stopCount = m_stopCount, dispatchToRenderThread = WTF::move(dispatchToRenderThread), completionHandler = WTF::move(completionHandler)]() mutable {
+        for (auto* name : { "clocksync", "audioconvert", "audioresample", "autoaudiosink" }) {
+            GRefPtr factory = adoptGRef(gst_element_factory_find(name));
+            if (factory)
+                [[maybe_unused]] GRefPtr loadedFeature = adoptGRef(gst_plugin_feature_load(GST_PLUGIN_FEATURE_CAST(factory.get())));
+        }
+        callOnMainThread([protectedThis = WTF::move(protectedThis), stopCount, dispatchToRenderThread = WTF::move(dispatchToRenderThread), completionHandler = WTF::move(completionHandler)]() mutable {
+            // Stopped in the meantime.
+            if (protectedThis->m_stopCount != stopCount) {
+                completionHandler(true);
+                return;
+            }
+            protectedThis->startPipeline(WTF::move(dispatchToRenderThread), WTF::move(completionHandler));
+        });
+    });
+}
+
+void AudioDestinationGStreamer::startPipeline(Function<void(Function<void()>&&)>&& dispatchToRenderThread, CompletionHandler<void(bool)>&& completionHandler)
+{
     if (!m_pipeline)
         initializePipeline();
 
@@ -358,6 +383,7 @@ void AudioDestinationGStreamer::startRendering(CompletionHandler<void(bool)>&& c
 
 void AudioDestinationGStreamer::stop(CompletionHandler<void(bool)>&& completionHandler)
 {
+    ++m_stopCount;
     stopRendering(WTF::move(completionHandler));
     if (!m_src)
         return;

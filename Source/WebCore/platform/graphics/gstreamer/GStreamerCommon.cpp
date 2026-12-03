@@ -538,9 +538,10 @@ bool ensureGStreamerInitialized()
         if (isGStreamerInitialized) {
             Thread::create("GStreamer plugin warm-up"_s, [] {
                 static constexpr std::array plugins {
-                    "coreelements", "typefindfunctions", "playback", "app", "d3d11", "videoconvertscale",
+                    "coreelements", "audioconvert", "audioresample", "autodetect", "wasapi2", // The sound of a page does not wait for d3d11.
+                    "typefindfunctions", "playback", "app", "d3d11", "videoconvertscale",
                     "isomp4", "matroska", "videoparsersbad", "audioparsers", "libav", "opus", "dav1d", "vpx",
-                    "audioconvert", "audioresample", "volume", "wasapi2",
+                    "volume",
                 };
                 for (const char* name : plugins) {
                     if (GstPlugin* plugin = gst_plugin_load_by_name(name))

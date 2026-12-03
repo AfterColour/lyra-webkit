@@ -55,12 +55,14 @@ protected:
 
 private:
     void initializePipeline();
+    void startPipeline(Function<void(Function<void()>&&)>&&, CompletionHandler<void(bool)>&&);
     void changeStateAsync(GstState, CompletionHandler<void(bool)>&&);
     bool changeState(GstState);
 
     const RefPtr<AudioBus> m_renderBus;
 
     bool m_isPlaying { false };
+    unsigned m_stopCount { 0 };
     GRefPtr<GstElement> m_pipeline;
     GRefPtr<GstElement> m_src;
     GRefPtr<GstElement> m_audioSink;

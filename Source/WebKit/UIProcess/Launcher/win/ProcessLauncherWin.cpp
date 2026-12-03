@@ -30,8 +30,10 @@
 #include "Connection.h"
 #include "IPCUtilities.h"
 #include <aclapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <userenv.h>
 #include <wtf/RunLoop.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -39,7 +41,8 @@ namespace WebKit {
 
 // Web content runs at low integrity with a restricted token (see createRestrictedToken): it
 // cannot read the user's files, and it cannot write to the user's files or registry, open the
-// browser's other processes, or send window messages to them. It also runs in a job that keeps
+// browser's other processes, or send window messages to them. The token is also confined to an
+// AppContainer (see sandboxContainer), which closes the network to it. It runs in a job that keeps
 // it from starting processes and from changing desktop-wide settings. Handles reach it through
 // Connection::setSandboxedPeerProcess, because it cannot open its peers to take them.
 // WEBKIT_DISABLE_WEB_PROCESS_SANDBOX=1 turns this off for debugging.
@@ -104,7 +107,7 @@ static Vector<uint8_t> tokenInformation(HANDLE token, TOKEN_INFORMATION_CLASS in
 // user can open, which is everything in the profile (cookies, history, documents), are then
 // closed to web content; system files, the desktop and HKCU (which grants RESTRICTED read)
 // stay open. ensureSandboxCanAccess opens the few user files web content needs.
-static Win32Handle createRestrictedToken()
+static Win32Handle createRestrictedToken(PSID containerSid)
 {
     HANDLE processToken;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY, &processToken))
@@ -144,7 +147,9 @@ static Win32Handle createRestrictedToken()
     // Objects web content creates (its threads, pipes, events) must stay open to it, so their
     // default DACL names RESTRICTED and the logon session besides the user and SYSTEM.
     PSID userSid = reinterpret_cast<TOKEN_USER*>(user.mutableSpan().data())->User.Sid;
-    PSID daclSids[] = { userSid, systemSid.get(), restrictedSid.get(), logonSid };
+    Vector<PSID> daclSids { userSid, systemSid.get(), restrictedSid.get(), logonSid };
+    if (containerSid)
+        daclSids.append(containerSid);
     DWORD aclSize = sizeof(ACL);
     for (auto* sid : daclSids)
         aclSize += sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + ::GetLengthSid(sid);
@@ -174,6 +179,52 @@ static Win32Handle createRestrictedToken()
     return token;
 }
 
+// The third layer: an AppContainer without any capability, so without network access. It also
+// closes what grants nothing to app containers, such as most named objects, most of the registry's
+// writable keys and the files of other drives. Returns null where there are no AppContainers.
+static PSID sandboxContainer()
+{
+    static PSID containerSid = [] {
+        static constexpr auto name = L"WebKit.WebContent";
+        PSID sid = nullptr;
+        HRESULT result = ::CreateAppContainerProfile(name, name, name, nullptr, 0, &sid);
+        if (result == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
+            result = ::DeriveAppContainerSidFromAppContainerName(name, &sid);
+        if (FAILED(result)) {
+            LOG_ERROR("Cannot create the web process AppContainer (error %lx)", result);
+            return PSID { nullptr };
+        }
+        return sid;
+    }();
+    return containerSid;
+}
+
+static bool hasAllowEntry(PSID sid, const wchar_t* path, DWORD access)
+{
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (::GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor) != ERROR_SUCCESS)
+        return false;
+    DWORD granted = 0;
+    for (DWORD i = 0; dacl && i < dacl->AceCount; ++i) {
+        void* ace;
+        if (!::GetAce(dacl, i, &ace))
+            break;
+        auto* header = static_cast<ACE_HEADER*>(ace);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || header->AceFlags & INHERIT_ONLY_ACE)
+            continue;
+        auto* allowed = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+        if (!::EqualSid(&allowed->SidStart, sid))
+            continue;
+        DWORD mask = allowed->Mask;
+        GENERIC_MAPPING mapping { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+        ::MapGenericMask(&mask, &mapping);
+        granted |= mask;
+    }
+    ::LocalFree(descriptor);
+    return (granted & access) == access;
+}
+
 static bool sandboxHasAccess(HANDLE token, const wchar_t* path, DWORD access)
 {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -195,43 +246,81 @@ static bool sandboxHasAccess(HANDLE token, const wchar_t* path, DWORD access)
     return allowed;
 }
 
-// Adds an allow entry for RESTRICTED to a file or folder the user owns, unless the sandboxed
-// token can already open it the way web content needs.
-static bool ensureSandboxCanAccess(HANDLE token, const wchar_t* path, DWORD access, DWORD inheritance)
+static bool grantAccess(PSID sid, const wchar_t* path, DWORD access, DWORD inheritance)
 {
-    if (sandboxHasAccess(token, path, access))
-        return true;
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (::GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor) != ERROR_SUCCESS)
         return false;
-    auto restrictedSid = createWellKnownSid(WinRestrictedCodeSid);
+    EXPLICIT_ACCESSW entry { };
+    entry.grfAccessPermissions = access;
+    entry.grfAccessMode = GRANT_ACCESS;
+    entry.grfInheritance = inheritance;
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entry.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+    entry.Trustee.ptstrName = static_cast<LPWSTR>(sid);
+    PACL newDacl = nullptr;
     bool granted = false;
-    if (restrictedSid) {
-        EXPLICIT_ACCESSW entry { };
-        entry.grfAccessPermissions = access;
-        entry.grfAccessMode = GRANT_ACCESS;
-        entry.grfInheritance = inheritance;
-        entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-        entry.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
-        entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(restrictedSid.get());
-        PACL newDacl = nullptr;
-        if (::SetEntriesInAclW(1, &entry, dacl, &newDacl) == ERROR_SUCCESS) {
-            granted = ::SetNamedSecurityInfoW(const_cast<LPWSTR>(path), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, newDacl, nullptr) == ERROR_SUCCESS;
-            ::LocalFree(newDacl);
-        }
+    if (::SetEntriesInAclW(1, &entry, dacl, &newDacl) == ERROR_SUCCESS) {
+        granted = ::SetNamedSecurityInfoW(const_cast<LPWSTR>(path), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, newDacl, nullptr) == ERROR_SUCCESS;
+        ::LocalFree(newDacl);
     }
     ::LocalFree(descriptor);
-    return granted && sandboxHasAccess(token, path, access);
+    return granted;
+}
+
+// Adds an allow entry to a file or folder the user owns, unless web content can already open it
+// the way it needs: for RESTRICTED, and for the AppContainer.
+static bool ensureSandboxCanAccess(HANDLE token, bool inContainer, const wchar_t* path, DWORD access, DWORD inheritance)
+{
+    if (!sandboxHasAccess(token, path, access)) {
+        auto restrictedSid = createWellKnownSid(WinRestrictedCodeSid);
+        if (!restrictedSid || !grantAccess(restrictedSid.get(), path, access, inheritance) || !sandboxHasAccess(token, path, access))
+            return false;
+    }
+    if (!inContainer)
+        return true;
+    // AccessCheck knows nothing about AppContainers, for which an entry has to name all of them.
+    // (One for this container alone would do too, but Windows then denies the file to low integrity
+    // processes outside of it.)
+    auto allContainersSid = createWellKnownSid(WinBuiltinAnyPackageSid);
+    if (!allContainersSid)
+        return false;
+    return hasAllowEntry(allContainersSid.get(), path, access)
+        || (grantAccess(allContainersSid.get(), path, access, inheritance) && hasAllowEntry(allContainersSid.get(), path, access));
+}
+
+// Opens the temporary folder Windows gives the AppContainer to the restricted token too.
+static bool ensureSandboxCanUseContainerFolder(PSID containerSid)
+{
+    LPWSTR sidString = nullptr;
+    if (!::ConvertSidToStringSidW(containerSid, &sidString))
+        return false;
+    PWSTR folder = nullptr;
+    HRESULT result = ::GetAppContainerFolderPath(sidString, &folder);
+    ::LocalFree(sidString);
+    if (FAILED(result))
+        return false;
+    std::wstring temp = std::wstring(folder) + L"\\Temp";
+    ::CoTaskMemFree(folder);
+    int created = ::SHCreateDirectoryExW(nullptr, temp.c_str(), nullptr);
+    if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS && created != ERROR_FILE_EXISTS)
+        return false;
+    constexpr DWORD access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE;
+    auto restrictedSid = createWellKnownSid(WinRestrictedCodeSid);
+    if (!restrictedSid)
+        return false;
+    return hasAllowEntry(restrictedSid.get(), temp.c_str(), access) || grantAccess(restrictedSid.get(), temp.c_str(), access, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
 }
 
 // What web content reads or writes outside system folders: WebKit's own folder (its DLLs and
 // GStreamer plugins, which an installer may have put under the user's profile), the GStreamer
 // plugin cache and the folder that buffers downloaded media (see MediaPlayerPrivateGStreamer).
-static bool grantSandboxAccess(HANDLE token, const wchar_t* webKitDirectory)
+static bool grantSandboxAccess(HANDLE token, PSID containerSid, const wchar_t* webKitDirectory)
 {
+    bool inContainer = containerSid;
     constexpr DWORD readExecute = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-    if (!ensureSandboxCanAccess(token, webKitDirectory, readExecute, SUB_CONTAINERS_AND_OBJECTS_INHERIT))
+    if (!ensureSandboxCanAccess(token, inContainer, webKitDirectory, readExecute, SUB_CONTAINERS_AND_OBJECTS_INHERIT))
         return false;
 
     // The embedder may set the variable with SetEnvironmentVariable, which the C runtime's copy
@@ -240,8 +329,11 @@ static bool grantSandboxAccess(HANDLE token, const wchar_t* webKitDirectory)
     DWORD registryLength = ::GetEnvironmentVariableW(L"GST_REGISTRY_1_0", registry, std::size(registry));
     if (registryLength && registryLength < std::size(registry)
         && ::GetFileAttributesW(registry) != INVALID_FILE_ATTRIBUTES
-        && !ensureSandboxCanAccess(token, registry, FILE_GENERIC_READ, NO_INHERITANCE))
+        && !ensureSandboxCanAccess(token, inContainer, registry, FILE_GENERIC_READ, NO_INHERITANCE))
         return false;
+
+    if (inContainer)
+        return ensureSandboxCanUseContainerFolder(containerSid);
 
     PWSTR localAppDataLow = nullptr;
     if (FAILED(::SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, nullptr, &localAppDataLow)))
@@ -251,7 +343,7 @@ static bool grantSandboxAccess(HANDLE token, const wchar_t* webKitDirectory)
     int created = ::SHCreateDirectoryExW(nullptr, mediaCache.c_str(), nullptr);
     if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS && created != ERROR_FILE_EXISTS)
         return false;
-    return ensureSandboxCanAccess(token, mediaCache.c_str(), FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
+    return ensureSandboxCanAccess(token, false, mediaCache.c_str(), FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
 }
 
 static Win32Handle createSandboxJob()
@@ -359,24 +451,37 @@ void ProcessLauncher::launchProcess()
     HANDLE inheritedHandles[] = { clientIdentifier };
 
     SIZE_T attributeListSize = 0;
-    ::InitializeProcThreadAttributeList(nullptr, 2, 0, &attributeListSize);
+    ::InitializeProcThreadAttributeList(nullptr, 3, 0, &attributeListSize);
     Vector<uint8_t> attributeListStorage(attributeListSize);
     auto attributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeListStorage.mutableSpan().data());
-    bool haveAttributes = ::InitializeProcThreadAttributeList(attributeList, 2, 0, &attributeListSize)
-        && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)
-        && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof(mitigations), nullptr, nullptr);
+    auto setUpAttributes = [&]() -> bool {
+        return ::InitializeProcThreadAttributeList(attributeList, 3, 0, &attributeListSize)
+            && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)
+            && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof(mitigations), nullptr, nullptr);
+    };
+    bool haveAttributes = setUpAttributes();
     if (haveAttributes)
         startupInfo.lpAttributeList = attributeList;
 
     // If any part of the sandbox cannot be set up, the process starts without it rather than not at all.
     Win32Handle sandboxToken;
     Win32Handle sandboxJob;
+    SECURITY_CAPABILITIES containerCapabilities { };
     if (shouldSandbox(m_launchOptions.processType)) {
-        sandboxToken = createRestrictedToken();
-        if (sandboxToken &&!grantSandboxAccess(sandboxToken.get(), webKitDirectory.c_str())) {
-            LOG_ERROR("Cannot open WebKit's files to the restricted web process (error %lu); using only low integrity", ::GetLastError());
-            sandboxToken = { };
+        auto setUpRestrictedToken = [&](PSID containerSid) {
+            sandboxToken = createRestrictedToken(containerSid);
+            if (sandboxToken && !grantSandboxAccess(sandboxToken.get(), containerSid, webKitDirectory.c_str()))
+                sandboxToken = { };
+            return !!sandboxToken;
+        };
+        if (auto* containerSid = haveAttributes ? sandboxContainer() : nullptr) {
+            if (setUpRestrictedToken(containerSid))
+                containerCapabilities.AppContainerSid = containerSid;
+            else
+                LOG_ERROR("Cannot open WebKit's files to the web process AppContainer (error %lu)", ::GetLastError());
         }
+        if (!sandboxToken && !setUpRestrictedToken(nullptr))
+            LOG_ERROR("Cannot open WebKit's files to the restricted web process (error %lu); using only low integrity", ::GetLastError());
         if (!sandboxToken)
             sandboxToken = createLowIntegrityToken();
         sandboxJob = createSandboxJob();
@@ -389,25 +494,41 @@ void ProcessLauncher::launchProcess()
 
     PROCESS_INFORMATION processInformation { };
     DWORD creationFlags = haveAttributes ? EXTENDED_STARTUPINFO_PRESENT : 0;
-    BOOL result;
+    BOOL result = FALSE;
     if (sandboxToken) {
         // Suspended until it is in the job, so that it never runs outside it.
-        result = ::CreateProcessAsUserW(sandboxToken.get(), 0, commandLine.mutableSpan().data(), 0, 0, true, creationFlags | CREATE_SUSPENDED, 0, 0, &startupInfo.StartupInfo, &processInformation);
-        if (result && !::AssignProcessToJobObject(sandboxJob.get(), processInformation.hProcess)) {
-            LOG_ERROR("Cannot put the web process in its job (error %lu)", ::GetLastError());
+        auto startSandboxed = [&] {
+            if (!::CreateProcessAsUserW(sandboxToken.get(), 0, commandLine.mutableSpan().data(), 0, 0, true, creationFlags | CREATE_SUSPENDED, 0, 0, &startupInfo.StartupInfo, &processInformation))
+                return FALSE;
+            if (::AssignProcessToJobObject(sandboxJob.get(), processInformation.hProcess)) {
+                ::ResumeThread(processInformation.hThread);
+                return TRUE;
+            }
             ::TerminateProcess(processInformation.hProcess, 0);
             ::CloseHandle(processInformation.hThread);
             ::CloseHandle(processInformation.hProcess);
-            sandboxJob = { };
-            result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, creationFlags, 0, 0, &startupInfo.StartupInfo, &processInformation);
-        } else if (result)
-            ::ResumeThread(processInformation.hThread);
-        else if (!result) {
+            return FALSE;
+        };
+        // Once in the list, an attribute cannot be taken out of it.
+        if (containerCapabilities.AppContainerSid
+            && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &containerCapabilities, sizeof(containerCapabilities), nullptr, nullptr)) {
+            result = startSandboxed();
+            if (!result) {
+                LOG_ERROR("Cannot start the web process in its AppContainer (error %lu)", ::GetLastError());
+                ::DeleteProcThreadAttributeList(attributeList);
+                haveAttributes = setUpAttributes();
+                startupInfo.lpAttributeList = haveAttributes ? attributeList : nullptr;
+                creationFlags = haveAttributes ? EXTENDED_STARTUPINFO_PRESENT : 0;
+            }
+        }
+        if (!result)
+            result = startSandboxed();
+        if (!result) {
             LOG_ERROR("Cannot start the sandboxed web process (error %lu)", ::GetLastError());
             sandboxJob = { };
-            result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, creationFlags, 0, 0, &startupInfo.StartupInfo, &processInformation);
         }
-    } else
+    }
+    if (!result)
         result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, creationFlags, 0, 0, &startupInfo.StartupInfo, &processInformation);
     if (haveAttributes)
         ::DeleteProcThreadAttributeList(attributeList);

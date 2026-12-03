@@ -3033,9 +3033,10 @@ void MediaPlayerPrivateGStreamer::configureDownloadBuffer(GstElement* element)
     if (mediaDiskCachePath.isEmpty())
         mediaDiskCachePath = gBuildFilename(G_DIR_SEPARATOR_S, "var", "tmp");
 #elif OS(WINDOWS)
-    // There is no /var/tmp. A sandboxed (low integrity) web process can only write under LocalLow.
+    // There is no /var/tmp. A sandboxed (low integrity) web process can only write under LocalLow,
+    // or, in an AppContainer, in the temporary folder Windows gives that.
     GMallocString mediaDiskCachePath;
-    if (WTF::Win32Handle::currentProcessIsSandboxed()) {
+    if (WTF::Win32Handle::currentProcessIsSandboxed() && !WTF::Win32Handle::currentProcessIsInAppContainer()) {
         PWSTR localLow = nullptr;
         if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, nullptr, &localLow))) {
             GUniquePtr<char> localLowUTF8(g_utf16_to_utf8(reinterpret_cast<const gunichar2*>(localLow), -1, nullptr, nullptr, nullptr));

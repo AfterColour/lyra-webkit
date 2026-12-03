@@ -26,12 +26,21 @@
 #include "config.h"
 #include "WebProcess.h"
 
+#include "RemoteGStreamerCaptureManager.h"
+#include "RemoteUserFileProvider.h"
 #include <WebCore/SharedBuffer.h>
+#include <wtf/win/Win32Handle.h>
 
 namespace WebKit {
 
 void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters&)
 {
+    if (!Win32Handle::currentProcessIsSandboxed())
+        return;
+    RemoteUserFileProvider::install();
+#if ENABLE(GPU_PROCESS) && ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
+    RemoteGStreamerCaptureManager::install();
+#endif
 }
 
 void WebProcess::platformInitializeProcess(const AuxiliaryProcessInitializationParameters&)

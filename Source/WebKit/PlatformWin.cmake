@@ -82,6 +82,8 @@ list(APPEND WebKit_SOURCES
 
     WebProcess/WebPage/win/WebPageWin.cpp
 
+    WebProcess/FileAPI/RemoteUserFileProvider.cpp
+
     WebProcess/win/WebProcessMainWin.cpp
     WebProcess/win/WebProcessWin.cpp
 
@@ -125,6 +127,7 @@ list(APPEND WebKit_PRIVATE_LIBRARIES
     comctl32
     ole32
     shell32
+    userenv
 )
 
 if (USE_GSTREAMER)
@@ -143,15 +146,25 @@ endif ()
 # code use GLib only, not GTK: the same files serve the GStreamer build on Windows.
 if (ENABLE_MEDIA_STREAM)
     list(APPEND WebKit_SOURCES
+        GPUProcess/media/win/RemoteGStreamerCaptureManagerProxy.cpp
+
         UIProcess/glib/UserMediaPermissionRequestManagerProxyGLib.cpp
+
+        WebProcess/GPU/media/win/RemoteGStreamerCaptureManager.cpp
 
         WebProcess/glib/UserMediaCaptureManager.cpp
     )
     list(APPEND WebKit_MESSAGES_IN_FILES
+        GPUProcess/media/win/RemoteGStreamerCaptureManagerProxy
+
+        WebProcess/GPU/media/win/RemoteGStreamerCaptureManager
+
         WebProcess/glib/UserMediaCaptureManager
     )
     list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
+        "${WEBKIT_DIR}/GPUProcess/media/win"
         "${WEBKIT_DIR}/UIProcess/glib"
+        "${WEBKIT_DIR}/WebProcess/GPU/media/win"
         "${WEBKIT_DIR}/WebProcess/glib"
     )
 endif ()

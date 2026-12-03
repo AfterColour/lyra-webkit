@@ -103,7 +103,8 @@ bool createServerAndClientIdentifiers(HANDLE& serverIdentifier, HANDLE& clientId
     }
 
     do {
-        pipeName = makeString("\\\\.\\pipe\\com.apple.WebKit."_s, hex(cryptographicallyRandomNumber<unsigned>()));
+        // An AppContainer, as web content runs in, can only create pipes under LOCAL.
+        pipeName = makeString("\\\\.\\pipe\\"_s, Win32Handle::currentProcessIsInAppContainer() ? "LOCAL\\"_s : ""_s, "com.apple.WebKit."_s, hex(cryptographicallyRandomNumber<unsigned>()));
 
         serverIdentifier = ::CreateNamedPipe(pipeName.wideCharacters().span().data(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,

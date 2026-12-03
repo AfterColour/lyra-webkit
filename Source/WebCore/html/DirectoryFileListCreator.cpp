@@ -29,6 +29,7 @@
 #include "Document.h"
 #include "FileChooser.h"
 #include "FileList.h"
+#include "UserFileProvider.h"
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/FileSystem.h>
 #include <wtf/text/MakeString.h>
@@ -52,17 +53,17 @@ struct FileInformation {
 static void appendDirectoryFiles(const String& directory, const String& relativePath, Vector<FileInformation>& files)
 {
     ASSERT(!isMainThread());
-    FileSystem::traverseDirectory(directory, [&](const String& childName, FileSystem::FileType fileType) {
+    for (auto& [childName, fileType] : UserFileProvider::children(directory)) {
         auto childPath = FileSystem::pathByAppendingComponent(directory, childName);
         if (FileSystem::isHiddenFile(childPath))
-            return;
+            continue;
 
         auto childRelativePath = makeString(relativePath, '/', childName);
         if (fileType == FileSystem::FileType::Directory)
             appendDirectoryFiles(childPath, childRelativePath, files);
         else if (fileType == FileSystem::FileType::Regular)
             files.append(FileInformation { childPath, childRelativePath, { } });
-    });
+    }
 }
 
 static Vector<FileInformation> gatherFileInformation(const Vector<FileChooserFileInfo>& paths)
@@ -70,7 +71,7 @@ static Vector<FileInformation> gatherFileInformation(const Vector<FileChooserFil
     ASSERT(!isMainThread());
     Vector<FileInformation> files;
     for (auto& info : paths) {
-        if (FileSystem::fileType(info.path) == FileSystem::FileType::Directory)
+        if (UserFileProvider::fileType(info.path) == FileSystem::FileType::Directory)
             appendDirectoryFiles(info.path, FileSystem::pathFileName(info.path), files);
         else
             files.append(FileInformation { info.path, { }, info.displayName });

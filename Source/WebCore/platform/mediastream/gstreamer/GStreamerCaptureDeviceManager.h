@@ -28,6 +28,7 @@
 #include "GRefPtrGStreamer.h"
 #include "GStreamerCaptureDevice.h"
 #include "GStreamerCapturer.h"
+#include "GStreamerRemoteCaptureDevice.h"
 #include "GStreamerVideoCapturer.h"
 #include "GUniquePtrGStreamer.h"
 #include "PipeWireCaptureDevice.h"
@@ -62,6 +63,12 @@ public:
 
     void addDevice(GRefPtr<GstDevice>&&);
 
+#if OS(WINDOWS)
+    // For the process that captures on behalf of the web process (see GStreamerRemoteCapture.h).
+    static Vector<GRefPtr<GstDevice>> probeDevices(OptionSet<CaptureDevice::DeviceType>);
+    static std::optional<GStreamerRemoteCaptureDevice> describeDevice(GstDevice*, OptionSet<CaptureDevice::DeviceType>);
+#endif
+
     virtual void teardown();
 
 protected:
@@ -72,6 +79,9 @@ private:
     void updateDevice(GRefPtr<GstDevice>&& newDevice, GRefPtr<GstDevice>&& oldDevice);
     void stopMonitor();
     void refreshCaptureDevices();
+#if OS(WINDOWS)
+    void addRemoteDevices();
+#endif
 
     std::optional<GStreamerCaptureDevice> captureDeviceFromGstDevice(GRefPtr<GstDevice>&&);
 

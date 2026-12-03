@@ -106,6 +106,65 @@ GStreamerCapturer::GStreamerCapturer(const CaptureDevice& device, uint64_t windo
 }
 #endif
 
+#if OS(WINDOWS)
+GstElement* GStreamerCapturer::createWindowsDisplaySource(CaptureDevice::DeviceType type, uint64_t windowsDisplayHandle)
+{
+    GstElement* source;
+    if (type == CaptureDevice::DeviceType::SystemAudio) {
+        // What the default output device plays, except the browser's own processes: the page
+        // would otherwise record itself (an echo when it plays back what it shares).
+        source = gst_element_factory_make("wasapi2src", nullptr);
+        if (!source)
+            return nullptr;
+        g_object_set(source, "loopback", TRUE, nullptr);
+        if (auto browserProcess = parentProcessID()) {
+            gst_util_set_object_arg(G_OBJECT(source), "loopback-mode", "exclude-process-tree");
+            g_object_set(source, "loopback-target-pid", static_cast<guint>(browserProcess), nullptr);
+        }
+        return source;
+    }
+
+    source = gst_element_factory_make("d3d11screencapturesrc", nullptr);
+    if (!source)
+        return nullptr;
+    if (type == CaptureDevice::DeviceType::Window) {
+        // Window capture needs Windows Graphics Capture (capture-api 1); DXGI only does monitors.
+        gst_util_set_object_arg(G_OBJECT(source), "capture-api", "wgc");
+        g_object_set(source, "window-handle", static_cast<guint64>(windowsDisplayHandle), nullptr);
+    } else
+        g_object_set(source, "monitor-handle", static_cast<guint64>(windowsDisplayHandle), nullptr);
+    g_object_set(source, "show-cursor", TRUE, nullptr);
+    return source;
+}
+
+bool GStreamerCapturer::usesRemoteCapture() const
+{
+    if (!GStreamerRemoteCaptureProvider::singletonIfExists())
+        return false;
+    return m_windowsDisplayHandle || (m_device && !m_device->device());
+}
+
+void GStreamerCapturer::startRemoteCapture()
+{
+    if (!usesRemoteCapture())
+        return;
+    stopRemoteCapture();
+    GStreamerRemoteCaptureTarget target;
+    target.type = m_deviceType;
+    target.persistentId = devicePersistentId();
+    target.displayHandle = m_windowsDisplayHandle.value_or(0);
+    fillRemoteCaptureFormat(target);
+    auto appsrc = source();
+    m_remoteCaptureID = GStreamerRemoteCaptureProvider::singletonIfExists()->startCapture(target, appsrc.get());
+}
+
+void GStreamerCapturer::stopRemoteCapture()
+{
+    if (auto identifier = std::exchange(m_remoteCaptureID, 0))
+        GStreamerRemoteCaptureProvider::singletonIfExists()->stopCapture(identifier);
+}
+#endif
+
 GStreamerCapturer::~GStreamerCapturer()
 {
     tearDown(true);
@@ -114,6 +173,9 @@ GStreamerCapturer::~GStreamerCapturer()
 void GStreamerCapturer::tearDown(bool disconnectSignals)
 {
     GST_DEBUG("Disposing capture pipeline %" GST_PTR_FORMAT " (disconnecting signals: %s)", m_pipeline.get(), boolForPrinting(disconnectSignals));
+#if OS(WINDOWS)
+    stopRemoteCapture();
+#endif
     if (disconnectSignals && m_sink)
         g_signal_handlers_disconnect_by_data(m_sink.get(), this);
 
@@ -194,26 +256,17 @@ GstElement* GStreamerCapturer::createSource() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
         // FIXME: The path property is deprecated in favor of target-object but the portal doesn't expose this object.
         g_object_set(m_src.get(), "path", path.string().ascii().data(), "fd", m_pipewireDevice->fd(), nullptr);
 #if OS(WINDOWS)
-    } else if (m_windowsDisplayHandle && m_deviceType == CaptureDevice::DeviceType::SystemAudio) {
-        // What the default output device plays, except the browser's own processes: the page
-        // would otherwise record itself (an echo when it plays back what it shares).
-        m_src = makeElement("wasapi2src");
+    } else if (usesRemoteCapture()) {
+        m_src = makeElement("appsrc");
         ASSERT(m_src);
-        g_object_set(m_src.get(), "loopback", TRUE, nullptr);
-        if (auto browserProcess = parentProcessID()) {
-            gst_util_set_object_arg(G_OBJECT(m_src.get()), "loopback-mode", "exclude-process-tree");
-            g_object_set(m_src.get(), "loopback-target-pid", static_cast<guint>(browserProcess), nullptr);
+        g_object_set(m_src.get(), "is-live", TRUE, "format", GST_FORMAT_TIME, "block", FALSE, "max-bytes", static_cast<guint64>(0), nullptr);
+        if (m_deviceType != CaptureDevice::DeviceType::Microphone && m_deviceType != CaptureDevice::DeviceType::SystemAudio) {
+            g_object_set(m_src.get(), "max-buffers", static_cast<guint64>(2), nullptr);
+            gst_util_set_object_arg(G_OBJECT(m_src.get()), "leaky-type", "downstream");
         }
     } else if (m_windowsDisplayHandle) {
-        m_src = makeElement("d3d11screencapturesrc");
+        m_src = createWindowsDisplaySource(m_deviceType, *m_windowsDisplayHandle);
         ASSERT(m_src);
-        if (m_deviceType == CaptureDevice::DeviceType::Window) {
-            // Window capture needs Windows Graphics Capture (capture-api 1); DXGI only does monitors.
-            gst_util_set_object_arg(G_OBJECT(m_src.get()), "capture-api", "wgc");
-            g_object_set(m_src.get(), "window-handle", static_cast<guint64>(*m_windowsDisplayHandle), nullptr);
-        } else
-            g_object_set(m_src.get(), "monitor-handle", static_cast<guint64>(*m_windowsDisplayHandle), nullptr);
-        g_object_set(m_src.get(), "show-cursor", TRUE, nullptr);
 #endif
     } else {
         ASSERT(m_device);
@@ -226,7 +279,7 @@ GstElement* GStreamerCapturer::createSource() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 
     GST_DEBUG_OBJECT(m_pipeline.get(), "Source element created: %" GST_PTR_FORMAT " (factory: %" GST_PTR_FORMAT ")", m_src.get(), gst_element_get_factory(m_src.get()));
 
-    if (gstElementFactoryEquals(m_src.get(), "pipewiresrc"_s) || gstElementFactoryEquals(m_src.get(), "d3d11screencapturesrc"_s)) {
+    if (gstElementFactoryEquals(m_src.get(), "pipewiresrc"_s) || CaptureDevice::isVideoScreenShare(m_deviceType)) {
         GRefPtr srcPad = adoptGRef(gst_element_get_static_pad(m_src.get(), "src"));
         m_pipewireProbe = PadProbeHandle<GStreamerCapturer>::create(*this, WTF::move(srcPad), GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, [](const auto& self, const auto&, auto info) -> GstPadProbeReturn {
             auto event = gst_pad_probe_info_get_event(info);
@@ -340,6 +393,9 @@ void GStreamerCapturer::start()
     ASSERT(m_pipeline);
     GST_INFO_OBJECT(pipeline(), "Starting");
     gst_element_set_state(pipeline(), GST_STATE_PLAYING);
+#if OS(WINDOWS)
+    startRemoteCapture();
+#endif
 }
 
 void GStreamerCapturer::stop()

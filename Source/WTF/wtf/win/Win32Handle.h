@@ -61,6 +61,7 @@ public:
     // they cannot open other processes to take handles out of them.
     static constexpr DWORD alreadyInReceiverProcessID = 0;
     WTF_EXPORT_PRIVATE static bool currentProcessIsSandboxed();
+    WTF_EXPORT_PRIVATE static bool currentProcessIsInAppContainer();
 
 private:
     explicit Win32Handle(HANDLE);

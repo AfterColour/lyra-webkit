@@ -394,6 +394,8 @@ private:
     void registerBlobPathForTesting(const String& path, CompletionHandler<void()>&&);
     void generalStoragePathForTesting(CompletionHandler<void(String&&)>&&);
     bool isFilePathAllowed(String path);
+    void userFileInfo(const String& path, CompletionHandler<void(bool exists, bool isDirectory, bool isSymbolicLink, std::optional<WallTime>)>&&);
+    void userFileChildren(const String& path, CompletionHandler<void(Vector<String>&& directories, Vector<String>&& files)>&&);
 
     void registerBlobURLHandle(const URL&, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& topOrigin);
     void unregisterBlobURLHandle(const URL&, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& topOrigin);

@@ -26,6 +26,8 @@
 
 #include "GStreamerCommon.h"
 #include "GStreamerMockDeviceProvider.h"
+#include "GStreamerRemoteCapture.h"
+#include "MockRealtimeMediaSourceCenter.h"
 #include <wtf/glib/GMallocString.h>
 #include <wtf/glib/GSpanExtras.h>
 #include <wtf/glib/GUniquePtr.h>
@@ -196,15 +198,22 @@ const Vector<CaptureDevice>& GStreamerCaptureDeviceManager::speakerDevices()
     return m_speakerDevices;
 }
 
-std::optional<GStreamerCaptureDevice> GStreamerCaptureDeviceManager::captureDeviceFromGstDevice(GRefPtr<GstDevice>&& device)
+struct CaptureDeviceDescription {
+    CaptureDevice::DeviceType type;
+    String persistentId;
+    String label;
+    bool isDefault;
+    bool isMock;
+};
+
+static std::optional<CaptureDeviceDescription> describeGstDevice(GstDevice* device, OptionSet<CaptureDevice::DeviceType> types)
 {
-    GUniquePtr<GstStructure> properties(gst_device_get_properties(device.get()));
+    GUniquePtr<GstStructure> properties(gst_device_get_properties(device));
     auto deviceClassFromProperties = gstStructureGetString(properties.get(), "device.class"_s);
     if (deviceClassFromProperties == "monitor"_s)
         return { };
 
-    auto types = deviceTypes();
-    auto deviceClass = GMallocString::unsafeAdoptFromUTF8(gst_device_get_device_class(device.get()));
+    auto deviceClass = GMallocString::unsafeAdoptFromUTF8(gst_device_get_device_class(device));
     // The class is a set of words in any order: PipeWire and WASAPI say "Audio/Source" or
     // "Video/Source", Media Foundation's cameras (Windows) "Source/Video".
     auto classWords = String::fromUTF8(deviceClass.span()).split('/');
@@ -224,7 +233,7 @@ std::optional<GStreamerCaptureDevice> GStreamerCaptureDeviceManager::captureDevi
 
     // This isn't really a UID but should be good enough (libwebrtc
     // itself does that at least for pulseaudio devices).
-    auto deviceName = GMallocString::unsafeAdoptFromUTF8(gst_device_get_display_name(device.get()));
+    auto deviceName = GMallocString::unsafeAdoptFromUTF8(gst_device_get_display_name(device));
     auto isDefault = gstStructureGet<bool>(properties.get(), "is-default"_s).value_or(false);
     auto label = makeString(isDefault ? "default: "_s : ""_s, deviceName.span());
 
@@ -241,12 +250,78 @@ std::optional<GStreamerCaptureDevice> GStreamerCaptureDeviceManager::captureDevi
         isMock = true;
     }
 
-    auto gstCaptureDevice = GStreamerCaptureDevice(WTF::move(device), identifier, type, deviceName.span());
+    return CaptureDeviceDescription { type, WTF::move(identifier), String(deviceName.span()), isDefault, isMock };
+}
+
+std::optional<GStreamerCaptureDevice> GStreamerCaptureDeviceManager::captureDeviceFromGstDevice(GRefPtr<GstDevice>&& device)
+{
+    auto description = describeGstDevice(device.get(), deviceTypes());
+    if (!description)
+        return { };
+
+    auto gstCaptureDevice = GStreamerCaptureDevice(WTF::move(device), description->persistentId, description->type, description->label);
     gstCaptureDevice.setEnabled(true);
-    gstCaptureDevice.setIsDefault(isDefault);
-    gstCaptureDevice.setIsMockDevice(isMock);
+    gstCaptureDevice.setIsDefault(description->isDefault);
+    gstCaptureDevice.setIsMockDevice(description->isMock);
     return gstCaptureDevice;
 }
+
+#if OS(WINDOWS)
+Vector<GRefPtr<GstDevice>> GStreamerCaptureDeviceManager::probeDevices(OptionSet<CaptureDevice::DeviceType> types)
+{
+    GRefPtr monitor = adoptGRef(gst_device_monitor_new());
+    if (types.contains(CaptureDevice::DeviceType::Camera))
+        gst_device_monitor_add_filter(monitor.get(), "Video/Source", nullptr);
+    GRefPtr audioCaps = adoptGRef(gst_caps_new_empty_simple("audio/x-raw"));
+    if (types.contains(CaptureDevice::DeviceType::Microphone))
+        gst_device_monitor_add_filter(monitor.get(), "Audio/Source", audioCaps.get());
+    if (types.contains(CaptureDevice::DeviceType::Speaker))
+        gst_device_monitor_add_filter(monitor.get(), "Audio/Sink", audioCaps.get());
+    if (!gst_device_monitor_start(monitor.get()))
+        return { };
+#if GST_CHECK_VERSION(1, 28, 0)
+    {
+        GRefPtr bus = adoptGRef(gst_device_monitor_get_bus(monitor.get()));
+        GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), 5 * GST_SECOND, GST_MESSAGE_DEVICE_MONITOR_STARTED));
+    }
+#endif
+    Vector<GRefPtr<GstDevice>> result;
+    GList* devices = g_list_sort(gst_device_monitor_get_devices(monitor.get()), sortDevices);
+    while (devices) {
+        result.append(adoptGRef(GST_DEVICE_CAST(devices->data)));
+        devices = g_list_delete_link(devices, devices);
+    }
+    gst_device_monitor_stop(monitor.get());
+    return result;
+}
+
+std::optional<GStreamerRemoteCaptureDevice> GStreamerCaptureDeviceManager::describeDevice(GstDevice* device, OptionSet<CaptureDevice::DeviceType> types)
+{
+    auto description = describeGstDevice(device, types);
+    if (!description)
+        return { };
+    return GStreamerRemoteCaptureDevice { description->type, WTF::move(description->persistentId), WTF::move(description->label), description->isDefault, { } };
+}
+
+void GStreamerCaptureDeviceManager::addRemoteDevices()
+{
+    m_speakerDevices.clear();
+    auto types = deviceTypes();
+    for (auto& device : GStreamerRemoteCaptureProvider::singletonIfExists()->captureDevices(types.contains(CaptureDevice::DeviceType::Camera))) {
+        if (!types.contains(device.type))
+            continue;
+        GRefPtr caps = adoptGRef(gst_caps_from_string(makeUTF8CString(device.caps).legacyCStringPointer()));
+        GStreamerCaptureDevice captureDevice(WTF::move(caps), device.persistentId, device.type, device.label);
+        captureDevice.setEnabled(true);
+        captureDevice.setIsDefault(device.isDefault);
+        if (device.type == CaptureDevice::DeviceType::Speaker)
+            m_speakerDevices.append(captureDevice);
+        else
+            m_devices.append(captureDevice);
+        m_gstreamerDevices.append(WTF::move(captureDevice));
+    }
+}
+#endif
 
 void GStreamerCaptureDeviceManager::addDevice(GRefPtr<GstDevice>&& device)
 {
@@ -320,6 +395,13 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
     m_gstreamerDevices.clear();
     if (m_isTearingDown)
         return;
+
+#if OS(WINDOWS)
+    if (GStreamerRemoteCaptureProvider::singletonIfExists() && !MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled()) {
+        addRemoteDevices();
+        return;
+    }
+#endif
 
     bool monitorBus = false;
     if (!m_deviceMonitor) {

@@ -1440,6 +1440,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     fileapi/FileList.h
     fileapi/FileReaderLoader.h
     fileapi/FileReaderLoaderClient.h
+    fileapi/UserFileProvider.h
     fileapi/NetworkSendQueue.h
     fileapi/URLKeepingBlobAlive.h
 

@@ -456,6 +456,7 @@
     [DebugOnly] MessageParamReply IPCStreamTester.SyncMessageReturningSharedMemory1 handle
 
     [NotSentFromWebContent] MessageParamReply RemoteAudioVideoRendererProxyManager.Create handle SharedTimebaseHandle
+    [NotSentFromWebContent] MessageParam RemoteGStreamerCaptureManager.CaptureFrame memory
 }
 
 [UnsafeWrapper] WebCore::SharedMemoryHandle {

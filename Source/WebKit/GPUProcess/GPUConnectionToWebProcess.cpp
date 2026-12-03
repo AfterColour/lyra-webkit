@@ -179,6 +179,9 @@
 
 #if ENABLE(VIDEO)
 #include "RemoteVideoFrameObjectHeap.h"
+#if ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && OS(WINDOWS)
+#include "RemoteGStreamerCaptureManagerProxy.h"
+#endif
 #endif
 
 #if ENABLE(LINEAR_MEDIA_PLAYER)
@@ -335,6 +338,9 @@ GPUConnectionToWebProcess::GPUConnectionToWebProcess(GPUProcess& gpuProcess, Web
 #endif
 #if ENABLE(MEDIA_STREAM)
     , m_captureOrigin(SecurityOrigin::createOpaque())
+#if USE(GSTREAMER) && OS(WINDOWS)
+    , m_remoteGStreamerCaptureManagerProxy(RemoteGStreamerCaptureManagerProxy::create(m_connection.get()))
+#endif
 #endif
 #if ENABLE(VIDEO)
     , m_videoFrameObjectHeap(RemoteVideoFrameObjectHeap::create(m_connection.get()))
@@ -442,6 +448,9 @@ void GPUConnectionToWebProcess::didClose(IPC::Connection& connection)
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     if (RefPtr userMediaCaptureManagerProxy = std::exchange(m_userMediaCaptureManagerProxy, nullptr))
         userMediaCaptureManagerProxy->close();
+#endif
+#if ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && OS(WINDOWS)
+    m_remoteGStreamerCaptureManagerProxy->close();
 #endif
 #if ENABLE(VIDEO)
     protect(videoFrameObjectHeap())->close();
@@ -619,6 +628,10 @@ bool GPUConnectionToWebProcess::allowsExitUnderMemoryPressure() const
         return false;
 #endif
 
+#if ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && OS(WINDOWS)
+    if (m_remoteGStreamerCaptureManagerProxy->isCapturing())
+        return false;
+#endif
 #if ENABLE(WEB_AUDIO)
     RefPtr remoteAudioDestinationManager = m_remoteAudioDestinationManager.get();
     if (remoteAudioDestinationManager && !remoteAudioDestinationManager->allowsExitUnderMemoryPressure())
@@ -1424,6 +1437,9 @@ void GPUConnectionToWebProcess::updateCaptureAccess(bool allowAudioCapture, bool
     m_allowsAudioCapture |= allowAudioCapture;
     m_allowsVideoCapture |= allowVideoCapture;
     m_allowsDisplayCapture |= allowDisplayCapture;
+#if USE(GSTREAMER) && OS(WINDOWS)
+    m_remoteGStreamerCaptureManagerProxy->setAllowedCapture(m_allowsAudioCapture, m_allowsVideoCapture, m_allowsDisplayCapture);
+#endif
 }
 
 void GPUConnectionToWebProcess::updateCaptureOrigin(const WebCore::SecurityOriginData& originData)

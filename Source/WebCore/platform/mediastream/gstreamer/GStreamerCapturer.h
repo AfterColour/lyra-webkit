@@ -26,6 +26,7 @@
 
 #include "GStreamerCaptureDevice.h"
 #include "GStreamerCommon.h"
+#include "GStreamerRemoteCapture.h"
 #include "PipeWireCaptureDevice.h"
 
 #include <wtf/Lock.h>
@@ -57,6 +58,8 @@ public:
     // captured with d3d11screencapturesrc; or the system audio (DeviceType::SystemAudio, handle 0),
     // recorded with wasapi2src from the default output device.
     GStreamerCapturer(const CaptureDevice&, uint64_t windowsDisplayHandle);
+    // A floating source element for those.
+    static GstElement* createWindowsDisplaySource(CaptureDevice::DeviceType, uint64_t windowsDisplayHandle);
 #endif
     virtual ~GStreamerCapturer();
 
@@ -103,6 +106,15 @@ public:
     };
 
 protected:
+#if OS(WINDOWS)
+    // Asks the capturing process for the device (see GStreamerRemoteCapture.h) when there is one.
+    bool usesRemoteCapture() const;
+    void startRemoteCapture();
+    void stopRemoteCapture();
+    bool isCapturingRemotely() const { return m_remoteCaptureID; }
+    virtual void fillRemoteCaptureFormat(GStreamerRemoteCaptureTarget&) { }
+#endif
+
     GRefPtr<GstElement> m_sink;
     GRefPtr<GstElement> m_src WTF_GUARDED_BY_LOCK(m_lock);
     GRefPtr<GstElement> m_valve;
@@ -111,6 +123,7 @@ protected:
     std::optional<PipeWireCaptureDevice> m_pipewireDevice { };
 #if OS(WINDOWS)
     std::optional<uint64_t> m_windowsDisplayHandle;
+    uint64_t m_remoteCaptureID { 0 };
 #endif
     GRefPtr<GstCaps> m_caps;
     GRefPtr<GstElement> m_pipeline;

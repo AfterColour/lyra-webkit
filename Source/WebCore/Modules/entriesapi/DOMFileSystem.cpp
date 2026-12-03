@@ -34,6 +34,7 @@
 #include "ScriptExecutionContext.h"
 #include "ScriptWrappableInlines.h"
 #include <wtf/Borrow.h>
+#include "UserFileProvider.h"
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/FileSystem.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -57,21 +58,21 @@ static std::optional<FileSystem::FileType> fileTypeIgnoringHiddenFiles(const Str
 {
     if (FileSystem::isHiddenFile(fullPath))
         return std::nullopt;
-    return FileSystem::fileType(fullPath);
+    return UserFileProvider::fileType(fullPath);
 }
 
 static ExceptionOr<Vector<ListedChild>> listDirectoryWithMetadata(const String& fullPath)
 {
     ASSERT(!isMainThread());
-    if (FileSystem::fileType(fullPath) != FileSystem::FileType::Directory)
+    if (UserFileProvider::fileType(fullPath) != FileSystem::FileType::Directory)
         return Exception { ExceptionCode::NotFoundError, "Path no longer exists or is no longer a directory"_s };
 
     Vector<ListedChild> result;
-    FileSystem::traverseDirectory(fullPath, [&](const String& childName, FileSystem::FileType type) {
+    for (auto& [childName, type] : UserFileProvider::children(fullPath)) {
         auto childPath = FileSystem::pathByAppendingComponent(fullPath, childName);
         if (!FileSystem::isHiddenFile(childPath))
             result.append(ListedChild { childName, type });
-    });
+    }
     return result;
 }
 
@@ -271,6 +272,14 @@ void DOMFileSystem::getParent(ScriptExecutionContext& context, FileSystemEntry& 
 
     if (m_rootPath.isEmpty())
         return completionCallback(Exception { ExceptionCode::NotFoundError, "Path does not exist"_s });
+
+    // The folder of the dropped file is there, but a UserFileProvider would not let us look at it.
+    if (fullPath == m_rootPath) {
+        callOnMainThread([this, protectedThis = Ref { *this }, context = Ref { context }, completionCallback = WTF::move(completionCallback)] {
+            completionCallback(root(context));
+        });
+        return;
+    }
 
     m_workQueue->dispatch([protectedThis = Ref { *this }, context = Ref { context }, fullPath = crossThreadCopy(WTF::move(fullPath)), virtualPath = crossThreadCopy(WTF::move(virtualPath)), completionCallback = WTF::move(completionCallback)]() mutable {
         auto validatedVirtualPath = validatePathIsExpectedType(fullPath, WTF::move(virtualPath), FileSystem::FileType::Directory);

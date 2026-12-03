@@ -420,7 +420,27 @@ void GStreamerVideoCapturer::reconfigure()
 
     GST_INFO_OBJECT(m_pipeline.get(), "Setting video capture device caps to %" GST_PTR_FORMAT, caps.get());
     g_object_set(m_videoSrcMIMETypeFilter.get(), "caps", caps.get(), nullptr);
+#if OS(WINDOWS)
+    if (isCapturingRemotely())
+        startRemoteCapture();
+#endif
 }
+
+#if OS(WINDOWS)
+void GStreamerVideoCapturer::fillRemoteCaptureFormat(GStreamerRemoteCaptureTarget& target)
+{
+    if (!m_videoSrcMIMETypeFilter)
+        return;
+    GRefPtr<GstCaps> caps;
+    g_object_get(m_videoSrcMIMETypeFilter.get(), "caps", &caps.outPtr(), nullptr);
+    if (!caps || gst_caps_is_empty(caps.get()) || gst_caps_is_any(caps.get()))
+        return;
+    auto* structure = gst_caps_get_structure(caps.get(), 0);
+    target.mimeType = gstStructureGetName(structure).span();
+    target.width = gstStructureGet<int>(structure, "width"_s).value_or(0);
+    target.height = gstStructureGet<int>(structure, "height"_s).value_or(0);
+}
+#endif
 
 #undef GST_CAT_DEFAULT
 

@@ -18183,9 +18183,11 @@ void WebPageProxy::willStartCapture(UserMediaPermissionRequestProxy& request, Co
     activateMediaStreamCaptureInPage();
 
 #if ENABLE(GPU_PROCESS)
+#if !OS(WINDOWS) // The GPU process does all the capturing for sandboxed web processes.
     Ref preferences = m_preferences;
     if (!preferences->captureVideoInGPUProcessEnabled() && !preferences->captureAudioInGPUProcessEnabled())
         return callback();
+#endif
 
     Ref gpuProcess = protect(configuration().processPool())->ensureGPUProcess();
 #if PLATFORM(IOS_FAMILY)

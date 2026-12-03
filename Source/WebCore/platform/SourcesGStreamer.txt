@@ -116,6 +116,7 @@ platform/mediastream/gstreamer/GStreamerAudioCaptureSource.cpp
 platform/mediastream/gstreamer/GStreamerAudioCapturer.cpp
 platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp
 platform/mediastream/gstreamer/GStreamerCapturer.cpp
+platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
 platform/mediastream/gstreamer/GStreamerDisplayCaptureDeviceManager.cpp
 platform/mediastream/gstreamer/GStreamerMediaStreamSource.cpp
 platform/mediastream/gstreamer/GStreamerMockDevice.cpp

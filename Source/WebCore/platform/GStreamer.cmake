@@ -34,6 +34,10 @@ if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
         platform/graphics/gstreamer/GStreamerCommon.h
         platform/graphics/gstreamer/GUniquePtrGStreamer.h
 
+        platform/mediastream/gstreamer/GStreamerRemoteCapture.h
+        platform/mediastream/gstreamer/GStreamerRemoteCaptureDevice.h
+        platform/mediastream/gstreamer/GStreamerRemoteCaptureTarget.h
+
         platform/mediastream/libwebrtc/gstreamer/GStreamerVideoDecoderFactory.h
         platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
         platform/mediastream/libwebrtc/gstreamer/LibWebRTCProviderGStreamer.h

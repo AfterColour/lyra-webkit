@@ -30,6 +30,7 @@
 #include "MIMETypeRegistry.h"
 #include <JavaScriptCore/ArrayBufferView.h>
 #include "ThreadableBlobRegistry.h"
+#include "UserFileProvider.h"
 #include <wtf/DateMath.h>
 #include <wtf/FileSystem.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -118,7 +119,7 @@ int64_t File::lastModified() const
     // FIXME: This does sync-i/o on the main thread and also recalculates every time the method is called.
     // The i/o should be performed on a background thread,
     // and the result should be cached along with an asynchronous monitor for changes to the file.
-    auto modificationTime = FileSystem::fileModificationTime(m_path);
+    auto modificationTime = UserFileProvider::fileModificationTime(m_path);
     if (modificationTime)
         result = modificationTime->secondsSinceEpoch().millisecondsAs<int64_t>();
     else
@@ -155,7 +156,7 @@ String File::contentTypeForFile(const String& path)
 bool File::isDirectory() const
 {
     if (!m_isDirectory)
-        m_isDirectory = FileSystem::fileTypeFollowingSymlinks(m_path) == FileSystem::FileType::Directory;
+        m_isDirectory = UserFileProvider::fileTypeFollowingSymlinks(m_path) == FileSystem::FileType::Directory;
     return *m_isDirectory;
 }
 

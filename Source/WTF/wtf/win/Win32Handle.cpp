@@ -115,6 +115,21 @@ bool Win32Handle::currentProcessIsSandboxed()
     return isSandboxed;
 }
 
+bool Win32Handle::currentProcessIsInAppContainer()
+{
+    static const bool isInAppContainer = [] {
+        HANDLE token;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+            return false;
+        DWORD value = 0;
+        DWORD size = 0;
+        bool result = ::GetTokenInformation(token, TokenIsAppContainer, &value, sizeof(value), &size) && value;
+        ::CloseHandle(token);
+        return result;
+    }();
+    return isInAppContainer;
+}
+
 Win32Handle Win32Handle::createFromIPCData(IPCData&& data)
 {
     auto isValidHandle = [] (HANDLE h) {

@@ -133,6 +133,7 @@ class RemoteWCVideoSurface;
 #if ENABLE(VIDEO)
 class RemoteAudioVideoRendererProxyManager;
 class RemoteMediaPlayerManagerProxy;
+class RemoteGStreamerCaptureManagerProxy;
 class RemoteVideoFrameObjectHeap;
 #endif
 
@@ -428,6 +429,9 @@ private:
 
 #if ENABLE(MEDIA_STREAM)
     Ref<WebCore::SecurityOrigin> m_captureOrigin;
+#if USE(GSTREAMER) && OS(WINDOWS)
+    const Ref<RemoteGStreamerCaptureManagerProxy> m_remoteGStreamerCaptureManagerProxy;
+#endif
     bool m_allowsAudioCapture { false };
     bool m_allowsVideoCapture { false };
     bool m_allowsDisplayCapture { false };

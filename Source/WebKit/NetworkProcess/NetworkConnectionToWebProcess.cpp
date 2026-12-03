@@ -1681,6 +1681,34 @@ void NetworkConnectionToWebProcess::blobSize(const URL& url, CompletionHandler<v
     completionHandler(session ? session->blobRegistry().blobSize(url) : 0);
 }
 
+// What the File APIs need to know about the files and folders the user gave the page, which a
+// sandboxed web process cannot look at itself.
+void NetworkConnectionToWebProcess::userFileInfo(const String& path, CompletionHandler<void(bool, bool, bool, std::optional<WallTime>)>&& completionHandler)
+{
+    if (!isFilePathAllowed(path))
+        return completionHandler(false, false, false, std::nullopt);
+    auto type = FileSystem::fileType(path);
+    if (!type)
+        return completionHandler(false, false, false, std::nullopt);
+    bool isDirectory = FileSystem::fileTypeFollowingSymlinks(path) == FileSystem::FileType::Directory;
+    completionHandler(true, isDirectory, *type == FileSystem::FileType::SymbolicLink, FileSystem::fileModificationTime(path));
+}
+
+void NetworkConnectionToWebProcess::userFileChildren(const String& path, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
+{
+    Vector<String> directories;
+    Vector<String> files;
+    if (isFilePathAllowed(path)) {
+        FileSystem::traverseDirectory(path, [&](const String& name, FileSystem::FileType type) {
+            if (type == FileSystem::FileType::Directory)
+                directories.append(name);
+            else if (type == FileSystem::FileType::Regular)
+                files.append(name);
+        });
+    }
+    completionHandler(WTF::move(directories), WTF::move(files));
+}
+
 void NetworkConnectionToWebProcess::writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&&)>&& completionHandler)
 {
     CheckedPtr session = networkSession();

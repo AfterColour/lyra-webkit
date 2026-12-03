@@ -82,6 +82,8 @@ messages -> NetworkConnectionToWebProcess WantsDispatchMessage {
     UnregisterBlobURL(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin)
     BlobType(URL url) -> (String result) Synchronous
     BlobSize(URL url) -> (uint64_t resultSize) Synchronous
+    UserFileInfo(String path) -> (bool exists, bool isDirectory, bool isSymbolicLink, std::optional<WallTime> modificationTime) Synchronous
+    UserFileChildren(String path) -> (Vector<String> directories, Vector<String> files) Synchronous
     WriteBlobsToTemporaryFilesForIndexedDB(Vector<String> blobURLs) -> (Vector<String> fileNames)
     RegisterBlobURLHandle(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin);
     UnregisterBlobURLHandle(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin);

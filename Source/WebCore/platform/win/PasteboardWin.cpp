@@ -97,12 +97,41 @@ static LRESULT CALLBACK PasteboardOwnerWndProc(HWND hWnd, UINT message, WPARAM w
     return lresult;
 }
 
+// OLE's clipboard is closed to the AppContainer of a sandboxed web process; the clipboard itself is not.
+static COMPtr<IDataObject> copyClipboardData(HWND owner)
+{
+    if (!::OpenClipboard(owner))
+        return nullptr;
+    COMPtr<WCDataObject> dataObject;
+    WCDataObject::createInstance(&dataObject);
+    for (auto* format : { plainTextWFormat(), plainTextFormat(), urlWFormat(), urlFormat(), htmlFormat(), filenameWFormat(), filenameFormat(), cfHDropFormat() }) {
+        if (!::IsClipboardFormatAvailable(format->cfFormat))
+            continue;
+        HANDLE data = ::GetClipboardData(format->cfFormat);
+        SIZE_T size = data ? ::GlobalSize(data) : 0;
+        if (!size)
+            continue;
+        STGMEDIUM medium { };
+        medium.tymed = TYMED_HGLOBAL;
+        medium.hGlobal = ::GlobalAlloc(GMEM_MOVEABLE, size);
+        if (!medium.hGlobal)
+            continue;
+        memcpySpan(std::span { static_cast<uint8_t*>(::GlobalLock(medium.hGlobal)), size }, std::span { static_cast<const uint8_t*>(::GlobalLock(data)), size });
+        ::GlobalUnlock(data);
+        ::GlobalUnlock(medium.hGlobal);
+        if (FAILED(dataObject->SetData(format, &medium, TRUE)))
+            ::GlobalFree(medium.hGlobal);
+    }
+    ::CloseClipboard();
+    return COMPtr<IDataObject> { dataObject.get() };
+}
+
 std::unique_ptr<Pasteboard> Pasteboard::createForCopyAndPaste(std::unique_ptr<PasteboardContext>&& context)
 {
     auto pasteboard = makeUnique<Pasteboard>(WTF::move(context));
     COMPtr<IDataObject> clipboardData;
     if (!SUCCEEDED(OleGetClipboard(&clipboardData)))
-        clipboardData = 0;
+        clipboardData = copyClipboardData(pasteboard->m_owner);
     pasteboard->setExternalDataObject(clipboardData.get());
     return pasteboard;
 }

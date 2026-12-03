@@ -51,6 +51,9 @@ public:
     void setSinkVideoFrameCallback(SinkVideoFrameCallback&&);
 
 private:
+#if OS(WINDOWS)
+    void fillRemoteCaptureFormat(GStreamerRemoteCaptureTarget&) final;
+#endif
     void handleSample(GRefPtr<GstSample>&&);
     bool setSize(const IntSize&);
     const IntSize& size() const LIFETIME_BOUND { return m_size; }

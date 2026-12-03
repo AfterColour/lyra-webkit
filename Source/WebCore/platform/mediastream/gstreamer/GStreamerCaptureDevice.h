@@ -36,11 +36,19 @@ public:
     {
     }
 
-    [[nodiscard]] GRefPtr<GstCaps> caps() const { return adoptGRef(gst_device_get_caps(m_device.get())); }
+    // A device of another process (see GStreamerRemoteCapture.h): no GstDevice, only its caps.
+    GStreamerCaptureDevice(GRefPtr<GstCaps>&& caps, const String& persistentId, DeviceType type, const String& label)
+        : CaptureDevice(persistentId, type, label, emptyString())
+        , m_caps(WTF::move(caps))
+    {
+    }
+
+    [[nodiscard]] GRefPtr<GstCaps> caps() const { return m_device ? adoptGRef(gst_device_get_caps(m_device.get())) : m_caps; }
     GstDevice* device() const { return m_device.get(); }
 
 private:
     GRefPtr<GstDevice> m_device;
+    GRefPtr<GstCaps> m_caps;
 };
 
 }

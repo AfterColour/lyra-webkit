@@ -20,7 +20,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-headers: <wtf/win/Win32Handle.h>
+headers: <WebCore/GStreamerRemoteCaptureDevice.h> <WebCore/GStreamerRemoteCaptureTarget.h> <wtf/win/Win32Handle.h>
 [CustomHeader, CustomEncoder, RValue, CreateUsing=createFromIPCData] class WTF::Win32Handle {
     WTF::Win32Handle::IPCData toIPCData()
 }
@@ -29,3 +29,22 @@ headers: <wtf/win/Win32Handle.h>
     uintptr_t handle
     DWORD processID
 }
+
+#if ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
+[CustomHeader] struct WebCore::GStreamerRemoteCaptureDevice {
+    WebCore::CaptureDevice::DeviceType type;
+    String persistentId;
+    String label;
+    bool isDefault;
+    String caps;
+};
+
+[CustomHeader] struct WebCore::GStreamerRemoteCaptureTarget {
+    WebCore::CaptureDevice::DeviceType type;
+    String persistentId;
+    uint64_t displayHandle;
+    String mimeType;
+    int width;
+    int height;
+};
+#endif

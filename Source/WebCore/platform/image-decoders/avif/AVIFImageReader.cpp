@@ -50,7 +50,7 @@ AVIFImageReader::AVIFImageReader(AVIFImageDecoder& decoder)
     m_avifDecoder->strictFlags &= ~AVIF_STRICT_PIXI_REQUIRED;
     m_avifDecoder->ignoreExif = AVIF_TRUE;
     m_avifDecoder->ignoreXMP = AVIF_TRUE;
-    m_avifDecoder->maxThreads = std::clamp(numberOfProcessorCores() / 2, 1, 4);
+    m_avifDecoder->maxThreads = std::clamp(WTF::numberOfProcessorCores() / 2, 1, 4);
 }
 
 AVIFImageReader::~AVIFImageReader() = default;

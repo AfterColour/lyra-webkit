@@ -1384,7 +1384,7 @@ IGNORE_WARNINGS_END
 #if USE(GLIB)
         if (g_object_class_find_property(objectClass, "client-name")) {
             auto& clientName = getApplicationName();
-            g_object_set(object, "client-name", clientName.ascii().data(), nullptr);
+            g_object_set(object, "client-name", makeLossyASCIICString(clientName).data(), nullptr);
         }
 #endif
     }), role.isolatedCopy().releaseImpl().leakRef(), static_cast<GClosureNotify>([](gpointer userData, GClosure*) {
@@ -1528,7 +1528,7 @@ GstElement* /* (transfer floating) */ makeGStreamerElement(UTF8CStringView facto
 {
     static Lock lock;
     static Vector<String> cache WTF_GUARDED_BY_LOCK(lock);
-    auto* element = gst_element_factory_make(factoryName.utf8(), name.isEmpty() ? nullptr : name.ascii().data());
+    auto* element = gst_element_factory_make(factoryName.utf8(), name.isEmpty() ? nullptr : makeLossyASCIICString(name).data());
     Locker locker { lock };
     if (!element) {
         String factoryNameString(factoryName.span());

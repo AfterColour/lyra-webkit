@@ -29,6 +29,7 @@
 #include "AnimationEffect.h"
 #include "AnimationPlaybackEvent.h"
 #include "AnimationTimeline.h"
+#include "AnimationTrigger.h"
 #include "CSSAnimationEvent.h"
 #include "CSSSerializationContext.h"
 #include "CSSStyleProperties.h"
@@ -707,7 +708,7 @@ void WebAnimation::updatePlaybackRate(double newPlaybackRate)
             return;
         
         auto newStartTime = protect(m_timeline)->currentTime().value();
-        if (m_pendingPlaybackRate)
+        if (*m_pendingPlaybackRate)
             newStartTime -= (unconstrainedCurrentTime.value() / m_pendingPlaybackRate.value());
         m_startTime = newStartTime;
         // 3. Apply any pending playback rate on animation.
@@ -2140,6 +2141,11 @@ void WebAnimation::progressBasedTimelineSourceDidChangeMetrics()
     ASSERT(m_timeline && m_timeline->isProgressBased());
     if (RefPtr effect = m_effect)
         effect->animationProgressBasedTimelineSourceDidChangeMetrics(range());
+}
+
+void WebAnimation::setTrigger(RefPtr<AnimationTrigger>&& trigger)
+{
+    m_trigger = WTF::move(trigger);
 }
 
 } // namespace WebCore

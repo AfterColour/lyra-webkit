@@ -16,16 +16,15 @@
 #include "libANGLE/Error.h"
 #include "libANGLE/angletypes.h"
 
-#define ANGLE_WGPU_TRY(context, command)                                                     \
-    do                                                                                       \
-    {                                                                                        \
-        auto ANGLE_LOCAL_VAR = command;                                                      \
-        if (ANGLE_UNLIKELY(::rx::webgpu::IsWgpuError(ANGLE_LOCAL_VAR)))                      \
-        {                                                                                    \
-            (context)->handleError(GL_INVALID_OPERATION, "Internal WebGPU error.", __FILE__, \
-                                   ANGLE_FUNCTION, __LINE__);                                \
-            return angle::Result::Stop;                                                      \
-        }                                                                                    \
+#define ANGLE_WGPU_TRY(context, command)                                \
+    do                                                                  \
+    {                                                                   \
+        auto ANGLE_LOCAL_VAR = command;                                 \
+        if (ANGLE_UNLIKELY(::rx::webgpu::IsWgpuError(ANGLE_LOCAL_VAR))) \
+        {                                                               \
+            (context)->handleWgpuError();                               \
+            return angle::Result::Stop;                                 \
+        }                                                               \
     } while (0)
 
 #define ANGLE_WGPU_BEGIN_DEBUG_ERROR_SCOPE(context)                            \
@@ -332,6 +331,8 @@ enum class RenderPassClosureReason
     CopyTextureToTexture,
     CopyImage,
     ClearWithDraw,
+    OcclusionQueryBegin,
+    OcclusionQueryResult,
 
     InvalidEnum,
     EnumCount = InvalidEnum,
@@ -431,9 +432,11 @@ struct PackedRenderPassDescriptor
 bool operator==(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b);
 bool operator!=(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b);
 
+// The occlusion query set is optional: the occlusion queries of the render pass write to it.
 RenderPassEncoderHandle CreateRenderPass(const DawnProcTable *wgpu,
                                          webgpu::CommandEncoderHandle commandEncoder,
-                                         const webgpu::PackedRenderPassDescriptor &desc);
+                                         const webgpu::PackedRenderPassDescriptor &desc,
+                                         const webgpu::QuerySetHandle &occlusionQuerySet);
 
 void GenerateCaps(const WGPULimits &limitWgpu,
                   gl::Caps *glCaps,

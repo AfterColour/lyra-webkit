@@ -152,6 +152,7 @@
 #include "WindowsKeyboardCodes.h"
 #include <ranges>
 #include <wtf/Assertions.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/Scope.h>
@@ -2321,11 +2322,11 @@ ScrollableArea* EventHandler::enclosingScrollableArea(Node* node) const
         }
 
         if (RefPtr plugin = dynamicDowncast<RenderEmbeddedObject>(*renderer)) {
-            if (CheckedPtr scrollableArea = plugin->scrollableArea()) {
-                Ref frame = m_frame.get();
-                RefPtr page = frame->page();
-                if (!page || page->chrome().client().usePluginRendererScrollableArea(frame))
-                    return scrollableArea.unsafeGet();
+            Ref frame = m_frame;
+            RefPtr page = frame->page();
+            if (!page || page->chrome().client().usePluginRendererScrollableArea(frame)) {
+                if (auto* scrollableArea = plugin->scrollableArea())
+                    return scrollableArea;
             }
         }
 
@@ -3317,7 +3318,7 @@ void EventHandler::updateMouseEventTargetNode(const AtomString& eventType, Node*
             if (auto lastElementUnderMouse = m_lastElementUnderMouse)
                 lastElementUnderMouse->dispatchMouseEvent(platformMouseEvent, eventNames.mouseoutEvent, 0, m_elementUnderMouse);
 
-            for (auto& chain : leftElementsChain) {
+            for (auto& chain : borrow(leftElementsChain)) {
                 if (hasCapturingMouseLeaveListener || chain->hasEventListeners(eventNames.pointerleaveEvent) || chain->hasEventListeners(eventNames.mouseleaveEvent))
                     chain->dispatchMouseEvent(platformMouseEvent, eventNames.mouseleaveEvent, 0, m_elementUnderMouse);
             }
@@ -3325,7 +3326,7 @@ void EventHandler::updateMouseEventTargetNode(const AtomString& eventType, Node*
             if (auto elementUnderMouse = m_elementUnderMouse)
                 elementUnderMouse->dispatchMouseEvent(platformMouseEvent, eventNames.mouseoverEvent, 0, m_lastElementUnderMouse);
 
-            for (auto& weakChain : enteredElementsChain | std::views::reverse) {
+            for (auto& weakChain : borrow(enteredElementsChain).get() | std::views::reverse) {
                 RefPtr chain = weakChain;
                 if (!chain)
                     continue;
@@ -3448,8 +3449,12 @@ void EventHandler::updateMouseEventTargetAfterLayoutIfNeeded()
         // mouse moving. In this case, the mouse did not move, but the element under the mouse still changed,
         // so we treat it internally as a mousemove event.
         updateMouseEventTargetNode(eventNames().mousemoveEvent, targetElement.get(), syntheticEvent, FireMouseOverOut::Yes);
-        if (document)
-            document->updateHoverActiveState(hoverTimerHitType, targetElement.get());
+        if (document) {
+            auto hitType = hoverTimerHitType;
+            if (m_mousePressed)
+                hitType.add(HitTestRequest::Type::Active);
+            document->updateHoverActiveState(hitType, targetElement.get());
+        }
     }
 }
 
@@ -5946,8 +5951,13 @@ std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEve
             RefPtr targetTouches = isTouchCancelEvent ? emptyList : RefPtr { touchesByTarget.get(target.get()) };
             ASSERT(targetTouches);
 
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+            auto isCancelable = event.canPreventNativeGestures() ? Event::IsCancelable::Yes : Event::IsCancelable::No;
+#else
+            auto isCancelable = Event::IsCancelable::Yes;
+#endif
             Ref<TouchEvent> touchEvent = TouchEvent::create(effectiveTouches.get(), targetTouches.get(), changedTouches[state].m_touches.get(),
-                stateName, downcast<Node>(*target).document().windowProxy(), { }, event.modifiers());
+                stateName, downcast<Node>(*target).document().windowProxy(), { }, event.modifiers(), isCancelable);
             target->dispatchEvent(touchEvent);
             swallowedEvent = swallowedEvent || touchEvent->defaultPrevented() || touchEvent->defaultHandled();
         }

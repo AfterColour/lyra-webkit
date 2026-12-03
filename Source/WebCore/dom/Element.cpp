@@ -348,6 +348,16 @@ inline ElementRareData& Element::ensureElementRareData()
     return uncheckedDowncast<ElementRareData>(ensureRareData());
 }
 
+Vector<QualifiedName>* Element::dirtyPresentationalHintAttributes() const
+{
+    return hasRareData() ? &elementRareData()->dirtyPresentationalHintAttributes() : nullptr;
+}
+
+Vector<QualifiedName>& Element::ensureDirtyPresentationalHintAttributes()
+{
+    return ensureElementRareData().dirtyPresentationalHintAttributes();
+}
+
 void Element::setTabIndexExplicitly(std::optional<int> tabIndex)
 {
     if (!tabIndex) {
@@ -692,13 +702,14 @@ bool Element::dispatchSimulatedClick(Event* underlyingEvent, SimulatedClickMouse
 Ref<Node> Element::cloneNodeInternal(Document& document, CloningOperation type, CustomElementRegistry* fallbackRegistry) const
 {
     switch (type) {
-    case CloningOperation::SelfOnly:
-    case CloningOperation::SelfWithTemplateContent: {
+    case CloningOperation::SelfWithShadowTree: {
         Ref clone = cloneElementWithoutChildren(document, fallbackRegistry);
         ScriptDisallowedScope::EventAllowedScope eventAllowedScope { clone };
         cloneShadowTreeIfPossible(clone);
         return clone;
     }
+    case CloningOperation::SelfWithTemplateContent:
+        return cloneElementWithoutChildren(document, fallbackRegistry);
     case CloningOperation::Everything:
         break;
     }
@@ -711,7 +722,9 @@ std::optional<ShadowRoot> Element::serializeShadowRoot() const
     RefPtr oldShadowRoot = this->shadowRoot();
     if (!oldShadowRoot || !oldShadowRoot->isClonable())
         return std::nullopt;
-    return std::get<ShadowRoot>(oldShadowRoot->serializeNode(Node::CloningOperation::SelfWithTemplateContent).data);
+    auto shadowRoot = std::get<ShadowRoot>(oldShadowRoot->serializeNode(Node::CloningOperation::SelfWithTemplateContent).data);
+    shadowRoot.children = oldShadowRoot->serializeChildNodes();
+    return shadowRoot;
 }
 template std::optional<SerializedNode::ShadowRoot> Element::serializeShadowRoot() const;
 
@@ -727,11 +740,15 @@ template Vector<SerializedNode::Element::Attribute> Element::serializeAttributes
 SerializedNode Element::serializeNode(CloningOperation type) const
 {
     Vector<SerializedNode> children;
+    std::optional<SerializedNode::ShadowRoot> shadowRoot;
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
+        shadowRoot = serializeShadowRoot<SerializedNode::ShadowRoot>();
+        break;
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
+        shadowRoot = serializeShadowRoot<SerializedNode::ShadowRoot>();
         children = serializeChildNodes();
         break;
     }
@@ -740,11 +757,11 @@ SerializedNode Element::serializeNode(CloningOperation type) const
         { WTF::move(children) },
         { tagQName() },
         serializeAttributes<SerializedNode::Element::Attribute>(),
-        serializeShadowRoot<SerializedNode::ShadowRoot>()
+        WTF::move(shadowRoot)
     } };
 }
 
-void Element::cloneShadowTreeIfPossible(Element& newHost) const
+void Element::cloneShadowTreeIfPossible(Element& newHost, ShouldCloneChild shouldCloneChild) const
 {
     RefPtr oldShadowRoot = this->shadowRoot();
     if (!oldShadowRoot || !oldShadowRoot->isClonable())
@@ -755,7 +772,10 @@ void Element::cloneShadowTreeIfPossible(Element& newHost) const
         return downcast<ShadowRoot>(WTF::move(clone));
     }();
     newHost.addShadowRoot(clonedShadowRoot.copyRef());
-    oldShadowRoot->cloneChildNodes(protect(newHost.document()), nullptr, clonedShadowRoot);
+    if (shouldCloneChild)
+        oldShadowRoot->cloneChildNodes(protect(newHost.document()), nullptr, clonedShadowRoot, shouldCloneChild);
+    else
+        oldShadowRoot->cloneChildNodes(protect(newHost.document()), nullptr, clonedShadowRoot);
 }
 
 Ref<Element> Element::cloneElementWithChildren(Document& document, CustomElementRegistry* fallbackRegistry) const
@@ -875,6 +895,9 @@ ALWAYS_INLINE void Element::synchronizeAttribute(const QualifiedName& name) cons
         return;
     }
 
+    if (!elementData()->animatedSVGAttributesAreDirty())
+        return;
+
     if (auto* svgElement = dynamicDowncast<SVGElement>(*this)) {
         const_cast<SVGElement&>(*svgElement).synchronizeAttribute(name);
     }
@@ -898,6 +921,9 @@ ALWAYS_INLINE void Element::synchronizeAttribute(const AtomString& localName) co
         uncheckedDowncast<StyledElement>(*this).synchronizeStyleAttributeInternal();
         return;
     }
+
+    if (!elementData()->animatedSVGAttributesAreDirty())
+        return;
 
     if (auto* svgElement = dynamicDowncast<SVGElement>(*this)) {
         const_cast<SVGElement&>(*svgElement).synchronizeAttribute(QualifiedName(nullAtom(), localName, nullAtom()));
@@ -2272,9 +2298,13 @@ Ref<DOMRect> Element::getBoundingClientRect()
 
 IntRect Element::screenRect() const
 {
-    if (CheckedPtr renderer = this->renderer())
-        return protect(document().view())->contentsToScreen(renderer->absoluteBoundingBoxRect());
-    return IntRect();
+    CheckedPtr renderer = this->renderer();
+    RefPtr page = document().page();
+    if (!renderer || !page)
+        return IntRect();
+    if (RefPtr view = document().view(); view && view->platformWidget())
+        return view->contentsToScreen(renderer->absoluteBoundingBoxRect());
+    return page->chrome().rootViewToScreen(boundingBoxInMainFrameViewCoordinates());
 }
 
 const AtomString& Element::getAttribute(const AtomString& qualifiedName) const
@@ -3683,7 +3713,7 @@ ExceptionOr<ShadowRoot&> Element::attachShadow(const ShadowRootInit& init, std::
     return shadow.get();
 }
 
-ExceptionOr<ShadowRoot&> Element::attachDeclarativeShadow(ShadowRootMode mode, ShadowRootDelegatesFocus delegatesFocus, ShadowRootClonable clonable, ShadowRootSerializable serializable, SlotAssignmentMode slotAssignment, String referenceTarget, CustomElementRegistryKind registryKind)
+ExceptionOr<ShadowRoot&> Element::attachDeclarativeShadow(ShadowRootMode mode, ShadowRootDelegatesFocus delegatesFocus, ShadowRootClonable clonable, ShadowRootSerializable serializable, SlotAssignmentMode slotAssignment, String&& referenceTarget, CustomElementRegistryKind registryKind)
 {
     if (this->shadowRoot())
         return Exception { ExceptionCode::NotSupportedError };
@@ -3694,7 +3724,7 @@ ExceptionOr<ShadowRoot&> Element::attachDeclarativeShadow(ShadowRootMode mode, S
         serializable == ShadowRootSerializable::Yes,
         slotAssignment,
         std::nullopt,
-        referenceTarget,
+        WTF::move(referenceTarget),
     }, registryKind);
     if (exceptionOrShadowRoot.hasException())
         return exceptionOrShadowRoot.releaseException();
@@ -3770,10 +3800,8 @@ ShadowRoot& Element::ensureUserAgentShadowRoot()
 ShadowRoot& Element::createUserAgentShadowRoot()
 {
     ASSERT(!userAgentShadowRoot());
-    Ref newShadow = ShadowRoot::create(protect(document()), ShadowRootMode::UserAgent);
-    SUPPRESS_UNCHECKED_LOCAL auto& shadow = newShadow.unsafeGet();
-    addShadowRoot(WTF::move(newShadow));
-    return shadow;
+    addShadowRoot(ShadowRoot::create(protect(document()), ShadowRootMode::UserAgent));
+    return *userAgentShadowRoot();
 }
 
 inline void Node::setCustomElementState(CustomElementState state)
@@ -3859,12 +3887,9 @@ CustomElementRegistry* Element::customElementRegistry() const
 CustomElementDefaultARIA& Element::customElementDefaultARIA()
 {
     ASSERT(isPrecustomizedOrDefinedCustomElement());
-    CheckedPtr defaultARIA = elementRareData()->customElementDefaultARIA();
-    if (!defaultARIA) {
+    if (!elementRareData()->customElementDefaultARIA())
         elementRareData()->initializeCustomElementDefaultARIA(makeUnique<CustomElementDefaultARIA>());
-        defaultARIA = elementRareData()->customElementDefaultARIA();
-    }
-    return *defaultARIA.unsafeGet();
+    return *elementRareData()->customElementDefaultARIA();
 }
 
 CustomElementDefaultARIA* Element::customElementDefaultARIAIfExists() const
@@ -5065,10 +5090,9 @@ const Style::ComputedStyle& Element::resolvePseudoElementStyle(const Style::Pseu
         style->setPseudoElementIdentifier(pseudoElementIdentifier);
     }
 
-    CheckedPtr computedStyle = style.get();
     const_cast<Style::ComputedStyle*>(parentStyle.get())->addPseudoElementStyle(WTF::move(style));
     ASSERT(parentStyle->pseudoElementStyle(pseudoElementIdentifier));
-    return *computedStyle.unsafeGet();
+    return *parentStyle->pseudoElementStyle(pseudoElementIdentifier);
 }
 
 const Style::ComputedStyle* Element::computedStyle(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier)
@@ -5082,17 +5106,19 @@ const Style::ComputedStyle* Element::computedStyle(const std::optional<Style::Ps
     }
 
     // FIXME: This should call resolveComputedStyle() unconditionally so we check if the style is valid.
+    if (!pseudoElementIdentifier) {
+        if (auto* style = existingComputedStyle())
+            return style;
+        return resolveComputedStyle();
+    }
+
     CheckedPtr style = existingComputedStyle();
     if (!style)
         style = resolveComputedStyle();
 
-    if (pseudoElementIdentifier) {
-        if (auto* cachedPseudoStyle = style->pseudoElementStyle(*pseudoElementIdentifier))
-            return cachedPseudoStyle;
-        return &resolvePseudoElementStyle(*pseudoElementIdentifier);
-    }
-
-    return style.unsafeGet();
+    if (auto* cachedPseudoStyle = style->pseudoElementStyle(*pseudoElementIdentifier))
+        return cachedPseudoStyle;
+    return &resolvePseudoElementStyle(*pseudoElementIdentifier);
 }
 
 // FIXME: The caller should be able to just use computedStyle().
@@ -5123,16 +5149,6 @@ void Element::setChildIndex(unsigned index)
 {
     ElementRareData& rareData = ensureElementRareData();
     rareData.setChildIndex(index);
-}
-
-bool Element::hasFlagsSetDuringStylingOfChildren() const
-{
-    return childrenAffectedByFirstChildRules()
-        || childrenAffectedByLastChildRules()
-        || childrenAffectedByForwardPositionalRules()
-        || descendantsAffectedByForwardPositionalRules()
-        || childrenAffectedByBackwardPositionalRules()
-        || descendantsAffectedByBackwardPositionalRules();
 }
 
 unsigned Element::rareDataChildIndex() const
@@ -5551,7 +5567,7 @@ AtomString Element::viewTransitionCapturedName(const std::optional<Style::Pseudo
     return hasRareData() ? elementRareData()->viewTransitionCapturedName(pseudoElementIdentifier) : nullAtom();
 }
 
-void Element::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, AtomString captureName)
+void Element::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, const AtomString& captureName)
 {
     return ensureElementRareData().setViewTransitionCapturedName(pseudoElementIdentifier, captureName);
 }

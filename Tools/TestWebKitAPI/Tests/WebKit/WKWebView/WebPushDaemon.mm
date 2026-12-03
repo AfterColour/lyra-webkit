@@ -1243,12 +1243,12 @@ public:
 
     _WKNotificationData *mostRecentNotification()
     {
-        return m_delegate.get().mostRecentNotification.unsafeGet();
+        return m_delegate.get().mostRecentNotification.autorelease();
     }
 
     NSURL *mostRecentActionURL()
     {
-        return m_delegate.get().mostRecentActionURL.unsafeGet();
+        return m_delegate.get().mostRecentActionURL.autorelease();
     }
 
     std::optional<uint64_t> mostRecentAppBadge()
@@ -1463,9 +1463,9 @@ public:
         auto connection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service");
         auto sender = WebPushXPCConnectionMessageSender { connection.get() };
         bool webPushDaemonDone = false;
-        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::GetPushTopicsForTesting(), [&](Vector<String> enabled, Vector<String> ignored) {
-            enabledTopics = enabled;
-            ignoredTopics = ignored;
+        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::GetPushTopicsForTesting(), [&](Vector<String>&& enabled, Vector<String>&& ignored) {
+            enabledTopics = WTF::move(enabled);
+            ignoredTopics = WTF::move(ignored);
             webPushDaemonDone = true;
         });
         TestWebKitAPI::Util::run(&webPushDaemonDone);

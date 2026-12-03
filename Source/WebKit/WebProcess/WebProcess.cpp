@@ -114,6 +114,7 @@
 #include "WebsiteData.h"
 #include "WebsiteDataStoreParameters.h"
 #include "WebsiteDataType.h"
+#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/JSLock.h>
 #include <JavaScriptCore/MemoryStatistics.h>
 #include <JavaScriptCore/WasmFaultSignalHandler.h>
@@ -185,6 +186,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URLParser.h>
 #include <wtf/WTFProcess.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/TextStream.h>
 
@@ -352,18 +354,18 @@ WebProcess& WebProcess::singleton()
     return process.get().get();
 }
 
-WebNotificationManager& WebProcess::notificationManager()
+WebNotificationManager& WebProcess::notificationManager() LIFETIME_BOUND
 {
     return *supplement<WebNotificationManager>();
 }
 
-WebGeolocationManager& WebProcess::geolocationManager()
+WebGeolocationManager& WebProcess::geolocationManager() LIFETIME_BOUND
 {
     return *supplement<WebGeolocationManager>();
 }
 
 #if ENABLE(MEDIA_STREAM)
-UserMediaCaptureManager& WebProcess::userMediaCaptureManager()
+UserMediaCaptureManager& WebProcess::userMediaCaptureManager() LIFETIME_BOUND
 {
     return *supplement<UserMediaCaptureManager>();
 }
@@ -471,6 +473,8 @@ void WebProcess::initializeProcess(const AuxiliaryProcessInitializationParameter
 
     platformInitializeProcess(parameters);
     updateCPULimit();
+
+    Inspector::IdentifiersFactory::setIdentifierPrefix(String::number(parameters.processIdentifier->toUInt64()));
 }
 
 void WebProcess::initializeConnection(IPC::Connection* connection)
@@ -1236,7 +1240,17 @@ bool WebProcess::filterUnhandledMessage(IPC::Connection&, IPC::Decoder& decoder)
     // Note: due to receiving messages to non-existing IDs, we have to filter the messages.
     // This should be removed once these messages are fixed.
     LOG_ERROR("Unhandled web process message '%s' (destination: %" PRIu64 " pid: %d)", description(decoder.messageName()).characters(), decoder.destinationID(), static_cast<int>(getCurrentProcessID()));
+    ++m_unhandledMessageCountForTesting;
+    if (m_unhandledMessagesForTesting.size() < maxUnhandledMessagesForTesting)
+        m_unhandledMessagesForTesting.append({ decoder.messageName(), decoder.destinationID() });
     return true;
+}
+
+void WebProcess::getUnhandledMessagesForTesting(CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&& completionHandler)
+{
+    completionHandler(m_unhandledMessageCountForTesting, WTF::map(m_unhandledMessagesForTesting, [](auto& message) {
+        return makeString(description(message.first), " destination="_s, message.second);
+    }));
 }
 
 void WebProcess::didClose(IPC::Connection& connection)
@@ -1472,7 +1486,7 @@ static NetworkProcessConnectionInfo getNetworkProcessConnection(IPC::Connection&
     return connectionInfo;
 }
 
-NetworkProcessConnection& WebProcess::ensureNetworkProcessConnection()
+NetworkProcessConnection& WebProcess::ensureNetworkProcessConnection() LIFETIME_BOUND
 {
     RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(m_sessionID);
@@ -1586,7 +1600,7 @@ void WebProcess::networkProcessConnectionClosed(NetworkProcessConnection* connec
     }
 }
 
-WebFileSystemStorageConnection& WebProcess::fileSystemStorageConnection()
+WebFileSystemStorageConnection& WebProcess::fileSystemStorageConnection() LIFETIME_BOUND
 {
     if (!m_fileSystemStorageConnection)
         m_fileSystemStorageConnection = WebFileSystemStorageConnection::create(Ref { ensureNetworkProcessConnection().connection() });
@@ -1601,7 +1615,7 @@ WebLoaderStrategy& WebProcess::webLoaderStrategy()
 
 #if ENABLE(GPU_PROCESS)
 
-GPUProcessConnection& WebProcess::ensureGPUProcessConnection()
+GPUProcessConnection& WebProcess::ensureGPUProcessConnection() LIFETIME_BOUND
 {
     RELEASE_ASSERT(RunLoop::isMain());
     assertIsMainRunLoop();
@@ -1680,7 +1694,7 @@ void WebProcess::gpuProcessConnectionDidBecomeUnresponsive()
 }
 
 #if PLATFORM(COCOA) && USE(LIBWEBRTC)
-LibWebRTCCodecs& WebProcess::libWebRTCCodecs()
+LibWebRTCCodecs& WebProcess::libWebRTCCodecs() LIFETIME_BOUND
 {
     if (!m_libWebRTCCodecs)
         lazyInitialize(m_libWebRTCCodecs, LibWebRTCCodecs::create());
@@ -1689,7 +1703,7 @@ LibWebRTCCodecs& WebProcess::libWebRTCCodecs()
 #endif
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
-AudioMediaStreamTrackRendererInternalUnitManager& WebProcess::audioMediaStreamTrackRendererInternalUnitManager()
+AudioMediaStreamTrackRendererInternalUnitManager& WebProcess::audioMediaStreamTrackRendererInternalUnitManager() LIFETIME_BOUND
 {
     if (!m_audioMediaStreamTrackRendererInternalUnitManager)
         lazyInitialize(m_audioMediaStreamTrackRendererInternalUnitManager, makeUnique<AudioMediaStreamTrackRendererInternalUnitManager>());
@@ -1701,7 +1715,7 @@ AudioMediaStreamTrackRendererInternalUnitManager& WebProcess::audioMediaStreamTr
 
 #if ENABLE(MODEL_PROCESS)
 
-ModelProcessConnection& WebProcess::ensureModelProcessConnection()
+ModelProcessConnection& WebProcess::ensureModelProcessConnection() LIFETIME_BOUND
 {
     RELEASE_ASSERT(RunLoop::isMain());
 
@@ -2332,14 +2346,17 @@ void WebProcess::setOptInCookiePartitioningEnabled(bool enabled)
 
 void WebProcess::ensureAutomationSessionProxy(const String& sessionIdentifier)
 {
+    if (m_automationSessionProxy && m_automationSessionProxy->sessionIdentifier() == sessionIdentifier)
+        return;
+    if (RefPtr automationSessionProxy = std::exchange(m_automationSessionProxy, nullptr))
+        automationSessionProxy->endAutomationSession();
     m_automationSessionProxy = WebAutomationSessionProxy::create(sessionIdentifier);
 }
 
 void WebProcess::destroyAutomationSessionProxy()
 {
-    if (RefPtr automationSessionProxy = m_automationSessionProxy)
-        automationSessionProxy->cancelPendingEvaluateJavaScriptCallbacks();
-    m_automationSessionProxy = nullptr;
+    if (RefPtr automationSessionProxy = std::exchange(m_automationSessionProxy, nullptr))
+        automationSessionProxy->endAutomationSession();
 }
 
 void WebProcess::prefetchDNS(const String& hostname)
@@ -2376,7 +2393,7 @@ void WebProcess::clearCachedPage(BackForwardFrameItemIdentifier backForwardFrame
 }
 
 #if USE(LIBWEBRTC)
-LibWebRTCNetwork& WebProcess::libWebRTCNetwork()
+LibWebRTCNetwork& WebProcess::libWebRTCNetwork() LIFETIME_BOUND
 {
     if (!m_libWebRTCNetwork)
         lazyInitialize(m_libWebRTCNetwork, makeUniqueWithoutRefCountedCheck<LibWebRTCNetwork>(*this));
@@ -2831,7 +2848,7 @@ bool WebProcess::shouldUseRemoteRenderingForWebGL() const
 #endif // ENABLE(GPU_PROCESS)
 
 #if ENABLE(MEDIA_STREAM)
-SpeechRecognitionRealtimeMediaSourceManager& WebProcess::ensureSpeechRecognitionRealtimeMediaSourceManager()
+SpeechRecognitionRealtimeMediaSourceManager& WebProcess::ensureSpeechRecognitionRealtimeMediaSourceManager() LIFETIME_BOUND
 {
     if (!m_speechRecognitionRealtimeMediaSourceManager)
         lazyInitialize(m_speechRecognitionRealtimeMediaSourceManager, makeUniqueWithoutRefCountedCheck<SpeechRecognitionRealtimeMediaSourceManager>(*this));
@@ -2841,21 +2858,21 @@ SpeechRecognitionRealtimeMediaSourceManager& WebProcess::ensureSpeechRecognition
 #endif
 
 #if ENABLE(GPU_PROCESS) && ENABLE(LEGACY_ENCRYPTED_MEDIA)
-RemoteLegacyCDMFactory& WebProcess::legacyCDMFactory()
+RemoteLegacyCDMFactory& WebProcess::legacyCDMFactory() LIFETIME_BOUND
 {
     return *supplement<RemoteLegacyCDMFactory>();
 }
 #endif
 
 #if ENABLE(GPU_PROCESS) && ENABLE(ENCRYPTED_MEDIA)
-RemoteCDMFactory& WebProcess::cdmFactory()
+RemoteCDMFactory& WebProcess::cdmFactory() LIFETIME_BOUND
 {
     return *supplement<RemoteCDMFactory>();
 }
 #endif
 
 #if ENABLE(GPU_PROCESS)
-RemoteMediaEngineConfigurationFactory& WebProcess::mediaEngineConfigurationFactory()
+RemoteMediaEngineConfigurationFactory& WebProcess::mediaEngineConfigurationFactory() LIFETIME_BOUND
 {
     return *supplement<RemoteMediaEngineConfigurationFactory>();
 }

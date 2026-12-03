@@ -64,9 +64,9 @@ public:
     JSC::JSValue getState(JSDOMGlobalObject&) const;
 
     void setState(RefPtr<SerializedScriptValue>&&);
-    SerializedScriptValue* state() const { return m_state.get(); }
+    SerializedScriptValue* state() const LIFETIME_BOUND { return m_state.get(); }
 
-    HistoryItem& associatedHistoryItem() const { return m_associatedHistoryItem; }
+    HistoryItem& associatedHistoryItem() const LIFETIME_BOUND { return m_associatedHistoryItem; }
 
     void dispatchDisposeEvent();
 
@@ -78,7 +78,7 @@ private:
         ReferrerPolicy referrerPolicy { ReferrerPolicy::Default };
     };
 
-    NavigationHistoryEntry(Navigation&, const DocumentState&, Ref<HistoryItem>&&, String urlString, RefPtr<SerializedScriptValue>&& state = { }, WTF::UUID = WTF::UUID::createVersion4());
+    NavigationHistoryEntry(Navigation&, const DocumentState&, Ref<HistoryItem>&&, const String& urlString, RefPtr<SerializedScriptValue>&& state = { }, WTF::UUID = WTF::UUID::createVersion4());
 
     // ActiveDOMObject.
     NODELETE bool virtualHasPendingActivity() const final;

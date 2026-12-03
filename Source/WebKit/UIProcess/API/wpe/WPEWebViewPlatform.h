@@ -73,6 +73,8 @@ public:
     WebKit::RendererBufferDescription renderBufferDescription() const;
 
     void handleGesture(WPEEvent*);
+    void cancelGesture();
+    bool isTouchPanInProgress() const { return m_touchPanInProgress; }
 
 #if ENABLE(CONTEXT_MENUS)
     void cancelLongPress();
@@ -112,7 +114,9 @@ private:
     uint32_t m_displayID { 0 };
     unsigned long m_bufferRenderedID { 0 };
     Vector<CompletionHandler<void()>> m_nextPresentationUpdateCallbacks;
+#if ENABLE(TOUCH_EVENTS)
     HashMap<uint32_t, GRefPtr<WPEEvent>> m_touchEvents;
+#endif
 #if ENABLE(FULLSCREEN_API)
     bool m_viewWasAlreadyInFullScreen { false };
 #endif
@@ -122,6 +126,7 @@ private:
     double m_longPressX { 0 };
     double m_longPressY { 0 };
 #endif // ENABLE(CONTEXT_MENUS)
+    bool m_touchPanInProgress { false };
 };
 
 } // namespace WKWPE

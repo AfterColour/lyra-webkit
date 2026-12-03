@@ -28,6 +28,7 @@
 
 #include "APIPageConfiguration.h"
 #include "APIWebsitePolicies.h"
+#include "DrawingAreaProxy.h"
 #include "EnhancedSecurity.h"
 #include "FrameProcess.h"
 #include "Logging.h"
@@ -258,10 +259,33 @@ RefPtr<WebProcessProxy> BrowsingContextGroup::processForNavigationToSite(const S
 
 void BrowsingContextGroup::processDidTerminate(WebPageProxy& page, WebProcessProxy& process)
 {
-    if (&page.siteIsolatedProcess() != &process)
+    if (&page.siteIsolatedProcess() == &process) {
+        m_pages.remove(page);
+        closeRemotePagesForPage(page);
         return;
-    m_pages.remove(page);
-    closeRemotePagesForPage(page);
+    }
+
+    // Subframes in the terminated process keep their FrameProcess until they reload, so disconnect
+    // the RemotePageProxy here instead of waiting for ~FrameProcess.
+    auto it = m_remotePages.find(page);
+    if (it == m_remotePages.end())
+        return;
+
+    Vector<Ref<RemotePageProxy>> remotePagesInProcess;
+    it->value.removeIf([&](auto& remotePage) {
+        if (remotePage->process().coreProcessIdentifier() != process.coreProcessIdentifier())
+            return false;
+        remotePagesInProcess.append(remotePage);
+        return true;
+    });
+    if (it->value.isEmpty())
+        m_remotePages.remove(it);
+
+    if (RefPtr sharedProcess = m_sharedProcess; sharedProcess && sharedProcess->process().coreProcessIdentifier() == process.coreProcessIdentifier())
+        m_pagesInSharedProcess.remove(page);
+
+    for (Ref remotePage : remotePagesInProcess)
+        remotePage->disconnect(ShouldSendCloseMessage::No);
 }
 
 void BrowsingContextGroup::addFrameProcess(FrameProcess& process)
@@ -546,7 +570,9 @@ void BrowsingContextGroup::transitionProvisionalPageToRemotePage(ProvisionalPage
         ASSERT(existingPage->page() == newRemotePage->page());
     }
 #endif
-    set.add(WTF::move(newRemotePage));
+    set.add(newRemotePage.copyRef());
+    if (RefPtr drawingArea = page.page()->drawingArea())
+        newRemotePage->setDrawingArea(drawingArea.get());
 }
 
 bool BrowsingContextGroup::hasRemotePages(const WebPageProxy& page)

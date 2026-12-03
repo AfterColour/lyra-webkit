@@ -213,7 +213,7 @@ bool WebExtension::validateResourceData(NSURL *resourceURL, NSData *resourceData
 }
 #endif // PLATFORM(MAC)
 
-std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors)
+std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors, AllowInlineResourceURLs allowInlineResourceURLs)
 {
     ASSERT(originalPath);
 
@@ -225,23 +225,25 @@ std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForP
 
     auto *cocoaPath = path.createNSString().get();
 
-    if ([cocoaPath hasPrefix:@"data:"]) {
-        if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
-            return API::Data::create(decodedURL.value().data);
+    if (allowInlineResourceURLs == AllowInlineResourceURLs::Yes) {
+        if ([cocoaPath hasPrefix:@"data:"]) {
+            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
+                return API::Data::create(decodedURL.value().data);
 
-        ASSERT([cocoaPath isEqualToString:@"data:"]);
-        return API::Data::create(std::span<const uint8_t> { });
+            ASSERT([cocoaPath isEqualToString:@"data:"]);
+            return API::Data::create(std::span<const uint8_t> { });
+        }
+
+        if ([cocoaPath hasPrefix:@"symbol:"])
+            return makeUnexpected(nullptr);
     }
-
-    if ([cocoaPath hasPrefix:@"symbol:"])
-        return makeUnexpected(nullptr);
 
     // Remove leading slash to normalize the path for lookup/storage in the cache dictionary.
     if ([cocoaPath hasPrefix:@"/"])
         cocoaPath = [cocoaPath substringFromIndex:1];
 
     if ([cocoaPath isEqualToString:generatedBackgroundPageFilename] || [cocoaPath isEqualToString:generatedBackgroundServiceWorkerFilename])
-        return API::Data::create(makeUTF8CString(generatedBackgroundContent()).span());
+        return API::Data::create(utf8Bytes(generatedBackgroundContent()));
 
     auto resourceKey = resourceKeyForPath(originalPath);
 
@@ -249,7 +251,7 @@ std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForP
         return *maybeData;
 
     if (auto maybeString = m_stringResources.getOptional(resourceKey)) {
-        auto data = API::Data::create(makeUTF8CString(*maybeString).span());
+        auto data = API::Data::create(utf8Bytes(*maybeString));
         m_dataResources.set(resourceKey, data);
         return data;
     }
@@ -322,7 +324,7 @@ std::expected<Ref<WebCore::Icon>, RefPtr<API::Error>> WebExtension::iconForPath(
         return makeUnexpected(nullptr);
     }
 
-    auto dataResult = resourceDataForPath(imagePath);
+    auto dataResult = resourceDataForPath(imagePath, CacheResult::No, SuppressNotFoundErrors::No, AllowInlineResourceURLs::Yes);
     if (!dataResult)
         return makeUnexpected(dataResult.error());
 

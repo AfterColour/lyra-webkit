@@ -63,6 +63,9 @@ private:
 
     bool isCapturingDisplay() const;
 
+    IntSize m_screenCaptureSize;
+    GRefPtr<GstCaps> m_screenCaptureCaps;
+
     GRefPtr<GstElement> m_videoSrcMIMETypeFilter;
 
     std::pair<GStreamerCapturer::SinkSignalsHolder, SinkVideoFrameCallback> m_sinkVideoFrameCallback;

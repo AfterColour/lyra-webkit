@@ -51,7 +51,7 @@ void WebExtensionAPIPermissions::getAll(Ref<WebExtensionCallbackHandler>&& callb
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/getAll
 
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::PermissionsGetAll(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Vector<String> permissions, Vector<String> origins) {
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::PermissionsGetAll(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Vector<String>&& permissions, Vector<String>&& origins) {
         auto globalContext = callback->globalContext();
 
         auto permissionsValue = fromArray(globalContext, WTF::move(permissions));
@@ -250,7 +250,7 @@ bool WebExtensionAPIPermissions::validatePermissionsDetails(HashSet<String>& per
     return true;
 }
 
-WebExtensionAPIEvent& WebExtensionAPIPermissions::onAdded()
+WebExtensionAPIEvent& WebExtensionAPIPermissions::onAdded() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/onAdded
 
@@ -260,7 +260,7 @@ WebExtensionAPIEvent& WebExtensionAPIPermissions::onAdded()
     return *m_onAdded;
 }
 
-WebExtensionAPIEvent& WebExtensionAPIPermissions::onRemoved()
+WebExtensionAPIEvent& WebExtensionAPIPermissions::onRemoved() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/onRemoved
 

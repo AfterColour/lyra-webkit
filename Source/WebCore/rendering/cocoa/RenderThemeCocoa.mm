@@ -144,7 +144,7 @@ static void drawFocusRingForPathForVectorBasedControls(const RenderObject& box, 
 
     // macOS controls have never honored outline offset.
 #if PLATFORM(IOS_FAMILY)
-    auto deviceScaleFactor = box.style().deviceScaleFactor();
+    auto deviceScaleFactor = box.document().deviceScaleFactor();
     auto outlineOffset = Style::evaluate<float>(Style::effectiveOutlineOffset(protect(box.style())), box.style().usedZoomForLength(), deviceScaleFactor);
 
     if (outlineOffset > 0) {
@@ -3155,6 +3155,8 @@ static void applyCommonButtonPaddingToStyleForVectorBasedControls(Style::Compute
 
 // FIXME: This is a copy of RenderThemeMeasureTextClient from RenderThemeIOS. Refactor to remove duplicate code.
 class RenderThemeMeasureTextClientForVectorBasedControls : public MeasureTextClient {
+    // Stack-only: holds a reference to a FontCascade that must outlive it.
+    WTF_FORBID_HEAP_ALLOCATION;
 public:
     RenderThemeMeasureTextClientForVectorBasedControls(const FontCascade& font, const Style::ComputedStyle& style)
         : m_font(font)
@@ -3164,10 +3166,10 @@ public:
     float measureText(const String& string) const override
     {
         TextRun run = RenderBlock::constructTextRun(string, m_style);
-        return m_font->width(run);
+        return m_font.width(run);
     }
 private:
-    const CheckedRef<const FontCascade> m_font;
+    const FontCascade& m_font;
     const CheckedRef<const Style::ComputedStyle> m_style;
 };
 
@@ -3192,7 +3194,7 @@ static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedS
 #endif
 
     // Enforce the width and set the box-sizing to content-box to not conflict with the padding.
-    FontCascade font { CheckedRef { style.fontCascade() } };
+    FontCascade font { style.fontCascade() };
 
     float estimatedMaximumWidth = localizedDateCache().estimatedMaximumWidthForDateType(dateType, font, RenderThemeMeasureTextClientForVectorBasedControls(font, style));
 
@@ -3226,7 +3228,7 @@ bool RenderThemeCocoa::adjustMenuListStyleForVectorBasedControls(Style::Computed
         const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
         style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, !element->isDisabledFormControl()));
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
         style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, !element->isDisabledFormControl()));
 #endif
@@ -3317,7 +3319,7 @@ bool RenderThemeCocoa::adjustButtonStyleForVectorBasedControls(Style::ComputedSt
         const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
         style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, isEnabled));
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
         style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, isEnabled));
 #endif
@@ -3383,7 +3385,7 @@ bool RenderThemeCocoa::adjustMenuListButtonStyleForVectorBasedControls(Style::Co
         const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
         style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, !element->isDisabledFormControl()));
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
         style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, !element->isDisabledFormControl()));
 #endif
@@ -3497,7 +3499,7 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     glyphOrigin.setY(logicalRect.center().y() - glyphBlockSize / 2.0f);
 
     auto zoom = style->usedZoomForLength();
-    auto deviceScaleFactor = style->deviceScaleFactor();
+    auto deviceScaleFactor = box.document().deviceScaleFactor();
 
     auto glyphPaddingEnd = logicalRect.width();
     if (auto fixedPaddingEnd = style->paddingEnd().tryFixed())
@@ -3505,7 +3507,7 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
 
     // Add popup internal start padding for symmetry.
     if (is<RenderMenuList>(box)) {
-        auto internalPadding = popupInternalPaddingBox(style.get());
+        auto internalPadding = popupInternalPaddingBox(style.get(), deviceScaleFactor);
         if (auto paddingStart = internalPadding.start(style->writingMode()).tryFixed())
             glyphPaddingEnd += Style::evaluate<float>(*paddingStart, style->usedZoomForLength());
     }

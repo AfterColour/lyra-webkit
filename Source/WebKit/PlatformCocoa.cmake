@@ -608,7 +608,9 @@ list(APPEND WebKit_SOURCES
     ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKPressGestureRecognizer.swift
     ${WEBKIT_DIR}/UIProcess/mac/SpatialShim.swift
     ${WEBKIT_DIR}/UIProcess/mac/WKRevealItemPresenter.swift
+    ${WEBKIT_DIR}/UIProcess/mac/WKSharingServicePickerDelegate.swift
     ${WEBKIT_DIR}/UIProcess/mac/WKTextSelectionController.swift
+    ${WEBKIT_DIR}/UIProcess/mac/WKViewLayoutStrategy.swift
     ${WEBKIT_DIR}/UIProcess/PDF/WKAlternatePDFHUDView+Testing.swift
     ${WEBKIT_DIR}/UIProcess/PDF/WKAlternatePDFHUDView.swift
     ${WEBKIT_DIR}/UIProcess/PDF/WKDefaultPDFHUDView.swift
@@ -2601,7 +2603,7 @@ function(WEBKIT_DEFINE_MACOS_RESOURCES)
     if (EXISTS "${CMAKE_BINARY_DIR}/generated-stubs/AppleFeatures/AppleFeatures.h")
         list(APPEND _sb_extra_includes "-isystem" "${CMAKE_BINARY_DIR}/generated-stubs")
     endif ()
-    # Pass -fsanitize so sandbox preprocessor sees __has_feature(address_sanitizer).
+    # Pass -fsanitize so the sandbox preprocessor sees ASAN_ENABLED and UBSAN_ENABLED.
     if (ENABLE_SANITIZERS)
         foreach (_san IN LISTS ENABLE_SANITIZERS)
             list(APPEND _sb_extra_includes "-fsanitize=${_san}")

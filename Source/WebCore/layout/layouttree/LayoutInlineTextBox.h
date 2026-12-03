@@ -71,9 +71,10 @@ public:
     // A glyph from 'content' (e.g. ::picker-icon) that the UA draws itself rather than rendering the text.
     std::optional<SynthesizedGlyph> contentGlyph() const;
     static constexpr float contentGlyphAdvanceRatio = 0.52f;
+    static constexpr float listBulletSize(float ascent) { return (ascent * 2 / 3 + 1) / 2; }
 
     // BoxTreeUpdater sets these from the renderer.
-    void setContent(String newContent, EnumSet<ContentCharacteristic>);
+    void setContent(String&& newContent, EnumSet<ContentCharacteristic>);
     void setCanUseSimplifiedContentMeasuring(bool);
     void setCombinedText(std::unique_ptr<CombinedText>&&);
 
@@ -97,7 +98,7 @@ inline std::optional<SynthesizedGlyph> InlineTextBox::contentGlyph() const
     return static_cast<SynthesizedGlyph>(m_textContentGlyph - 1);
 }
 
-inline void InlineTextBox::setContent(String newContent, EnumSet<ContentCharacteristic> contentCharacteristicSet)
+inline void InlineTextBox::setContent(String&& newContent, EnumSet<ContentCharacteristic> contentCharacteristicSet)
 {
     m_content = WTF::move(newContent);
     m_textContentCharacteristics = contentCharacteristicSet.toRaw();

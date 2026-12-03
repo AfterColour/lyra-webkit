@@ -366,7 +366,7 @@ ParserError BytecodeGenerator::generate(unsigned& size)
     
 
     if (m_needsGeneratorification)
-        performGeneratorification(*this, m_codeBlock.get(), m_writer, m_generatorFrameSymbolTable.get(), m_generatorFrameSymbolTableIndex);
+        performGeneratorification(*this, m_codeBlock.get(), m_writer, m_generatorFrameSymbolTable.get());
 
     RELEASE_ASSERT(m_codeBlock->numCalleeLocals() < static_cast<unsigned>(FirstConstantRegisterIndex));
     size = instructions().size();
@@ -380,6 +380,8 @@ ParserError BytecodeGenerator::generate(unsigned& size)
 
     if (m_expressionTooDeep)
         return ParserError(ParserError::OutOfMemory);
+    if (m_generatorBodyError.isValid())
+        return m_generatorBodyError;
     return ParserError(ParserError::ErrorNone);
 }
 
@@ -522,7 +524,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         //    function *gen(a, b = hello())
         //    {
         //        return {
-        //            @generatorNext: function (@generator, @generatorState, @generatorValue, @generatorResumeMode, @generatorFrame)
+        //            @generatorNext: function (@generator, @generatorState, @generatorValue, @generatorResumeMode)
         //            {
         //                arguments;  // This `arguments` should reference to the gen's arguments.
         //                ...
@@ -624,7 +626,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     if (shouldCaptureSomeOfTheThings)
         m_lexicalEnvironmentRegister = addVar();
 
-    if (isGeneratorOrAsyncFunctionBodyParseMode(parseMode) || shouldCaptureSomeOfTheThings || shouldEmitTypeProfilerHooks())
+    if (shouldCaptureSomeOfTheThings || shouldEmitTypeProfilerHooks())
         symbolTableConstantIndex = addConstantValue(functionSymbolTable)->index();
 
     // We can allocate the "var" environment if we don't have default parameter expressions. If we have
@@ -875,11 +877,8 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         if (willEmitToThis)
             emitToThis();
 
-        if (!isAsyncFunctionWithoutAwait) {
+        if (!isAsyncFunctionWithoutAwait)
             emitNewPromise(promiseRegister());
-            emitNewAsyncFunctionGenerator(m_generatorRegister);
-            emitPutInternalField(generatorRegister(), static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Context), promiseRegister());
-        }
         break;
     }
 
@@ -970,29 +969,6 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     
         if (m_scopeNode->needsNewTargetRegisterForThisScope())
             emitLoadNewTargetFromArrowFunctionLexicalEnvironment();
-    }
-
-    if (isGeneratorWrapperParseMode(parseMode))
-        emitCreateGenerator(m_generatorRegister, &m_calleeRegister);
-    else if (isAsyncGeneratorWrapperParseMode(parseMode))
-        emitCreateAsyncGenerator(m_generatorRegister, &m_calleeRegister);
-    
-    // Set up the lexical environment scope as the generator frame. We store the saved and resumed generator registers into this scope with the symbol keys.
-    // Since they are symbol keyed, these variables cannot be reached from the usual code.
-    if (isGeneratorOrAsyncFunctionBodyParseMode(parseMode)) {
-        m_generatorFrameSymbolTable.set(m_vm, functionSymbolTable);
-        m_generatorFrameSymbolTableIndex = symbolTableConstantIndex;
-        if (m_lexicalEnvironmentRegister)
-            move(generatorFrameRegister(), m_lexicalEnvironmentRegister);
-        else {
-            // It would be possible that generator does not need to suspend and resume any registers.
-            // In this case, we would like to avoid creating a lexical environment as much as possible.
-            // op_create_generator_frame_environment is a marker, which is similar to op_yield.
-            // Generatorification inserts lexical environment creation if necessary. Otherwise, we convert it to op_mov frame, `undefined`.
-            OpCreateGeneratorFrameEnvironment::emit(this, generatorFrameRegister(), scopeRegister(), VirtualRegister { symbolTableConstantIndex }, addConstantValue(jsUndefined()));
-        }
-        static_assert(static_cast<unsigned>(JSGenerator::Field::Frame) == static_cast<unsigned>(JSAsyncGenerator::Field::Frame));
-        emitPutInternalField(generatorRegister(), static_cast<unsigned>(JSGenerator::Field::Frame), generatorFrameRegister());
     }
 
     unsigned privateNameRegisterCount = std::min(functionNode->usedPrivateNameCount(), maxPrivateNameRegisters);
@@ -1122,7 +1098,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
     if (moduleProgramNode->usesAwait()) {
         m_needsGeneratorification = true;
         initializeNextParameter(); // |this|
-        for (unsigned i = 0; i < JSGenerator::Argument::NumberOfArguments; ++i)
+        for (unsigned i = 0; i < static_cast<unsigned>(AbstractModuleRecord::Argument::NumberOfArguments); ++i)
             initializeNextParameter();
         m_generatorRegister = &m_parameters[static_cast<unsigned>(AbstractModuleRecord::Argument::Generator)];
     }
@@ -1167,8 +1143,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
 
     if (moduleProgramNode->usesAwait()) {
         m_generatorFrameSymbolTable.set(m_vm, moduleEnvironmentSymbolTable);
-        m_generatorFrameSymbolTableIndex = constantSymbolTable->index();
-        emitPutInternalField(generatorRegister(), static_cast<unsigned>(AbstractModuleRecord::Field::Frame), generatorFrameRegister());
+        emitPutInternalField(generatorRegister(), static_cast<unsigned>(AbstractModuleRecord::Field::Frame), &m_parameters[static_cast<int32_t>(AbstractModuleRecord::Argument::Frame)]);
     }
 
     pushTDZVariables(lexicalVariables, TDZCheckOptimization::Optimize, TDZRequirement::UnderTDZ);
@@ -1637,6 +1612,25 @@ void BytecodeGenerator::emitJumpIfFalse(RegisterID* cond, Label& target)
     OpJfalse::emit(this, cond, target.bind(m_writer));
 }
 
+// The caller hands over its reference to cond. Dropping that reference before emitting the jump lets a
+// temporary that nothing else refers to be fused with the instruction that produced it (see
+// fuseCompareAndJump() / fuseTestAndJmp()). The RegisterID itself is owned by this generator.
+void BytecodeGenerator::emitJumpIfTrue(RefPtr<RegisterID>&& cond, Label& target)
+{
+    ASSERT(cond);
+    RegisterID* condRegister = cond.leakRef();
+    condRegister->deref();
+    emitJumpIfTrue(condRegister, target);
+}
+
+void BytecodeGenerator::emitJumpIfFalse(RefPtr<RegisterID>&& cond, Label& target)
+{
+    ASSERT(cond);
+    RegisterID* condRegister = cond.leakRef();
+    condRegister->deref();
+    emitJumpIfFalse(condRegister, target);
+}
+
 void BytecodeGenerator::emitJumpIfNotFunctionCall(RegisterID* cond, Label& target)
 {
     OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::callFunction), target.bind(m_writer));
@@ -2083,7 +2077,7 @@ RegisterID* BytecodeGenerator::emitLoad(RegisterID* dst, UniquedStringImpl* uid)
     ASSERT(!uid->isSymbol());
     JSString*& stringInMap = m_stringMap.add(uid, nullptr).iterator->value;
     if (!stringInMap)
-        stringInMap = jsOwnedString(vm(), *uid);
+        stringInMap = jsString(vm(), *uid);
 
     return emitLoad(dst, JSValue(stringInMap));
 }
@@ -2432,8 +2426,9 @@ RegisterID* BytecodeGenerator::emitResolveScopeForHoistingFuncDeclInEval(Registe
         move(scope.get(), m_topLevelScopeRegister);
     else
         OpGetScope::emit(this, scope.get());
-    OpResolveScopeForHoistingFuncDeclInEval::emit(this, kill(result.get()), scope.get(), addConstant(property));
-    return result.unsafeGet();
+    RegisterID* resultRegister = kill(result.get());
+    OpResolveScopeForHoistingFuncDeclInEval::emit(this, resultRegister, scope.get(), addConstant(property));
+    return resultRegister;
 }
 
 void BytecodeGenerator::popLexicalScope(VariableEnvironmentNode* node)
@@ -3217,28 +3212,48 @@ RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst)
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitCreateGenerator(RegisterID* dst, RegisterID* newTarget)
+unsigned BytecodeGenerator::emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body)
 {
-    OpCreateGenerator::emit(this, dst, newTarget);
-    return dst;
+    FunctionMetadataNode* metadata = body->metadata();
+    ASSERT(isGeneratorOrAsyncFunctionBodyParseMode(metadata->parseMode()));
+    UnlinkedFunctionExecutable* executable = makeFunction(metadata);
+    unsigned index = m_codeBlock->addFunctionExpr(executable);
+    OpNewFuncExp::emit(this, dst, scopeRegister(), index);
+
+    // The generator object is allocated with room for every local its body keeps live across a
+    // suspension, and only the body's bytecode knows how many that is. The body may be regenerated
+    // while a generator is suspended; this relies on codegen being deterministic for the same
+    // CodeGenerationMode, which the body is pinned to, as restoring saved locals into registers does.
+    ParserError error;
+    UnlinkedFunctionCodeBlock* bodyCodeBlock = executable->unlinkedCodeBlockFor(m_vm, executable->linkedSourceCode(m_scopeNode->source()), CodeSpecializationKind::CodeForCall, m_codeGenerationMode, error, executable->parseMode(), UnlinkedFunctionExecutable::UpdateCodeCache::No);
+    if (!bodyCodeBlock) {
+        ASSERT(error.isValid());
+        m_generatorBodyError = error;
+        return 0;
+    }
+    return numberOfGeneratorFrameSlots(bodyCodeBlock);
 }
 
-RegisterID* BytecodeGenerator::emitNewGenerator(RegisterID* dst)
+void BytecodeGenerator::emitCreateGeneratorObject(unsigned numberOfFrameSlots)
 {
-    OpNewGenerator::emit(this, dst);
-    return dst;
-}
-
-RegisterID* BytecodeGenerator::emitNewAsyncFunctionGenerator(RegisterID* dst)
-{
-    OpNewAsyncFunctionGenerator::emit(this, dst);
-    return dst;
-}
-
-RegisterID* BytecodeGenerator::emitCreateAsyncGenerator(RegisterID* dst, RegisterID* newTarget)
-{
-    OpCreateAsyncGenerator::emit(this, dst, newTarget);
-    return dst;
+    switch (parseMode()) {
+    case SourceParseMode::GeneratorWrapperFunctionMode:
+    case SourceParseMode::GeneratorWrapperMethodMode:
+        OpCreateGenerator::emit(this, m_generatorRegister, &m_calleeRegister, numberOfFrameSlots);
+        break;
+    case SourceParseMode::AsyncGeneratorWrapperFunctionMode:
+    case SourceParseMode::AsyncGeneratorWrapperMethodMode:
+        OpCreateAsyncGenerator::emit(this, m_generatorRegister, &m_calleeRegister, numberOfFrameSlots);
+        break;
+    case SourceParseMode::AsyncFunctionMode:
+    case SourceParseMode::AsyncMethodMode:
+    case SourceParseMode::AsyncArrowFunctionMode:
+        OpNewAsyncFunctionGenerator::emit(this, m_generatorRegister, numberOfFrameSlots);
+        emitPutInternalField(m_generatorRegister, static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Context), promiseRegister());
+        break;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
 }
 
 RegisterID* BytecodeGenerator::emitInstanceFieldInitializationIfNeeded(RegisterID* dst, RegisterID* constructor, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd)
@@ -3467,6 +3482,18 @@ JSString* BytecodeGenerator::addStringConstant(UniquedStringImpl* uid)
         addConstantValue(stringInMap);
     }
     return stringInMap;
+}
+
+// The JSCellButterfly holding the elements of a constant array literal keeps them alive, so they do not need constant registers.
+JSString* BytecodeGenerator::stringForArrayBufferElement(UniquedStringImpl* uid)
+{
+    JSString* string = vm().atomStringToJSStringMap.ensureValue(uid, [&] -> JSString* {
+        if (JSString* string = m_stringMap.get(uid))
+            return string;
+        return jsString(vm(), *uid);
+    });
+    ASSERT(string->tryGetValueImpl() == uid);
+    return string;
 }
 
 RegisterID* BytecodeGenerator::addTemplateObjectConstant(Ref<TemplateObjectDescriptor>&& descriptor, int endOffset)
@@ -5186,10 +5213,10 @@ RegisterID* BytecodeGenerator::emitGetTemplateObject(RegisterID* dst, TaggedTemp
         else
             cookedStrings.append(String(string->cooked()));
     }
-    RefPtr<RegisterID> constant = addTemplateObjectConstant(TemplateObjectDescriptor::create(WTF::move(rawStrings), WTF::move(cookedStrings)), taggedTemplate->endOffset());
+    RegisterID* constant = addTemplateObjectConstant(TemplateObjectDescriptor::create(WTF::move(rawStrings), WTF::move(cookedStrings)), taggedTemplate->endOffset());
     if (!dst)
-        return constant.unsafeGet();
-    return move(dst, constant.get());
+        return constant;
+    return move(dst, constant);
 }
 
 RegisterID* BytecodeGenerator::emitGetGlobalPrivate(RegisterID* dst, UniquedStringImpl* property)
@@ -5543,9 +5570,7 @@ RegisterID* BytecodeGenerator::emitGetGenericIterator(RegisterID* argument, Thro
 {
     emitExpressionInfo(node->divot(), node->divotStart(), node->divotEnd());
     RefPtr<RegisterID> iterator = emitGetById(newTemporary(), argument, propertyNames().iteratorSymbol.impl());
-    emitCallIterator(iterator.get(), argument, node);
-
-    return iterator.unsafeGet();
+    return emitCallIterator(iterator.get(), argument, node);
 }
 
 RegisterID* BytecodeGenerator::emitIteratorGenericNext(RegisterID* dst, RegisterID* nextMethod, RegisterID* iterator, const ThrowableExpressionData* node, EmitAwait doEmitAwait)
@@ -5741,8 +5766,7 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
         emitLabel(loopDone.get());
     }
 
-    emitGetById(value.get(), value.get(), propertyNames().value.impl());
-    return value.unsafeGet();
+    return emitGetById(value.get(), value.get(), propertyNames().value.impl());
 }
 
 void BytecodeGenerator::emitGeneratorStateChange(int32_t state)

@@ -328,7 +328,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     imageRect = [webView convertRect:imageRect toView:nil];
     imageRect = [retainPtr([webView window]) convertRectToScreen:imageRect];
     [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setSourceFrame:imageRect];
-    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID()];
+    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID().createNSString().get()];
 
     m_menu = adoptNS([[picker menu] copy]);
 
@@ -872,7 +872,7 @@ void WebContextMenuProxyMac::getContextMenuFromItems(const Vector<WebContextMenu
     auto insertMenuItem = makeBlockPtr([protectedThis = Ref { *this }, weakPage = WeakPtr { page() }, imageURL = WTF::move(imageURL), imageBitmap = WTF::move(imageBitmap), lookUpImageItem = WTF::move(lookUpImageItem), copySubjectItem = WTF::move(copySubjectItem), completionHandler = WTF::move(completionHandler), itemsRemaining = filteredItems.size(), menu = WTF::move(menu), sparseMenuItems](NSMenuItem *item, NSUInteger index) mutable {
         ASSERT(index < [sparseMenuItems count]);
         ASSERT(![sparseMenuItems pointerAtIndex:index]);
-        [sparseMenuItems replacePointerAtIndex:index withPointer:item];
+        [sparseMenuItems replacePointerAtIndex:index withPointer:(__bridge void *)item];
         if (--itemsRemaining)
             return;
 

@@ -41,7 +41,7 @@
 #include <wtf/HashSet.h>
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -564,6 +564,15 @@ private:
                     case MultiPutByOffset:
                         escape(m_node->child2().node());
                         break;
+                    case PutByValDirectResolved:
+                        if (m_node->arrayMode().isSpecific()) {
+                            escape(m_graph.varArgChild(m_node, 2).node());
+                            break;
+                        }
+                        m_graph.doToChildren(m_node, [&](Edge edge) {
+                            escape(edge.node());
+                        });
+                        break;
                     case PutClosureVar:
                         escape(m_node->child2().node());
                         break;
@@ -742,7 +751,7 @@ bool performGlobalStoreBarrierInsertion(Graph& graph)
     return runPhase<StoreBarrierInsertionPhase<PhaseMode::Global>>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

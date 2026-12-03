@@ -418,6 +418,16 @@ Vector<WebKit::WebPlatformTouchPoint> ViewPlatform::touchPointsForEvent(WPEEvent
 
 gboolean ViewPlatform::handleEvent(WPEEvent* event)
 {
+#if ENABLE(TOUCH_EVENTS)
+    // A touch stops kinetic scrolling, as fingers touching a trackpad do. Only the first finger, so that another one doesn't interrupt a drag.
+    if (double x, y; wpe_event_get_event_type(event) == WPE_EVENT_TOUCH_DOWN && m_touchEvents.isEmpty() && wpe_event_get_position(event, &x, &y)) {
+        GRefPtr<WPEEvent> simulatedScrollEvent = adoptGRef(wpe_event_scroll_new(
+            m_wpeView.get(), WPE_INPUT_SOURCE_TOUCHSCREEN, wpe_event_get_time(event), static_cast<WPEModifiers>(0), 0, 0, TRUE, FALSE, x, y
+        ));
+        page().handleNativeWheelEvent(WebKit::NativeWebWheelEvent::create(simulatedScrollEvent.get(), WebWheelEvent::Phase::MayBegin));
+    }
+#endif
+
 #if ENABLE(TOUCH_EVENTS) && ENABLE(DEVELOPER_MODE)
     if (wpeEventIsTouchForTesting(event)) {
         page().handleTouchEvent(nullptr, NativeWebTouchEvent::create(event, platformTouchPoints(wpeEventTouchPointsForTesting(event))));
@@ -493,6 +503,13 @@ gboolean ViewPlatform::handleEvent(WPEEvent* event)
     return FALSE;
 }
 
+void ViewPlatform::cancelGesture()
+{
+    m_touchPanInProgress = false;
+    if (auto* gestureController = wpe_view_get_gesture_controller(m_wpeView.get()))
+        wpe_gesture_controller_cancel(gestureController);
+}
+
 void ViewPlatform::handleGesture(WPEEvent* event)
 {
     auto* gestureController = wpe_view_get_gesture_controller(m_wpeView.get());
@@ -505,6 +522,10 @@ void ViewPlatform::handleGesture(WPEEvent* event)
     }
 
     WPEGesture gesture = wpe_gesture_controller_get_gesture(gestureController);
+
+    // The gesture controller keeps reporting a drag after its touch sequence ends, until a new sequence
+    // starts, so track the pan here. A touch down of another finger is not accepted and keeps the pan.
+    m_touchPanInProgress = gesture == WPE_GESTURE_DRAG && wpe_event_get_event_type(event) != WPE_EVENT_TOUCH_UP;
 
     bool longPressFired = m_longPressFired;
     switch (wpe_event_get_event_type(event)) {

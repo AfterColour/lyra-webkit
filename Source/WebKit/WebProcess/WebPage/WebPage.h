@@ -670,7 +670,7 @@ public:
 
     static WebPage* fromCorePage(WebCore::Page&);
 
-    WebCore::Page* corePage() const { return m_page.get(); }
+    WebCore::Page* corePage() const LIFETIME_BOUND { return m_page.get(); }
     WebCore::PageIdentifier identifier() const { return m_identifier; }
     inline StorageNamespaceIdentifier sessionStorageNamespaceIdentifier() const;
     PAL::SessionID sessionID() const;
@@ -680,7 +680,7 @@ public:
     const WebCore::IntSize& size() const LIFETIME_BOUND { return m_viewSize; }
     inline WebCore::IntRect bounds() const;
 
-    DrawingArea* drawingArea() const { return m_drawingArea.get(); }
+    DrawingArea* drawingArea() const LIFETIME_BOUND { return m_drawingArea.get(); }
 
     // Mirror the drawing area's scrolling-delegation mode onto the main frame's RemoteFrameView so its
     // coordinate conversions (e.g. selection rects) match the local main frame in the process that
@@ -695,7 +695,7 @@ public:
     const WebCore::CornerRadii& scrollbarAvoidanceCornerRadii() const LIFETIME_BOUND { return m_scrollbarAvoidanceCornerRadii; }
 #endif
 
-    WebPageGroupProxy& pageGroup() const { return m_pageGroup; }
+    WebPageGroupProxy& pageGroup() const LIFETIME_BOUND { return m_pageGroup; }
 
     bool scrollBy(WebCore::ScrollDirection, WebCore::ScrollGranularity);
 
@@ -777,12 +777,12 @@ public:
     void inspectorFrontendCountChanged(unsigned);
 
 #if PLATFORM(IOS_FAMILY) || (PLATFORM(MAC) && ENABLE(VIDEO_PRESENTATION_MODE))
-    PlaybackSessionManager& playbackSessionManager();
+    PlaybackSessionManager& playbackSessionManager() LIFETIME_BOUND;
     void videoControlsManagerDidChange();
 #endif
 
 #if ENABLE(VIDEO_PRESENTATION_MODE)
-    VideoPresentationManager& videoPresentationManager();
+    VideoPresentationManager& videoPresentationManager() LIFETIME_BOUND;
 
     void startPlayingPredominantVideo(CompletionHandler<void(bool)>&&);
 #endif
@@ -795,7 +795,7 @@ public:
 #endif
 
 #if ENABLE(FULLSCREEN_API)
-    WebFullScreenManager& fullScreenManager();
+    WebFullScreenManager& fullScreenManager() LIFETIME_BOUND;
 
     enum class IsInFullscreenMode : bool { No, Yes };
     void isInFullscreenChanged(IsInFullscreenMode);
@@ -872,7 +872,7 @@ public:
     void didChooseDate(const String&);
     void didEndDateTimePicker();
 
-    WebOpenPanelResultListener* activeOpenPanelResultListener() const { return m_activeOpenPanelResultListener.get(); }
+    WebOpenPanelResultListener* activeOpenPanelResultListener() const LIFETIME_BOUND { return m_activeOpenPanelResultListener.get(); }
     void setActiveOpenPanelResultListener(Ref<WebOpenPanelResultListener>&&);
 
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
@@ -904,12 +904,12 @@ public:
     void setTextIndicator(RefPtr<WebCore::TextIndicator>&&);
     void updateTextIndicator(RefPtr<WebCore::TextIndicator>&&);
 
-    WebFrame& mainWebFrame() const { return m_mainFrame; }
+    WebFrame& mainWebFrame() const LIFETIME_BOUND { return m_mainFrame; }
 
     // Receives the page's network interception configuration from the UI process
     // authority. Created on first use, since most pages are never inspected.
-    NetworkInterceptionSink& networkInterceptionSink();
-    const URL& mainFrameOpenerURL() const { return m_mainFrameOpenerURL; }
+    NetworkInterceptionSink& networkInterceptionSink() LIFETIME_BOUND;
+    const URL& mainFrameOpenerURL() const LIFETIME_BOUND { return m_mainFrameOpenerURL; }
 
     NODELETE WebCore::Frame* mainFrame() const;
     WebCore::FrameView* mainFrameView() const;
@@ -1369,7 +1369,7 @@ public:
     void pageDidScroll();
 
 #if ENABLE(CONTEXT_MENUS)
-    WebContextMenu& contextMenu();
+    WebContextMenu& contextMenu() LIFETIME_BOUND;
     RefPtr<WebContextMenu> contextMenuAtPointInWindow(WebCore::FrameIdentifier, const WebCore::DoublePoint&);
 #endif
 
@@ -1825,6 +1825,7 @@ public:
     NODELETE void setControlledByAutomation(bool);
     void setNetworkInterception(Inspector::NetworkInterception&&, CompletionHandler<void()>&&);
     void resolveNetworkInterception(WebCore::ResourceLoaderIdentifier, Inspector::NetworkInterceptOwner, Inspector::NetworkInterceptionPhase, Inspector::NetworkInterceptionResolution&&);
+    void setResourceCachingDisabledByAutomation(bool);
 
     void connectInspector(Inspector::FrontendChannel::ConnectionType);
     void disconnectInspector();
@@ -1930,7 +1931,7 @@ public:
     void didLoadFromRegistrableDomain(WebCore::RegistrableDomain&&);
     void clearLoadedSubresourceDomains();
     void getLoadedSubresourceDomains(CompletionHandler<void(Vector<WebCore::RegistrableDomain>)>&&);
-    NODELETE const HashSet<WebCore::RegistrableDomain>& loadedSubresourceDomains() const;
+    NODELETE const HashSet<WebCore::RegistrableDomain>& loadedSubresourceDomains() const LIFETIME_BOUND;
 
 #if ENABLE(DEVICE_ORIENTATION)
     void shouldAllowDeviceOrientationAndMotionAccess(WebCore::FrameIdentifier, FrameInfoData&&, bool mayPrompt, CompletionHandler<void(WebCore::DeviceOrientationOrMotionPermissionState)>&&);
@@ -2119,7 +2120,7 @@ public:
 #if ENABLE(GPU_PROCESS)
     void gpuProcessConnectionDidBecomeAvailable(GPUProcessConnection&);
     void gpuProcessConnectionWasDestroyed();
-    RemoteRenderingBackendProxy& ensureRemoteRenderingBackendProxy();
+    RemoteRenderingBackendProxy& ensureRemoteRenderingBackendProxy() LIFETIME_BOUND;
 #endif
 
 #if ENABLE(MODEL_PROCESS)
@@ -2284,8 +2285,8 @@ public:
 
     void takeSnapshotForTargetedElement(WebCore::NodeIdentifier, WebCore::ScriptExecutionContextIdentifier, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
     void takeRemoteSnapshotForTargetedElement(WebCore::NodeIdentifier, WebCore::ScriptExecutionContextIdentifier, RemoteSnapshotIdentifier, CompletionHandler<void(bool)>&&);
-    void snapshotCSSPageBoxesForTesting(const WebCore::IntSize& defaultPageBoxSize, int defaultPageMargin, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
-    void remoteSnapshotCSSPageBoxesForTesting(const WebCore::IntSize& defaultPageBoxSize, int defaultPageMargin, RemoteSnapshotIdentifier, CompletionHandler<void(bool)>&&);
+    void snapshotCSSPageBoxesForTesting(const WebCore::IntSize& defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>>&& pageRanges, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
+    void remoteSnapshotCSSPageBoxesForTesting(const WebCore::IntSize& defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>>&& pageRanges, RemoteSnapshotIdentifier, CompletionHandler<void(bool)>&&);
 
     OptionSet<LayerTreeFreezeReason> layerTreeFreezeReasons() const { return m_layerTreeFreezeReasons; }
 
@@ -2303,7 +2304,7 @@ public:
     void updateOpener(WebCore::FrameIdentifier, std::optional<WebCore::FrameIdentifier>);
     void setFramePrinting(WebCore::FrameIdentifier, bool printing, WebCore::FloatSize pageSize, WebCore::FloatSize originalPageSize, float maximumShrinkRatio, WebCore::AdjustViewSize shouldAdjustViewSize);
 
-    WebHistoryItemClient& historyItemClient() const { return m_historyItemClient.get(); }
+    WebHistoryItemClient& historyItemClient() const LIFETIME_BOUND { return m_historyItemClient.get(); }
 
     bool isAlwaysOnLoggingAllowed() const;
 
@@ -2378,6 +2379,10 @@ public:
     bool isPopup() const { return m_isPopup; }
 
     RefPtr<WebCore::Element> focusedElement() const { return m_focusedElement; }
+
+#if HAVE(SANDBOX_STATE_FLAGS)
+    static void setHasLaunchedWebContentProcess();
+#endif
 
 private:
     WebPage(WebCore::PageIdentifier, WebPageCreationParameters&&);
@@ -2623,8 +2628,8 @@ private:
     void clearContentWorld(ContentWorldIdentifier, CompletionHandler<void()>&&);
     void getAccessibilityTreeData(CompletionHandler<void(const std::optional<IPC::SharedBufferReference>&)>&&);
     void updateRenderingWithForcedRepaint(CompletionHandler<void()>&&);
-    void takeSnapshot(WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, SnapshotOptions, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&, WebCore::Headroom)>&&);
-    void takeRemoteSnapshot(WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, SnapshotOptions, RemoteSnapshotIdentifier, CompletionHandler<void(bool)>&&);
+    void takeSnapshot(std::optional<WebCore::FrameIdentifier> rootFrameID, WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, SnapshotOptions, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&, WebCore::Headroom)>&&);
+    void takeRemoteSnapshot(std::optional<WebCore::FrameIdentifier> rootFrameID, WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, SnapshotOptions, RemoteSnapshotIdentifier, CompletionHandler<void(bool)>&&);
     void postSnapshotTakedown(OptionSet<WebCore::PaintBehavior> originalPaintBehavior, OptionSet<WebCore::PaintBehavior>, std::optional<WebCore::LayoutRect> originalLayoutViewportOverrideRect, WebCore::LocalFrameView&);
     void preSnapshotSetup(WebCore::IntRect& snapshotRect, WebCore::IntSize& bitmapSize, SnapshotOptions&, OptionSet<WebCore::PaintBehavior>&, WebCore::LocalFrameView&);
 
@@ -2952,7 +2957,7 @@ private:
     void updateRemotePageAccessibilityInheritedState(WebCore::FrameIdentifier, const WebCore::InheritedFrameState&);
     void updateRemotePageAccessibilityScreenPosition(WebCore::FrameIdentifier, const WebCore::AXFrameGeometry&);
 #endif
-    void resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier, const WebCore::IntPoint&, CompletionHandler<void(String)>&&);
+    void resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier, const WebCore::IntPoint&, CompletionHandler<void(String&&)>&&);
 #if PLATFORM(MAC)
     void performAccessibilitySearchInRemoteFrame(WebCore::FrameIdentifier, WebCore::AccessibilitySearchCriteriaIPC, CompletionHandler<void(Vector<WebCore::AccessibilityRemoteToken>&&)>&&);
     void continueAccessibilitySearchInParentFrame(WebCore::FrameIdentifier childFrameID, WebCore::AccessibilitySearchCriteriaIPC, CompletionHandler<void(Vector<WebCore::AccessibilityRemoteToken>&&)>&&);
@@ -2971,10 +2976,6 @@ private:
     void hasTextExtractionFilterRules(CompletionHandler<void(bool)>&&);
     void updateTextExtractionFilterRules(Vector<WebCore::TextExtraction::FilterRuleData>&&);
     void applyTextExtractionFilter(const String& input, CompletionHandler<void(const String&)>&&);
-
-#if HAVE(SANDBOX_STATE_FLAGS)
-    static void setHasLaunchedWebContentProcess();
-#endif
 
     template<typename T> T contentsToRootView(WebCore::FrameIdentifier, T);
     template<typename T> T rootViewToContents(WebCore::FrameIdentifier, T);

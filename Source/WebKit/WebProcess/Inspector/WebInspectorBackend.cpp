@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WebInspectorBackend.h"
 
+#include "EmulationManager.h"
 #include "FrameNetworkAgentProxy.h"
 #include "NetworkInterceptionSink.h"
 #include "PageAgentProxy.h"
@@ -91,6 +92,7 @@ Ref<WebInspectorBackend> WebInspectorBackend::create(WebPage& page)
 
 WebInspectorBackend::WebInspectorBackend(WebPage& page)
     : m_page(page)
+    , m_emulationManager(Inspector::EmulationManager::create(*this))
     , m_resourceDataStore(makeUniqueRef<BackendResourceDataStore>(BackendResourceDataStore::Settings { }))
 {
 }
@@ -293,6 +295,13 @@ void WebInspectorBackend::showPaintRectsChanged(bool show)
     // cross-origin subframe processes via ProxyingPageAgent (the frontend's Page domain only reaches
     // this main-frame process).
     protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebInspectorBackendProxy::ShowPaintRectsChanged(show), m_page->identifier());
+}
+
+void WebInspectorBackend::pageTargetEmulatedMediaChanged(const String& media)
+{
+    // Relay a page-target Page.setEmulatedMedia, which this main-frame process already applied, to the UIProcess, whose
+    // ProxyingPageAgent sends it to the cross-origin subframe processes (a page-target command only reaches this one).
+    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebInspectorBackendProxy::PageTargetEmulatedMediaChanged(media), m_page->identifier());
 }
 
 void WebInspectorBackend::setDeveloperPreferenceOverride(InspectorBackendClient::DeveloperPreference developerPreference, std::optional<bool> overrideValue)
@@ -577,7 +586,7 @@ static Vector<Inspector::SearchMatch> convertSearchMatches(JSON::ArrayOf<Inspect
     return result;
 }
 
-void WebInspectorBackend::searchInRequest(WebCore::ResourceLoaderIdentifier resourceID, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String errorString)>&& completionHandler)
+void WebInspectorBackend::searchInRequest(WebCore::ResourceLoaderIdentifier resourceID, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String&& errorString)>&& completionHandler)
 {
     // Mirrors InspectorNetworkAgent::searchInRequest, reading from this process's
     // BackendResourceDataStore (the Site Isolation analog of NetworkResourcesData).
@@ -602,7 +611,7 @@ void WebInspectorBackend::searchInRequest(WebCore::ResourceLoaderIdentifier reso
     completionHandler(convertSearchMatches(matches.get()), String());
 }
 
-void WebInspectorBackend::searchInFrameResource(WebCore::FrameIdentifier frameID, const String& url, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String errorString)>&& completionHandler)
+void WebInspectorBackend::searchInFrameResource(WebCore::FrameIdentifier frameID, const String& url, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String&& errorString)>&& completionHandler)
 {
     // Mirrors the frame+URL half of InspectorPageAgent::searchInResource: find the resource by URL
     // (main resource vs. cached resource) in this process's copy of the frame, then search its text.
@@ -748,6 +757,12 @@ void WebInspectorBackend::ensurePageInstrumentationForFrame(LocalFrame& frame)
     if (!corePage)
         return;
 
+    // A frame detached from its page has already had removeInstrumentationForFrame(); a proxy installed
+    // now would outlive its frame's InstrumentingAgents. Only check the page: a provisional frame is
+    // instrumented before it is parented.
+    if (frame.page() != corePage.get())
+        return;
+
     // Register the PageAgentProxy on the frame's OWN InstrumentingAgents (mirroring
     // FrameNetworkAgentProxy in ensureNetworkInstrumentationForFrame), rather than the page's.
     // The frame's first commit dispatches frameNavigated via instrumentingAgents(frame),
@@ -806,8 +821,18 @@ void WebInspectorBackend::enablePageInstrumentation()
     RefPtr corePage = m_page->corePage();
     corePage->settings().setDeveloperExtrasEnabled(true);
 
+    // Install every proxy before applying anything: applyLocally() can run page script synchronously
+    // (media query change listeners), and that script can detach a frame later in the snapshot.
     forEachLocalOrProvisionalFrame(*corePage, [&](LocalFrame& frame) {
         ensurePageInstrumentationForFrame(frame);
+    });
+
+    // Already-committed frames resolved their style before their proxy existed, so apply any override
+    // this process already holds. Frames created later resolve style under the proxy from the start.
+    Ref emulationManager = m_emulationManager;
+    corePage->forEachLocalFrame([&](LocalFrame& frame) {
+        if (Inspector::EmulationManager::isFrameInPage(frame, *corePage))
+            emulationManager->applyLocally(frame);
     });
 }
 
@@ -835,6 +860,10 @@ void WebInspectorBackend::disablePageInstrumentation()
                 InspectorPageAgent::applySettingOverride(*corePage, *setting, std::nullopt);
         }
     }
+
+    Ref emulationManager = m_emulationManager;
+    emulationManager->setEmulatedMedia(emptyString());
+    emulationManager->applyLocally();
 }
 
 void WebInspectorBackend::setShowPaintRects(bool show)
@@ -867,6 +896,22 @@ void WebInspectorBackend::setBootstrapScript(const String& source)
     m_bootstrapScript = source;
     for (auto& proxy : m_framePageAgentProxies.values())
         proxy->setBootstrapScript(source);
+}
+
+void WebInspectorBackend::setEmulationOverrides(Inspector::EmulationOverrides&& overrides)
+{
+    // Apply each materialized emulation override forwarded from the UIProcess. Only emulatedMedia
+    // exists today; an absent value clears the override. The per-frame PageAgentProxies read the
+    // applied override back through the EmulationManager in applyEmulatedMedia, so there is nothing
+    // to push to them here. Bail out when nothing changed (e.g. the catch-up send at registration of
+    // a value the creation parameters already carried): every change to the EmulationManager is
+    // already followed by a style update.
+    Ref emulationManager = m_emulationManager;
+    if (emulationManager->overrides().emulatedMedia == overrides.emulatedMedia)
+        return;
+
+    emulationManager->setEmulatedMedia(overrides.emulatedMedia.value_or(emptyString()));
+    emulationManager->applyLocally();
 }
 
 void WebInspectorBackend::getFrameResourceData(Vector<WebCore::FrameIdentifier>&& frameIDs, CompletionHandler<void(Vector<std::pair<WebCore::FrameIdentifier, Inspector::FrameResourceData>>&&)>&& completionHandler)
@@ -918,7 +963,7 @@ void WebInspectorBackend::getFrameCookies(Vector<WebCore::FrameIdentifier>&& fra
     completionHandler(copyToVector(cookies));
 }
 
-void WebInspectorBackend::getFrameResourceContent(WebCore::FrameIdentifier frameID, String url, CompletionHandler<void(String content, bool base64Encoded, String errorString)>&& completionHandler)
+void WebInspectorBackend::getFrameResourceContent(WebCore::FrameIdentifier frameID, const String& url, CompletionHandler<void(String&& content, bool base64Encoded, String&& errorString)>&& completionHandler)
 {
     // Return the content of a resource hosted by this WebContent process, for the UIProcess
     // ProxyingPageAgent to serve Page.getResourceContent cross-process under Site Isolation.
@@ -971,7 +1016,7 @@ void WebInspectorBackend::getFrameResourceContent(WebCore::FrameIdentifier frame
 
     // Matches InspectorPageAgent::getResourceContent: on a lookup miss, report success with
     // empty content rather than an error -- the frontend already tolerates empty content here.
-    completionHandler(content, base64Encoded, String());
+    completionHandler(WTF::move(content), base64Encoded, String());
 }
 
 struct NodeForSnapshot {

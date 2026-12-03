@@ -63,6 +63,9 @@ RefPtr<JSON::Object> mergeJSON(RefPtr<JSON::Object>, RefPtr<JSON::Object>);
 /// Returns a concatenated error string that combines the provided information into a single, descriptive message.
 String toErrorString(const String& callingAPIName, const String& sourceKey, const String& underlyingErrorString);
 
+/// Parses the "serialization" option of a messaging call. An empty value keeps the default.
+bool parseMessageSerializationOption(const String& value, const String& sourceKey, bool& usesStructuredClone, String& outExceptionString);
+
 /// Returns an error for Expected results in CompletionHandler.
 inline std::unexpected<WebExtensionError> toWebExtensionError(const String& callingAPIName, const String& sourceKey, const String& underlyingErrorString)
 {
@@ -109,7 +112,7 @@ JSObjectRef toWebAPI(JSContextRef context, const Vector<T>& data)
 
 bool validateObject(RefPtr<JSON::Value> dictionary, const String& sourceKey, Vector<JSON::Value::Type> validationType, Vector<JSON::Value::Type> arrayValidationType, String& outExceptionString);
 
-bool validateDictionary(RefPtr<JSON::Value> dictionary, const String& sourceKey, Vector<String> requiredKeys, HashMap<String, JSON::Value::Type> keyTypes, String& outExceptionString);
+bool validateDictionary(RefPtr<JSON::Value> dictionary, const String& sourceKey, const Vector<String>& requiredKeys, HashMap<String, JSON::Value::Type> keyTypes, String& outExceptionString);
 
 /// Returns a rejected Promise object that combines the provided information into a single, descriptive error message.
 JSObjectRef toJSRejectedPromise(JSContextRef, const String& callingAPIName, const String& sourceKey, const String& underlyingErrorString);

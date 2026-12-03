@@ -110,18 +110,38 @@ Style::GridTrackSize trackSizeWithPercentagesConvertedToAuto(const Style::GridTr
         });
 }
 
-// FIXME: Resolve percentage and calc() margins against the grid area's inline size, or against zero while it is absent.
+// https://drafts.csswg.org/css-grid-1/#item-margins
 static LayoutUnit usedMargin(const PlacedGridItem& gridItem, const Style::MarginEdge& marginEdge, std::optional<LayoutUnit> gridAreaInlineSize)
 {
-    UNUSED_PARAM(gridAreaInlineSize);
-    if (auto fixedMargin = marginEdge.tryFixed())
-        return LayoutUnit { fixedMargin->resolveZoom(gridItem.usedZoom()) };
+    auto percentageBasis = [&] {
+        // https://drafts.csswg.org/css-sizing-3/#min-percentage-contribution
+        // "For the min size properties, as well as for margins and paddings (and gutters), a cyclic percentage is resolved
+        // against zero for determining intrinsic size contributions."
+        if (!gridAreaInlineSize)
+            return 0_lu;
 
-    if (marginEdge.isKnownZero())
-        return { };
+        // https://drafts.csswg.org/css-grid-1/#item-margins
+        // "Percentage margins and paddings on grid items, like those on block boxes, are resolved against the inline size of
+        // their containing block, e.g. left/right/top/bottom percentages all resolve against their containing block’s width in
+        // horizontal writing modes."
+        return *gridAreaInlineSize;
+    };
 
-    ASSERT_NOT_IMPLEMENTED_YET();
-    return { };
+    return WTF::switchOn(marginEdge,
+        [&](const Style::MarginEdge::Fixed& fixedMargin) {
+            return LayoutUnit { fixedMargin.resolveZoom(gridItem.usedZoom()) };
+        },
+        [&](const Style::MarginEdge::Percentage& percentageMargin) {
+            return Style::evaluate<LayoutUnit>(percentageMargin, percentageBasis());
+        },
+        [&](const Style::MarginEdge::Calc& calculatedMargin) {
+            return Style::evaluate<LayoutUnit>(calculatedMargin, percentageBasis(), gridItem.usedZoom());
+        },
+        [](const CSS::Keyword::Auto&) -> LayoutUnit {
+            // Each step that uses a margin resolves an auto margin itself, as that step defines it.
+            ASSERT_NOT_REACHED();
+            return { };
+        });
 }
 
 // https://drafts.csswg.org/css-grid-1/#auto-margins
@@ -304,8 +324,8 @@ bool hasFitContentBlockSize(const PlacedGridItem& placedGridItem)
 }
 
 // Whether the grid item's size in the axis is automatic for the purposes of its preferred aspect ratio,
-// once its grid area is definite. A stretched size fills the grid area, so it is not automatic.
-static bool hasAutomaticSizeDuringItemSizing(const PlacedGridItem& gridItem, LogicalBoxAxis axis)
+// assuming its grid area is definite. A stretched size fills the grid area, so it is not automatic.
+static bool hasAutomaticSizeAssumingDefiniteGridArea(const PlacedGridItem& gridItem, LogicalBoxAxis axis)
 {
     auto& axisSizes = axis == LogicalBoxAxis::Inline ? gridItem.inlineAxisSizes() : gridItem.blockAxisSizes();
     auto& axisAlignment = axis == LogicalBoxAxis::Inline ? gridItem.inlineAxisAlignment() : gridItem.blockAxisAlignment();
@@ -320,7 +340,30 @@ bool sizeDependsOnAspectRatio(const PlacedGridItem& gridItem)
     // A preferred aspect ratio only ever has an effect if at least one of the box's sizes is automatic.
     // When neither is, any transferred minimum or maximum is capped or floored by the definite
     // preferred size in its destination axis, so it cannot change the used size either.
-    return hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Inline) || hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Block);
+    return hasAutomaticSizeAssumingDefiniteGridArea(gridItem, LogicalBoxAxis::Inline) || hasAutomaticSizeAssumingDefiniteGridArea(gridItem, LogicalBoxAxis::Block);
+}
+
+struct GridAreaSize {
+    std::optional<LayoutUnit> inlineSize;
+    std::optional<LayoutUnit> blockSize;
+};
+
+// Whether the grid item's size in the axis is automatic for the purposes of its preferred aspect ratio.
+static bool hasAutomaticSizeInGridArea(const PlacedGridItem& gridItem, LogicalBoxAxis logicalBoxAxis, const GridAreaSize& gridAreaSize)
+{
+    auto& axisSizes = logicalBoxAxis == LogicalBoxAxis::Inline ? gridItem.inlineAxisSizes() : gridItem.blockAxisSizes();
+
+    // https://drafts.csswg.org/css-grid-1/#layout-algorithm
+    // "Since formulas calculated using only definite sizes, such as the stretch fit formula, are also definite, the size of
+    // a grid item which is stretched is also considered definite."
+    // https://drafts.csswg.org/css-sizing-3/#stretch-fit-size
+    // "Undefined if the available space is indefinite."
+    auto hasDefiniteStretchedSize = [&] {
+        auto& axisAlignment = logicalBoxAxis == LogicalBoxAxis::Inline ? gridItem.inlineAxisAlignment() : gridItem.blockAxisAlignment();
+        auto& gridAreaSizeInAxis = logicalBoxAxis == LogicalBoxAxis::Inline ? gridAreaSize.inlineSize : gridAreaSize.blockSize;
+        return isStretchedForAutomaticSize(gridItem, axisSizes, axisAlignment) && gridAreaSizeInAxis.has_value();
+    };
+    return axisSizes.preferredSize.isAuto() && !hasDefiniteStretchedSize();
 }
 
 bool inlineContributionMayRequireFullSizingAlgorithmForIntrinsicWidth(const ElementBox& gridItem, WritingMode containerWritingMode)
@@ -667,7 +710,8 @@ LayoutUnit inlinePreferredSize(const PlacedGridItem& placedGridItem, LayoutUnit 
             && placedGridItem.inlineAxisAlignment().position() == ItemPosition::Normal) {
             // Only when the block size is automatic too. Otherwise the inline size is transferred
             // from the block size instead; see usedSizesForAspectRatioItem().
-            ASSERT(hasAutomaticSizeDuringItemSizing(placedGridItem, LogicalBoxAxis::Block));
+            // This only runs during grid item sizing, when the grid area is definite.
+            ASSERT(hasAutomaticSizeAssumingDefiniteGridArea(placedGridItem, LogicalBoxAxis::Block));
             auto usedMarginsForStretchFit = GridLayoutUtils::usedMarginsForStretchFit(placedGridItem, inlineAxisSizes, columnsSize);
             return stretchFitSize(borderAndPadding, columnsSize, usedMarginsForStretchFit).value;
         }
@@ -698,6 +742,46 @@ LayoutUnit inlinePreferredSize(const PlacedGridItem& placedGridItem, LayoutUnit 
 }
 
 // https://drafts.csswg.org/css-grid-1/#min-size-auto
+// the used value of its automatic minimum size in a given axis is the content-based
+// minimum size if all of the following are true
+static bool usesContentBasedMinimumSize(const PlacedGridItem& gridItem, LogicalBoxAxis axis, const TrackSizingFunctionsList& trackSizingFunctions)
+{
+    // its computed overflow is not a scrollable overflow value
+    auto hasScrollableComputedOverflowValue = axis == LogicalBoxAxis::Inline ? hasScrollableInlineComputedOverflowValue(gridItem) : hasScrollableBlockComputedOverflowValue(gridItem);
+    if (hasScrollableComputedOverflowValue)
+        return false;
+
+    // it spans at least one track in that axis whose min track sizing function is auto
+    auto gridItemStartLine = axis == LogicalBoxAxis::Inline ? gridItem.columnStartLine() : gridItem.rowStartLine();
+    auto gridItemEndLine = axis == LogicalBoxAxis::Inline ? gridItem.columnEndLine() : gridItem.rowEndLine();
+    if (!spansAutoMinTrackSizingFunction({ gridItemStartLine, gridItemEndLine }, trackSizingFunctions))
+        return false;
+
+    // if it spans more than one track in that axis, none of those tracks are flexible
+    auto gridItemSpanCount = gridItemEndLine - gridItemStartLine;
+    if (gridItemSpanCount > 1 && spansFlexMaxTrackSizingFunction({ gridItemStartLine, gridItemEndLine }, trackSizingFunctions))
+        return false;
+
+    return true;
+}
+
+// https://drafts.csswg.org/css-grid-1/#min-size-auto
+// "Otherwise, the automatic minimum size is zero, as usual."
+static BorderBoxSize automaticMinimumInlineSizeFromAspectRatio()
+{
+    // FIXME: Use the min-content size, capped by the maximum size, in the ratio-dependent axis of a grid item with a preferred aspect ratio.
+    return BorderBoxSize::zeroSized();
+}
+
+// https://drafts.csswg.org/css-grid-1/#min-size-auto
+// "Otherwise, the automatic minimum size is zero, as usual."
+static BorderBoxSize automaticMinimumBlockSizeFromAspectRatio()
+{
+    // FIXME: Use the min-content size, capped by the maximum size, in the ratio-dependent axis of a grid item with a preferred aspect ratio.
+    return BorderBoxSize::zeroSized();
+}
+
+// https://drafts.csswg.org/css-grid-1/#min-size-auto
 BorderBoxSize automaticMinimumInlineSize(const PlacedGridItem& gridItem, LayoutUnit borderAndPadding, const TrackSizingFunctionsList& trackSizingFunctions,
     std::optional<LayoutUnit> gridAreaInlineSize, std::optional<LayoutUnit> gridAreaMaximumInlineSize, const IntegrationUtils& integrationUtils, std::optional<LayoutUnit> gridAreaBlockSize,
     std::optional<LayoutUnit> gridAreaMaximumBlockSize)
@@ -705,25 +789,9 @@ BorderBoxSize automaticMinimumInlineSize(const PlacedGridItem& gridItem, LayoutU
     auto& inlineAxisSizes = gridItem.inlineAxisSizes();
     ASSERT(inlineAxisSizes.minimumSize.isAuto());
 
-    // the used value of its automatic minimum size in a given axis is the content-based
-    // minimum size if all of the following are true
-    //
-    // its computed overflow is not a scrollable overflow value
-    // it spans at least one track in that axis whose min track sizing function is auto
-    // if it spans more than one track in that axis, none of those tracks are flexible
-    //
     // Otherwise, the automatic minimum size is zero, as usual.
-    if (hasScrollableInlineComputedOverflowValue(gridItem))
-        return BorderBoxSize::zeroSized();
-
-    auto gridItemColumnStartLine = gridItem.columnStartLine();
-    auto gridItemColumnEndLine = gridItem.columnEndLine();
-    if (!spansAutoMinTrackSizingFunction({ gridItemColumnStartLine, gridItemColumnEndLine }, trackSizingFunctions))
-        return BorderBoxSize::zeroSized();
-
-    auto gridItemColumnSpanCount = gridItemColumnEndLine - gridItemColumnStartLine;
-    if (gridItemColumnSpanCount > 1 && spansFlexMaxTrackSizingFunction({ gridItemColumnStartLine, gridItemColumnEndLine }, trackSizingFunctions))
-        return BorderBoxSize::zeroSized();
+    if (!usesContentBasedMinimumSize(gridItem, LogicalBoxAxis::Inline, trackSizingFunctions))
+        return automaticMinimumInlineSizeFromAspectRatio();
 
     // However, if in a given dimension the grid item spans only grid tracks that have a fixed max
     // track sizing function, then its specified size suggestion and content size suggestion in that
@@ -772,25 +840,9 @@ BorderBoxSize automaticMinimumBlockSize(const PlacedGridItem& gridItem, LayoutUn
     auto& blockAxisSizes = gridItem.blockAxisSizes();
     ASSERT(blockAxisSizes.minimumSize.isAuto());
 
-    // the used value of its automatic minimum size in a given axis is the content-based
-    // minimum size if all of the following are true
-    //
-    // its computed overflow is not a scrollable overflow value
-    // it spans at least one track in that axis whose min track sizing function is auto
-    // if it spans more than one track in that axis, none of those tracks are flexible
-    //
     // Otherwise, the automatic minimum size is zero, as usual.
-    if (hasScrollableBlockComputedOverflowValue(gridItem))
-        return BorderBoxSize::zeroSized();
-
-    auto gridItemRowStartLine = gridItem.rowStartLine();
-    auto gridItemRowEndLine = gridItem.rowEndLine();
-    if (!spansAutoMinTrackSizingFunction({ gridItemRowStartLine, gridItemRowEndLine }, trackSizingFunctions))
-        return BorderBoxSize::zeroSized();
-
-    auto gridItemRowSpanCount = gridItemRowEndLine - gridItemRowStartLine;
-    if (gridItemRowSpanCount > 1 && spansFlexMaxTrackSizingFunction({ gridItemRowStartLine, gridItemRowEndLine }, trackSizingFunctions))
-        return BorderBoxSize::zeroSized();
+    if (!usesContentBasedMinimumSize(gridItem, LogicalBoxAxis::Block, trackSizingFunctions))
+        return automaticMinimumBlockSizeFromAspectRatio();
 
     // However, if in a given dimension the grid item spans only grid tracks that have a fixed max
     // track sizing function, then its specified size suggestion and content size suggestion in that
@@ -997,30 +1049,33 @@ NODELETE static bool isDefiniteMaximumSizeDuringItemSizing(const Style::MaximumS
 // destination axis). A transferred minimum is capped, and a transferred maximum floored, by any
 // definite preferred size in the destination axis, so a transferred limit can only change the used
 // size of an axis whose preferred size is automatic.
+// The block-axis transfers only run during grid item sizing, when the grid area is definite.
 static bool needsTransferredBlockMinimumSize(const PlacedGridItem& gridItem)
 {
-    return hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Block)
+    return hasAutomaticSizeAssumingDefiniteGridArea(gridItem, LogicalBoxAxis::Block)
         && isDefiniteMinimumSizeDuringItemSizing(gridItem.inlineAxisSizes().minimumSize)
         && !isDefiniteMinimumSizeDuringItemSizing(gridItem.blockAxisSizes().minimumSize);
 }
 
 static bool needsTransferredBlockMaximumSize(const PlacedGridItem& gridItem)
 {
-    return hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Block)
+    return hasAutomaticSizeAssumingDefiniteGridArea(gridItem, LogicalBoxAxis::Block)
         && isDefiniteMaximumSizeDuringItemSizing(gridItem.inlineAxisSizes().maximumSize)
         && !isDefiniteMaximumSizeDuringItemSizing(gridItem.blockAxisSizes().maximumSize);
 }
 
+// FIXME: hasAutomaticSizeAssumingDefiniteGridArea() assumes a definite grid area, but a stretched inline size is
+// automatic while the grid area's inline size is indefinite, so the inline transfers apply then too.
 static bool needsTransferredInlineMinimumSize(const PlacedGridItem& gridItem)
 {
-    return hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Inline)
+    return hasAutomaticSizeAssumingDefiniteGridArea(gridItem, LogicalBoxAxis::Inline)
         && isDefiniteMinimumSizeDuringItemSizing(gridItem.blockAxisSizes().minimumSize)
         && !isDefiniteMinimumSizeDuringItemSizing(gridItem.inlineAxisSizes().minimumSize);
 }
 
 static bool needsTransferredInlineMaximumSize(const PlacedGridItem& gridItem)
 {
-    return hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Inline)
+    return hasAutomaticSizeAssumingDefiniteGridArea(gridItem, LogicalBoxAxis::Inline)
         && isDefiniteMaximumSizeDuringItemSizing(gridItem.blockAxisSizes().maximumSize)
         && !isDefiniteMaximumSizeDuringItemSizing(gridItem.inlineAxisSizes().maximumSize);
 }
@@ -1085,10 +1140,13 @@ static LayoutUnit inlineMaximumSizeForAspectRatio(const PlacedGridItem& gridItem
     return std::min(inlineMaximum, transferredInlineMaximumSize(gridItem, aspectRatio, blockMaximum, inlineBorderAndPadding, blockBorderAndPadding));
 }
 
-// When both axes are automatic, the inline size is resolved first and the block size is transferred from it.
-static LogicalBoxAxis ratioDeterminingAxis(const PlacedGridItem& gridItem)
+// https://drafts.csswg.org/css-sizing-4/#aspect-ratio-automatic
+// "When a box has a preferred aspect ratio, its automatic sizes are calculated the same as for a replaced element with a
+// natural aspect ratio and no natural size in that axis, see e.g. CSS2 § 10 and CSS Flexible Box Model Level 1 § 9.2."
+static LogicalBoxAxis ratioDeterminingAxis(const PlacedGridItem& gridItem, const GridAreaSize& gridAreaSize)
 {
-    return hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Block) ? LogicalBoxAxis::Inline : LogicalBoxAxis::Block;
+    // When both axes are automatic, the inline size is resolved first and the block size is transferred from it.
+    return hasAutomaticSizeInGridArea(gridItem, LogicalBoxAxis::Block, gridAreaSize) ? LogicalBoxAxis::Inline : LogicalBoxAxis::Block;
 }
 
 // The preferred inline and block sizes, before applying min/max. The resolved preferred size in the
@@ -1102,7 +1160,8 @@ static std::pair<LayoutUnit, LayoutUnit> preferredSizesForAspectRatio(const Plac
         return { inlinePreferred, blockPreferred };
     }
 
-    ASSERT(hasAutomaticSizeDuringItemSizing(gridItem, LogicalBoxAxis::Inline));
+    // This only runs during grid item sizing, when the grid area is definite.
+    ASSERT(hasAutomaticSizeAssumingDefiniteGridArea(gridItem, LogicalBoxAxis::Inline));
     auto blockPreferred = blockPreferredSize(gridItem, blockBorderAndPadding, gridAreaBlockSize, formattingContext, gridAreaInlineSize);
     auto inlinePreferred = inlineSizeFromAspectRatio(gridItem, aspectRatio, blockPreferred, inlineBorderAndPadding, blockBorderAndPadding).value;
     return { inlinePreferred, blockPreferred };
@@ -1116,7 +1175,7 @@ std::pair<LayoutUnit, LayoutUnit> usedSizesForAspectRatioItem(const PlacedGridIt
     ASSERT(sizeDependsOnAspectRatio(gridItem));
     auto aspectRatio = gridItem.layoutBox().style().logicalAspectRatio();
 
-    auto [inlinePreferred, blockPreferred] = preferredSizesForAspectRatio(gridItem, aspectRatio, ratioDeterminingAxis(gridItem), inlineBorderAndPadding, blockBorderAndPadding,
+    auto [inlinePreferred, blockPreferred] = preferredSizesForAspectRatio(gridItem, aspectRatio, ratioDeterminingAxis(gridItem, { gridAreaInlineSize, gridAreaBlockSize }), inlineBorderAndPadding, blockBorderAndPadding,
         gridAreaInlineSize, gridAreaBlockSize, formattingContext);
 
     auto inlineMinimum = inlineMinimumSize(gridItem, columnTrackSizingFunctions, inlineBorderAndPadding, gridAreaInlineSize, formattingContext.integrationUtils(), gridAreaBlockSize);
@@ -1132,35 +1191,6 @@ std::pair<LayoutUnit, LayoutUnit> usedSizesForAspectRatioItem(const PlacedGridIt
     auto usedInlineSize = std::max(usedInlineMinimum, std::min(usedInlineMaximum, inlinePreferred));
     auto usedBlockSize = std::max(usedBlockMinimum, std::min(usedBlockMaximum, blockPreferred));
     return { usedInlineSize, usedBlockSize };
-}
-
-LayoutUnit computeGridLinePosition(size_t gridLineIndex, const TrackSizes& trackSizes, const BitVector& collapsedTracksList, LayoutUnit gap)
-{
-    auto trackSizesBefore = trackSizes.subspan(0, gridLineIndex);
-    auto sumOfTrackSizes = std::reduce(trackSizesBefore.begin(), trackSizesBefore.end());
-
-    // https://drafts.csswg.org/css-grid-1/#gutters
-    // A grid line used as an item's start edge is preceded by gridLineIndex tracks, and a
-    // gutter follows each of those tracks. So the line is offset by gridLineIndex gutters.
-    auto numberOfGaps = gridLineIndex;
-
-    // https://drafts.csswg.org/css-grid-1/#collapsed-gutter
-    // A collapsed track's gutters coincide with the gutter on its other side, so no gutter follows it.
-    for (auto collapsedTrackIndex : collapsedTracksList) {
-        if (collapsedTrackIndex >= gridLineIndex)
-            break;
-        --numberOfGaps;
-    }
-    // If only collapsed tracks follow the line, the last non-collapsed track before it has no gutter
-    // on the other side of them to coincide with, so its gutter collapses away too.
-    auto tracksAfter = std::views::iota(gridLineIndex, trackSizes.size());
-    auto onlyCollapsedTracksFollow = !tracksAfter.empty() && std::ranges::all_of(tracksAfter, [&](size_t trackIndex) {
-        return collapsedTracksList.get(trackIndex);
-    });
-    if (numberOfGaps && onlyCollapsedTracksFollow)
-        --numberOfGaps;
-
-    return sumOfTrackSizes + (numberOfGaps * gap);
 }
 
 LayoutUnit gridAreaDimensionSize(size_t startLine, size_t endLine, const TrackSizes& trackSizes, LayoutUnit gap)
@@ -1217,46 +1247,6 @@ bool preferredSizeBehavesAsAuto(const Style::PreferredSize& preferredSize)
     // FIXME: Handle cases where preferred size is not auto but behaves as auto,
     // such as percentage height resolving against indefinite size.
     return preferredSize.isAuto();
-}
-
-// https://drafts.csswg.org/css-align-3/#baseline-terms
-Vector<BaselineSharingGroup> baselineSharingGroups(const PlacedGridItems& gridItems, LogicalBoxAxis alignmentAxis)
-{
-    Vector<BaselineSharingGroup> groups;
-    for (auto [gridItemIndex, gridItem] : WTF::indexedRange(gridItems)) {
-        auto& alignment = alignmentAxis == LogicalBoxAxis::Inline ? gridItem.inlineAxisAlignment() : gridItem.blockAxisAlignment();
-        auto position = alignment.position();
-        if (position != ItemPosition::Baseline && position != ItemPosition::LastBaseline)
-            continue;
-
-        // https://drafts.csswg.org/css-grid-1/#auto-margins
-        // "As defined for the inline axis of block layout (see CSS2§10.3.3), auto margins in either axis absorb
-        // positive free space prior to alignment via the box alignment properties, thereby disabling the effects
-        // of any self-alignment properties in that axis."
-        if (hasAutoMarginsForAxis(alignmentAxis == LogicalBoxAxis::Inline ? gridItem.inlineAxisSizes() : gridItem.blockAxisSizes()))
-            continue;
-
-        // FIXME: Items whose size depends on an intrinsically-sized track do not participate in
-        // baseline alignment and use their fallback alignment instead.
-        // https://drafts.csswg.org/css-grid-1/#column-align
-
-        // Items that span multiple tracks participate in first/last baseline alignment within their
-        // start-most/end-most track.
-        auto baselineAlignmentPreference = position == ItemPosition::Baseline ? Style::BaselineAlignmentPreferenceKind::First : Style::BaselineAlignmentPreferenceKind::Last;
-        auto [startLine, endLine] = alignmentAxis == LogicalBoxAxis::Inline
-            ? std::pair { gridItem.columnStartLine(), gridItem.columnEndLine() }
-            : std::pair { gridItem.rowStartLine(), gridItem.rowEndLine() };
-        auto trackIndex = baselineAlignmentPreference == Style::BaselineAlignmentPreferenceKind::First ? startLine : endLine - 1;
-
-        auto groupIndex = groups.findIf([&](auto& group) {
-            return group.trackIndex == trackIndex && group.baselineAlignmentPreference == baselineAlignmentPreference;
-        });
-        if (groupIndex == notFound)
-            groups.append({ trackIndex, baselineAlignmentPreference, { gridItemIndex } });
-        else
-            groups[groupIndex].gridItemIndexes.append(gridItemIndex);
-    }
-    return groups;
 }
 
 }

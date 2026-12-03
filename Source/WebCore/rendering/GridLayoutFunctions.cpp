@@ -53,10 +53,10 @@ static bool gridItemHasMargin(const RenderBox& gridItem, Style::GridTrackSizingD
         return !edge.isKnownZero() && !edge.isAuto();
     };
 
-    auto& itemStyle = gridItem.style();
+    CheckedRef itemStyle = gridItem.style();
     if (direction == Style::GridTrackSizingDirection::Columns)
-        return hasMarginEdge(itemStyle.marginStart()) || hasMarginEdge(itemStyle.marginEnd());
-    return hasMarginEdge(itemStyle.marginBefore()) || hasMarginEdge(itemStyle.marginAfter());
+        return hasMarginEdge(itemStyle->marginStart()) || hasMarginEdge(itemStyle->marginEnd());
+    return hasMarginEdge(itemStyle->marginBefore()) || hasMarginEdge(itemStyle->marginAfter());
 }
 
 LayoutUnit computeMarginLogicalSizeForGridItem(const RenderGrid& grid, Style::GridTrackSizingDirection direction, const RenderBox& gridItem)
@@ -91,17 +91,17 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
     if (!hasRelativeOrKeywordOrAutoSizeForGridItem(parent, direction))
         availableSpace = parent.availableSpaceForGutters(direction);
 
-    RenderGrid& grandParent = downcast<RenderGrid>(*parent.parent());
+    CheckedRef grandParent = downcast<RenderGrid>(*parent.parent());
     ExtraMarginsFromSubgrids extraMargins;
     if (!startLine)
         extraMargins.addTrackStartMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingStart() : parent.marginAndBorderAndPaddingBefore());
     else
-        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent.gridGap(direction)) / 2);
+        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
 
     if (endLine == numTracks)
         extraMargins.addTrackEndMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingEnd() : parent.marginAndBorderAndPaddingAfter());
     else
-        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent.gridGap(direction)) / 2);
+        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
 
     return extraMargins;
 }
@@ -109,8 +109,8 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
 ExtraMarginsFromSubgrids extraMarginForSubgridAncestors(Style::GridTrackSizingDirection direction, const RenderBox& gridItem)
 {
     ExtraMarginsFromSubgrids extraMargins;
-    for (auto& currentAncestorSubgrid : ancestorSubgridsOfGridItem(gridItem, direction)) {
-        GridSpan span = currentAncestorSubgrid.gridSpanForGridItem(gridItem, direction);
+    for (CheckedRef currentAncestorSubgrid : ancestorSubgridsOfGridItem(gridItem, direction)) {
+        GridSpan span = currentAncestorSubgrid->gridSpanForGridItem(gridItem, direction);
         extraMargins += extraMarginForSubgrid(currentAncestorSubgrid, span.startLine(), span.endLine(), direction);
     }
     return extraMargins;
@@ -151,8 +151,8 @@ bool isGridItemInlineSizeDependentOnBlockConstraints(const RenderBox& gridItem, 
     if (isOrthogonalGridItem(parentGrid, gridItem))
         return true;
 
-    auto& gridItemStyle = gridItem.style();
-    if (gridItem.isRenderFlexibleBox() && gridItemStyle.isColumnFlexDirection() && gridItemStyle.flexWrap().isMultiline())
+    CheckedRef gridItemStyle = gridItem.style();
+    if (gridItem.isRenderFlexibleBox() && gridItemStyle->isColumnFlexDirection() && gridItemStyle->flexWrap().isMultiline())
         return true;
 
     if (gridItem.isRenderMultiColumnFlow())
@@ -165,14 +165,14 @@ bool isGridItemInlineSizeDependentOnBlockConstraints(const RenderBox& gridItem, 
     if (gridItemAlignSelf != ItemPosition::Stretch)
         return false;
 
-    auto hasAspectRatioAndInlineSizeDependsOnBlockSize = [](auto& renderer) {
-        auto& rendererStyle = renderer.style();
-        bool rendererHasAspectRatio = renderer.hasIntrinsicAspectRatio() || rendererStyle.aspectRatio().hasRatio();
+    auto hasAspectRatioAndInlineSizeDependsOnBlockSize = [](const RenderBox& renderer) {
+        CheckedRef rendererStyle = renderer.style();
+        bool rendererHasAspectRatio = renderer.hasIntrinsicAspectRatio() || rendererStyle->aspectRatio().hasRatio();
 
-        return rendererHasAspectRatio && rendererStyle.logicalWidth().isAuto() && !rendererStyle.logicalHeight().isSizingKeywordOrAuto();
+        return rendererHasAspectRatio && rendererStyle->logicalWidth().isAuto() && !rendererStyle->logicalHeight().isSizingKeywordOrAuto();
     };
 
-    for (auto& gridItemChild : childrenOfType<RenderBox>(gridItem)) {
+    for (CheckedRef gridItemChild : childrenOfType<RenderBox>(gridItem)) {
         if (hasAspectRatioAndInlineSizeDependsOnBlockSize(gridItemChild))
             return true;
     }

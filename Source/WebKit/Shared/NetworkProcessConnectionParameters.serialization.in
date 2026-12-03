@@ -35,6 +35,9 @@ struct WebKit::NetworkProcessConnectionParameters {
 #if OS(WINDOWS)
     uint32_t sandboxedWebProcessID;
 #endif
+#if PLATFORM(COCOA)
+    std::optional<WebKit::CoreIPCAuditToken> webProcessAuditToken;
+#endif
 };
 
 header: "ProcessCrossOriginIsolation.h"

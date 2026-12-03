@@ -4777,6 +4777,15 @@ public:
         return Jump(makeBranch(cond));
     }
 
+    // Compares left against (right << amount).
+    Jump branch64LeftShift(RelationalCondition cond, RegisterID left, RegisterID right, TrustedImm32 amount)
+    {
+        ASSERT(left != ARM64Registers::sp);
+        ASSERT(right != ARM64Registers::sp);
+        m_assembler.cmp<64>(left, right, Assembler::LSL, amount.m_value);
+        return Jump(makeBranch(cond));
+    }
+
     Jump branch64(RelationalCondition cond, RegisterID left, TrustedImm32 right)
     {
         auto immediate = right.m_value;
@@ -7528,6 +7537,22 @@ public:
     static void replaceWithJump(CodeLocationLabel<startTag> instructionStart, CodeLocationLabel<destTag> destination)
     {
         Assembler::replaceWithJump(instructionStart.dataLocation(), destination.dataLocation());
+    }
+
+    template<PtrTag startTag, PtrTag destTag>
+    static void replaceWithCall(CodeLocationLabel<startTag> instructionStart, CodeLocationLabel<destTag> destination)
+    {
+        Assembler::replaceWithCall(instructionStart.dataLocation(), destination.dataLocation());
+    }
+
+    static constexpr ptrdiff_t callReplacementSize()
+    {
+        return Assembler::callReplacementSize();
+    }
+
+    static constexpr ptrdiff_t jumpReplacementSize()
+    {
+        return Assembler::jumpReplacementSize();
     }
 
     template<PtrTag startTag>

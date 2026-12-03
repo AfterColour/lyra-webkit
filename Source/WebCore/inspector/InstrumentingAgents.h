@@ -139,7 +139,6 @@ class WebHeapAgent;
     DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, CSS) \
     DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, DOM) \
     DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, DOM_Frame) \
-    DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, Heap_Web) \
     DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, Inspector) \
     DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, Memory) \
     DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, Worker) \
@@ -160,7 +159,6 @@ class WebHeapAgent;
     DEFINE_ENABLED_INSPECTOR_AGENT(macro, Heap_Page) \
     DEFINE_ENABLED_INSPECTOR_AGENT(macro, LayerTree) \
     DEFINE_ENABLED_INSPECTOR_AGENT(macro, LayerTree_Frame) \
-    DEFINE_ENABLED_INSPECTOR_AGENT(macro, Memory) \
     DEFINE_ENABLED_INSPECTOR_AGENT(macro, Network) \
     DEFINE_ENABLED_INSPECTOR_AGENT(macro, NetworkProxy) \
     DEFINE_ENABLED_INSPECTOR_AGENT(macro, Page) \
@@ -174,7 +172,9 @@ class WebHeapAgent;
 // Under Site Isolation, a frame reports these only through its own frame target, so a frame's slots for them
 // never fall back to its page's agents, even while empty.
 #define FOR_EACH_INSPECTOR_AGENT_WITHOUT_FALLBACK_UNDER_SITE_ISOLATION(macro) \
+    DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, Heap_Web) \
     DEFINE_PERSISTENT_INSPECTOR_AGENT(macro, ScriptProfiler) \
+    DEFINE_ENABLED_INSPECTOR_AGENT(macro, Memory) \
     DEFINE_ENABLED_INSPECTOR_AGENT(macro, Timeline) \
     DEFINE_TRACKING_INSPECTOR_AGENT(macro, Timeline) \
     DEFINE_TRACKING_INSPECTOR_AGENT(macro, Timeline_Frame) \

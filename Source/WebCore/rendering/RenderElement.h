@@ -29,6 +29,7 @@
 #include <WebCore/RenderPtr.h>
 #include <WebCore/StyleComputedStyle.h>
 #include <WebCore/StyleDifference.h>
+#include <WebCore/VisibleInViewportState.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/Packed.h>
@@ -202,9 +203,6 @@ public:
     void setNeedsLayoutForOverflowChange();
     void setContainingBlockNeedsLayoutForOverflowChange();
 
-    // paintOffset is the offset from the origin of the GraphicsContext at which to paint the current object.
-    virtual void paint(PaintInfo&, const LayoutPoint& paintOffset) = 0;
-
     // inline-block elements paint all phases atomically. This function ensures that. Certain other elements
     // (grid items, flex items) require this behavior as well, and this function exists as a helper for them.
     // It is expected that the caller will call this function independent of the value of paintInfo.phase.
@@ -302,6 +300,8 @@ public:
     void setHasPausedImageAnimations(bool b) { m_hasPausedImageAnimations = b; }
 
     virtual void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&);
+
+    void didStartShowingImage(const Style::Image&);
 
 #if HAVE(SUPPORT_HDR_DISPLAY)
     bool hasHDRImages() const { return m_hasHDRImages; }
@@ -411,7 +411,7 @@ public:
 
     bool addReferencedSVGResourceIfNeeded(SVGElement&, const AtomString&);
 
-    void scheduleRenderingUpdateForImage(CachedImage&) final;
+    void scheduleRenderingUpdateForImage(const Style::Image&) override final;
 
 protected:
     RenderElement(Type, Element&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag>, TypeSpecificFlags);
@@ -435,7 +435,7 @@ protected:
     void insertedIntoTree() override;
     void willBeRemovedFromTree() override;
     void willBeDestroyed() override;
-    void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) override;
+    void imageFinishedLoading(const Style::Image&) override;
 
     void pushOntoGeometryMap(RenderGeometryMap&, const RenderLayerModelObject* repaintContainer, RenderElement* container, bool containerSkipped) const;
 
@@ -493,11 +493,11 @@ private:
 
     Style::Difference adjustStyleDifference(Style::Difference) const;
 
-    bool canDestroyDecodedData() const final { return !isVisibleInViewport(); }
-    VisibleInViewportState imageFrameAvailable(CachedImage&, ImageAnimatingState, const IntRect* changeRect) final;
-    VisibleInViewportState imageVisibleInViewport(const Document&) const final;
-    void didRemoveCachedImageClient(CachedImage&) final;
-    void imageContentChanged(CachedImage&) final;
+    void imageFrameAvailable(const Style::Image&) override final;
+    void imageContentChanged(const Style::Image&) override final;
+    void imageAnimationPaused(const Style::Image&) override final;
+    bool isShowingImageVisibly() const override final { return isVisibleInViewport(); }
+    bool isShowingImageVisiblyInDocument(const Document&) const override final;
 
     bool getLeadingCorner(FloatPoint& output, bool& insideFixed) const;
     bool getTrailingCorner(FloatPoint& output, bool& insideFixed) const;
@@ -562,9 +562,9 @@ inline bool RenderElement::canEstablishContainingBlockWithTransform() const
 
 inline RenderObject* RenderElement::firstInFlowChild() const
 {
-    if (CheckedPtr firstChild = this->firstChild()) {
+    if (auto* firstChild = this->firstChild()) {
         if (firstChild->isInFlow())
-            return firstChild.unsafeGet();
+            return firstChild;
         return firstChild->nextInFlowSibling();
     }
     return nullptr;
@@ -572,9 +572,9 @@ inline RenderObject* RenderElement::firstInFlowChild() const
 
 inline RenderObject* RenderElement::lastInFlowChild() const
 {
-    if (CheckedPtr lastChild = this->lastChild()) {
+    if (auto* lastChild = this->lastChild()) {
         if (lastChild->isInFlow())
-            return lastChild.unsafeGet();
+            return lastChild;
         return lastChild->previousInFlowSibling();
     }
     return nullptr;

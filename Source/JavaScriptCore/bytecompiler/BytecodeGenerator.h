@@ -543,33 +543,33 @@ namespace JSC {
             emitNodeInTailPosition(nullptr, n);
         }
 
-        RegisterID* emitNode(RegisterID* dst, ExpressionNode* n)
+        RefPtr<RegisterID> emitNode(RegisterID* dst, ExpressionNode* n)
         {
             SetForScope tailPositionPoisoner(m_allowTailCallOptimization, false);
             SetForScope callIgnoreResultPositionPoisoner(m_allowCallIgnoreResultOptimization, false);
             return emitNodeInTailPosition(dst, n);
         }
 
-        RegisterID* emitNodeInTailPositionFromReturnNode(RegisterID* dst, ExpressionNode* n)
+        RefPtr<RegisterID> emitNodeInTailPositionFromReturnNode(RegisterID* dst, ExpressionNode* n)
         {
             SetForScope callIgnoreResultPositionPoisoner(m_allowCallIgnoreResultOptimization, false);
             return emitNodeInTailPosition(dst, n);
         }
 
-        RegisterID* emitNodeInTailPositionFromExprStatementNode(RegisterID* dst, ExpressionNode* n)
+        RefPtr<RegisterID> emitNodeInTailPositionFromExprStatementNode(RegisterID* dst, ExpressionNode* n)
         {
             SetForScope tailPositionPoisoner(m_allowTailCallOptimization, false);
             return emitNodeInTailPosition(dst, n);
         }
 
-        RegisterID* emitNodeInIgnoreResultPosition(ExpressionNode* n)
+        RefPtr<RegisterID> emitNodeInIgnoreResultPosition(ExpressionNode* n)
         {
             SetForScope tailPositionPoisoner(m_allowTailCallOptimization, false);
             SetForScope callIgnoreResultPositionPoisoner(m_allowCallIgnoreResultOptimization, m_defaultAllowCallIgnoreResultOptimization); // Revert it to default value.
             return emitNodeInTailPosition(ignoredResult(), n);
         }
 
-        RegisterID* emitNodeInTailPosition(RegisterID* dst, ExpressionNode* n)
+        RefPtr<RegisterID> emitNodeInTailPosition(RegisterID* dst, ExpressionNode* n)
         {
             // Node::emitCode assumes that dst, if provided, is either a local or a referenced temporary.
             ASSERT(!dst || dst == ignoredResult() || !dst->isTemporary() || dst->refCount());
@@ -580,12 +580,12 @@ namespace JSC {
             return n->emitBytecode(*this, dst);
         }
 
-        RegisterID* emitNode(ExpressionNode* n)
+        RefPtr<RegisterID> emitNode(ExpressionNode* n)
         {
             return emitNode(nullptr, n);
         }
 
-        RegisterID* emitNodeInTailPosition(ExpressionNode* n)
+        RefPtr<RegisterID> emitNodeInTailPosition(ExpressionNode* n)
         {
             return emitNodeInTailPosition(nullptr, n);
         }
@@ -600,7 +600,7 @@ namespace JSC {
             return n->emitBytecode(*this, constructor, prototype, &instanceElementDefinitions, &staticElementDefinitions);
         }
 
-        RegisterID* emitNodeForProperty(RegisterID* dst, ExpressionNode* node)
+        RefPtr<RegisterID> emitNodeForProperty(RegisterID* dst, ExpressionNode* node)
         {
             if (node->isString()) {
                 if (std::optional<uint32_t> index = parseIndex(static_cast<StringNode*>(node)->value()))
@@ -609,7 +609,7 @@ namespace JSC {
             return emitNode(dst, node);
         }
 
-        RegisterID* emitNodeForProperty(ExpressionNode* n)
+        RefPtr<RegisterID> emitNodeForProperty(ExpressionNode* n)
         {
             return emitNodeForProperty(nullptr, n);
         }
@@ -758,8 +758,9 @@ namespace JSC {
 
         RegisterID* emitCreateThis(RegisterID* dst);
         RegisterID* emitCreatePromise(RegisterID* dst, RegisterID* newTarget);
-        RegisterID* emitCreateGenerator(RegisterID* dst, RegisterID* newTarget);
-        RegisterID* emitCreateAsyncGenerator(RegisterID* dst, RegisterID* newTarget);
+        // Returns the number of frame slots the body needs in its generator object.
+        unsigned emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body);
+        void emitCreateGeneratorObject(unsigned numberOfFrameSlots);
         RegisterID* emitInstanceFieldInitializationIfNeeded(RegisterID* dst, RegisterID* constructor, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd);
         void emitTDZCheck(RegisterID* target);
         bool needsTDZCheck(const Variable&);
@@ -767,8 +768,6 @@ namespace JSC {
         void liftTDZCheckIfPossible(const Variable&);
         RegisterID* emitNewObject(RegisterID* dst);
         RegisterID* emitNewPromise(RegisterID* dst);
-        RegisterID* emitNewGenerator(RegisterID* dst);
-        RegisterID* emitNewAsyncFunctionGenerator(RegisterID* dst);
         RegisterID* emitNewArray(RegisterID* dst, ElementNode*, unsigned length, IndexingType recommendedIndexingType); // stops at first elision
         RegisterID* emitNewArrayByReversingArguments(RegisterID* dst, CallArguments&);
         RegisterID* emitNewArrayBuffer(RegisterID* dst, JSCellButterfly*, IndexingType recommendedIndexingType);
@@ -871,7 +870,6 @@ namespace JSC {
 
         RegisterID* emitGetArgument(RegisterID* dst, int32_t index);
 
-        // Initialize object with generator fields (@generatorThis, @generatorNext, @generatorState, @generatorFrame)
         void emitPutGeneratorFields(RegisterID* nextFunction);
         
         void emitPutAsyncGeneratorFields(RegisterID* nextFunction);
@@ -934,6 +932,8 @@ namespace JSC {
         void emitJump(Label& target);
         void emitJumpIfTrue(RegisterID* cond, Label& target);
         void emitJumpIfFalse(RegisterID* cond, Label& target);
+        void emitJumpIfTrue(RefPtr<RegisterID>&& cond, Label& target);
+        void emitJumpIfFalse(RefPtr<RegisterID>&& cond, Label& target);
         void emitJumpIfNotFunctionCall(RegisterID* cond, Label& target);
         void emitJumpIfNotFunctionApply(RegisterID* cond, Label& target);
         void emitJumpIfNotReflectConstruct(RegisterID* cond, Label& target);
@@ -1109,7 +1109,7 @@ namespace JSC {
         RegisterID* generatorStateRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::State)]; }
         RegisterID* generatorValueRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::Value)]; }
         RegisterID* generatorResumeModeRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::ResumeMode)]; }
-        RegisterID* generatorFrameRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::Frame)]; }
+
 
         CodeType codeType() const { return m_codeType; }
 
@@ -1294,6 +1294,7 @@ namespace JSC {
 
     public:
         JSString* addStringConstant(UniquedStringImpl*);
+        JSString* stringForArrayBufferElement(UniquedStringImpl*);
         JSValue addBigIntConstant(UniquedStringImpl*, uint8_t radix, bool sign);
         RegisterID* addTemplateObjectConstant(Ref<TemplateObjectDescriptor>&&, int);
 
@@ -1419,7 +1420,6 @@ namespace JSC {
         bool m_needsGeneratorification { false };
 
         Strong<SymbolTable> m_generatorFrameSymbolTable;
-        int m_generatorFrameSymbolTableIndex { 0 };
 
         enum FunctionVariableType : uint8_t { NormalFunctionVariable, TopLevelFunctionVariable };
         Vector<std::pair<FunctionMetadataNode*, FunctionVariableType>> m_functionsToInitialize;
@@ -1459,6 +1459,7 @@ namespace JSC {
         bool m_defaultAllowCallIgnoreResultOptimization { false };
         bool m_usesExceptions { false };
         bool m_expressionTooDeep { false };
+        ParserError m_generatorBodyError;
         bool m_isBuiltinFunction { false };
         bool m_isBuiltinDefaultClassConstructor { false };
         bool m_usesSloppyEval { false };

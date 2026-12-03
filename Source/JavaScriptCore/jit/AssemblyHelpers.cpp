@@ -35,8 +35,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "BaselineJITCode.h"
 #include "JITOperations.h"
 #include "JSArrayBufferView.h"
+#include "JSAsyncFunctionGenerator.h"
+#include "JSAsyncGenerator.h"
 #include "JSCJSValueInlines.h"
 #include "JSDataView.h"
+#include "JSGenerator.h"
 #include "LinkBuffer.h"
 #include "MathCommon.h"
 #include "MaxFrameExtentForSlowPathCall.h"
@@ -282,6 +285,32 @@ void AssemblyHelpers::jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg scratc
     ok.append(branch32(Equal, scratchGPR, TrustedImm32(static_cast<unsigned>(JITType::FTLJIT))));
     abortWithReason(AHInvalidCodeBlock);
     ok.link(this);
+}
+
+template<typename Generator>
+static void jitAssertGeneratorFrameSlotInBoundsForType(AssemblyHelpers& jit, GPRReg cellGPR, unsigned internalFieldIndex, JSType type)
+{
+    if (internalFieldIndex < Generator::numberOfInternalFields)
+        return;
+    auto otherType = jit.branch8(AssemblyHelpers::NotEqual, AssemblyHelpers::Address(cellGPR, JSCell::typeInfoTypeOffset()), AssemblyHelpers::TrustedImm32(type));
+    if (internalFieldIndex < Generator::firstFrameSlotIndex)
+        jit.abortWithReason(AHGeneratorFrameSlotOutOfBounds);
+    else {
+        auto ok = jit.branch32(AssemblyHelpers::Above, AssemblyHelpers::Address(cellGPR, Generator::offsetOfNumberOfFrameSlots()), AssemblyHelpers::TrustedImm32(internalFieldIndex - Generator::firstFrameSlotIndex));
+        jit.abortWithReason(AHGeneratorFrameSlotOutOfBounds);
+        ok.link(&jit);
+    }
+    otherType.link(&jit);
+}
+
+void AssemblyHelpers::jitAssertGeneratorFrameSlotInBounds(GPRReg cellGPR, unsigned internalFieldIndex)
+{
+    if (!Options::useJITAsserts())
+        return;
+    JIT_COMMENT(*this, "ASSERT internal field ", internalFieldIndex, " of ", cellGPR, " is not past a generator's frame slots");
+    jitAssertGeneratorFrameSlotInBoundsForType<JSGenerator>(*this, cellGPR, internalFieldIndex, JSGeneratorType);
+    jitAssertGeneratorFrameSlotInBoundsForType<JSAsyncGenerator>(*this, cellGPR, internalFieldIndex, JSAsyncGeneratorType);
+    jitAssertGeneratorFrameSlotInBoundsForType<JSAsyncFunctionGenerator>(*this, cellGPR, internalFieldIndex, JSAsyncFunctionGeneratorType);
 }
 
 #endif // ASSERT_ENABLED
@@ -540,11 +569,19 @@ AssemblyHelpers::JumpList AssemblyHelpers::findMegamorphicCacheEntry(VM& vm, GPR
 
 AssemblyHelpers::JumpList AssemblyHelpers::loadMegamorphicProperty(VM& vm, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl* uid, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR)
 {
+    return loadMegamorphicProperty(vm, baseGPR, baseGPR, uidGPR, uid, resultGPR, scratch1GPR, scratch2GPR, scratch3GPR);
+}
+
+AssemblyHelpers::JumpList AssemblyHelpers::loadMegamorphicProperty(VM& vm, GPRReg baseGPR, GPRReg lookupBaseGPR, GPRReg uidGPR, UniquedStringImpl* uid, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR)
+{
+    ASSERT(noOverlap(baseGPR, uidGPR, scratch1GPR, scratch2GPR, scratch3GPR));
+    ASSERT(noOverlap(lookupBaseGPR, uidGPR, scratch2GPR, scratch3GPR));
+
     using Entry = MegamorphicCache::LoadEntry;
     JumpList slowCases = findMegamorphicCacheEntry<
         MegamorphicCache::loadCachePrimaryMask, MegamorphicCache::offsetOfLoadCachePrimaryEntries(),
         MegamorphicCache::loadCacheSecondaryMask, MegamorphicCache::offsetOfLoadCacheSecondaryEntries()>(
-            vm, baseGPR, uidGPR, uid, scratch1GPR, scratch2GPR, scratch3GPR);
+            vm, lookupBaseGPR, uidGPR, uid, scratch1GPR, scratch2GPR, scratch3GPR);
 
     loadPtr(Address(scratch3GPR, Entry::offsetOfHolder()), scratch2GPR);
     auto missed = branchTestPtr(Zero, scratch2GPR);
@@ -2070,6 +2107,50 @@ void AssemblyHelpers::loadTypedArrayLength(GPRReg baseGPR, GPRReg valueGPR, GPRR
     loadTypedArrayByteLengthCommonImpl(baseGPR, valueGPR, scratchGPR, scratch2GPR, typedArrayType, TypedArrayField::Length);
 }
 
+AssemblyHelpers::JumpList AssemblyHelpers::emitTypeofIsObject(GPRReg valueGPR, GPRReg resultGPR)
+{
+    ASSERT(noOverlap(valueGPR, resultGPR));
+    JumpList slowCases;
+
+    Jump isCell = branchIfCell(valueGPR);
+    isNull(valueGPR, resultGPR);
+    Jump box = jump();
+
+    isCell.link(this);
+    Jump isExotic = branchTest8(NonZero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined | OverridesGetCallData));
+    compare8(AboveOrEqual, Address(valueGPR, JSCell::typeInfoTypeOffset()), TrustedImm32(ObjectType), resultGPR);
+
+    box.link(this);
+    boxBoolean(resultGPR, resultGPR);
+    Jump done = jump();
+
+    isExotic.link(this);
+    slowCases.append(branchTest8(NonZero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)));
+    slowCases.append(branchIfNotType(valueGPR, JSTypeRange { JSFunctionType, InternalFunctionType }));
+    moveTrustedValue(jsBoolean(false), resultGPR);
+
+    done.link(this);
+    return slowCases;
+}
+
+AssemblyHelpers::JumpList AssemblyHelpers::emitTypeofIsFunction(GPRReg valueGPR, GPRReg resultGPR)
+{
+    ASSERT(noOverlap(valueGPR, resultGPR));
+    JumpList done;
+    JumpList slowCases;
+
+    moveTrustedValue(jsBoolean(false), resultGPR);
+    done.append(branchIfNotCell(valueGPR));
+    done.append(branchIfNotObject(valueGPR));
+    done.append(branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined | OverridesGetCallData)));
+
+    slowCases.append(branchTest8(NonZero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)));
+    slowCases.append(branchIfNotType(valueGPR, JSTypeRange { JSFunctionType, InternalFunctionType }));
+    moveTrustedValue(jsBoolean(true), resultGPR);
+
+    done.link(this);
+    return slowCases;
+}
 
 #if ENABLE(WEBASSEMBLY)
 #if CPU(ARM64) || CPU(X86_64) || CPU(RISCV64)

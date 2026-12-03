@@ -676,11 +676,9 @@ NODELETE static NetworkStage networkStageFromProtocol(Inspector::Protocol::Netwo
     }
 }
 
-bool InspectorNetworkAgent::shouldIntercept(URL url, Inspector::Protocol::Network::NetworkStage networkStage)
+bool InspectorNetworkAgent::shouldIntercept(const URL& url, Inspector::Protocol::Network::NetworkStage networkStage)
 {
-    url.removeFragmentIdentifier();
-
-    String urlString = url.string();
+    String urlString = url.stringWithoutFragmentIdentifier();
     if (urlString.isEmpty())
         return false;
 
@@ -1120,7 +1118,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptWithRes
 
         overrideData = SharedBuffer::create(WTF::move(*buffer));
     } else
-        overrideData = SharedBuffer::create(makeUTF8CString(content).span());
+        overrideData = SharedBuffer::create(utf8Bytes(content));
 
     pendingInterceptResponse->respond(overrideResponse, overrideData);
 
@@ -1146,7 +1144,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptRequest
 
         data = SharedBuffer::create(WTF::move(*buffer));
     } else
-        data = SharedBuffer::create(makeUTF8CString(content).span());
+        data = SharedBuffer::create(utf8Bytes(content));
 
     // Mimic data URL load behavior - report didReceiveResponse & didFinishLoading.
     ResourceResponse response(URL { protect(pendingRequest->m_loader)->url() }, String { mimeType }, data->size(), String());

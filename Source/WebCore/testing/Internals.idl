@@ -535,7 +535,7 @@ enum LayerType {
 };
 
 [
-    Conditional=DAMAGE_TRACKING,
+    Conditional=DAMAGE_TESTING,
     ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
     JSGenerateToJSObject,
 ] dictionary FrameDamage {
@@ -605,7 +605,7 @@ enum LayerType {
     float usedOutlineOffset(Element element);
 
     DOMString computedAppleColorFilter(Element element);
-    [Conditional=AX_CUSTOM_COLOR_MODE] undefined setAXCustomColorModeElementQuirksForTesting(DOMString forceFilterSelector, DOMString preserveAuthoredColorsSelector);
+    [Conditional=ADAPTIVE_DARK_MODE] undefined setAXCustomColorModeElementQuirksForTesting(DOMString forceFilterSelector, DOMString preserveAuthoredColorsSelector);
     DOMString usedBackgroundColor(Element element);
     undefined setOverrideBackgroundColor(Element element, DOMString? color);
 
@@ -802,6 +802,7 @@ enum LayerType {
     boolean hasCorrectionIndicatorMarker(long from, long length);
 #if defined(ENABLE_WRITING_TOOLS) && ENABLE_WRITING_TOOLS
     boolean hasWritingToolsTextSuggestionMarker(long from, long length);
+    boolean writingToolsAvailable();
 #endif
     boolean hasTransparentContentMarker(long from, long length);
     boolean hasDictationStreamingOpacityMarker(long from, long length);
@@ -868,7 +869,7 @@ enum LayerType {
     boolean isNetworkInterceptionConfiguredForTesting(DOMString url);
     undefined lowerAllFrameMemoryMonitorLimits();
 
-    [Conditional=DAMAGE_TRACKING] sequence<FrameDamage> getFrameDamageHistory();
+    [Conditional=DAMAGE_TESTING] sequence<FrameDamage> getFrameDamageHistory();
 
     // Flags for layerTreeAsText.
     const unsigned short LAYER_TREE_INCLUDES_VISIBLE_RECTS = 1;
@@ -1697,7 +1698,7 @@ enum LayerType {
     [Conditional=SPATIAL_PORTAL] sequence<unrestricted double>? spatialPortalResolvedTransform(Element element);
     [Conditional=SPATIAL_PORTAL] DOMString effectiveEnvironmentMap(Element element);
 
-    [Conditional=AX_CUSTOM_COLOR_MODE, CallWith=CurrentDocument] boolean isAXCustomColorModeActive();
+    [Conditional=ADAPTIVE_DARK_MODE, CallWith=CurrentDocument] boolean isAXCustomColorModeActive();
 
     [Conditional=CONNECTED_VOLUMETRIC_SCENE] DOMString volumetricScenePresentationMode(Element element);
 

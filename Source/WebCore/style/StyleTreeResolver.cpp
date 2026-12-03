@@ -150,7 +150,21 @@ void TreeResolver::pushScope(ShadowRoot& shadowRoot)
 void TreeResolver::pushEnclosingScope()
 {
     ASSERT(scope().enclosingScope);
-    m_scopeStack.append(protect(*scope().enclosingScope));
+    Ref shadowScope = scope();
+    Ref enclosingScope = *shadowScope->enclosingScope;
+    m_scopeStack.append(enclosingScope.copyRef());
+
+    // Descendants of slotted elements are resolved in the enclosing scope, but their flat tree ancestors
+    // include the size query containers of the shadow tree. Hand those over until the slot is popped.
+    enclosingScope->selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers.swap(shadowScope->selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers);
+}
+
+void TreeResolver::popEnclosingScope()
+{
+    Ref enclosingScope = scope();
+    popScope();
+    ASSERT(scope().enclosingScope == enclosingScope.ptr());
+    enclosingScope->selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers.swap(scope().selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers);
 }
 
 void TreeResolver::popScope()
@@ -197,13 +211,13 @@ ResolvedStyle TreeResolver::styleForStyleable(const Styleable& styleable, Resolu
 
     auto unadjustedStyle = [&] {
         if (element->hasCustomStyleResolveCallbacks()) {
-            Style::ComputedStyle* shadowHostStyle = scope().shadowRoot ? m_update->elementStyle(*scope().shadowRoot->host()) : nullptr;
+            CheckedPtr<Style::ComputedStyle> shadowHostStyle = scope().shadowRoot ? m_update->elementStyle(*protect(scope().shadowRoot)->host()) : nullptr;
             if (auto customStyle = element->resolveCustomStyle(resolutionContext, shadowHostStyle))
                 return WTF::move(*customStyle);
         }
 
         if (resolutionType == ResolutionType::FullWithMatchResultCache) {
-            if (auto cachedResult = m_document->styleScope().matchResultCache().resultWithCurrentInlineStyle(element.get())) {
+            if (auto cachedResult = m_document->styleScope().matchResultCache().resultWithCurrentDeclarations(element.get())) {
                 auto result = scope().resolver->unadjustedStyleForCachedMatchResult(element.get(), resolutionContext, WTF::move(*cachedResult));
                 MatchResultCache::update(*cachedResult, *result.style);
                 return result;
@@ -362,10 +376,12 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle* 
         }
     }
 
-    // This is needed for resolving color:-webkit-text for subsequent elements.
-    // FIXME: We shouldn't mutate document when resolving style.
-    if (&element == m_document->body())
-        m_document->setTextColor(protect(*update.style)->visitedDependentColor());
+    // This is needed for resolving color: -internal-document-text-color for subsequent elements.
+    if (&element == m_document->body()) {
+        CheckedRef style = *update.style;
+        m_treeResolutionState->bodyTextColor = update.style->color();
+        m_treeResolutionState->bodyTextRenderingColor = update.style->usedColor();
+    }
 
     // FIXME: These elements should not change renderer based on appearance property.
     if (auto* input = dynamicDowncast<HTMLInputElement>(element); (input && input->isSearchField())
@@ -971,7 +987,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
 
         CheckedRef parentStyle = *resolutionContext.parentStyle;
         CheckedPtr parentBoxStyle = resolutionContext.parentBoxStyle;
-        Adjuster adjuster(document, parentStyle, parentBoxStyle.get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
+        Adjuster adjuster(document.get(), parentStyle, parentBoxStyle.get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
         adjuster.adjustAnimatedStyle(*animatedStyle, animationImpact);
 
         return { WTF::move(animatedStyle), animationImpact };
@@ -1208,7 +1224,7 @@ void TreeResolver::pushParent(Element& element, const Style::ComputedStyle& styl
         parent.didPushScope = true;
     } else if (RefPtr slot = dynamicDowncast<HTMLSlotElement>(element); slot && slot->assignedNodes()) {
         pushEnclosingScope();
-        parent.didPushScope = true;
+        parent.didPushEnclosingScope = true;
     }
 
     parent.needsUpdateQueryContainerDependentStyle = m_parentStack.last().needsUpdateQueryContainerDependentStyle || element.needsUpdateQueryContainerDependentStyle();
@@ -1230,6 +1246,8 @@ void TreeResolver::popParent()
 
     if (parent().didPushScope)
         popScope();
+    else if (parent().didPushEnclosingScope)
+        popEnclosingScope();
 
     scope().selectorMatchingState.selectorFilter.popParent();
 
@@ -1266,7 +1284,7 @@ auto TreeResolver::determineResolutionType(const Element& element, const Style::
             return ResolutionType::AnimationOnly;
         if (combinedValidity == Validity::Valid && element.hasInvalidRenderer())
             return existingStyle ? ResolutionType::RebuildUsingExisting : ResolutionType::Full;
-        if (combinedValidity == Validity::InlineStyleInvalid && existingStyle)
+        if (combinedValidity == Validity::InlineOrPresentationalHintStyleInvalid && existingStyle)
             return ResolutionType::FullWithMatchResultCache;
     }
 
@@ -1625,6 +1643,14 @@ std::unique_ptr<Update> TreeResolver::resolve()
     m_scopeStack.append(adoptRef(*new Scope(m_document, *protect(m_update))));
     m_parentStack.append(Parent(m_document));
 
+    // Initialize body text color from existing style of <body>.
+    if (RefPtr body = m_document->body()) {
+        if (CheckedPtr bodyStyle = body->renderOrDisplayContentsStyle()) {
+            m_treeResolutionState->bodyTextColor = bodyStyle->color();
+            m_treeResolutionState->bodyTextRenderingColor = bodyStyle->usedColor();
+        }
+    }
+
     resolveComposedTree();
 
     ASSERT(m_scopeStack.size() == 1);
@@ -1671,7 +1697,7 @@ std::unique_ptr<Update> TreeResolver::resolve()
     if (!m_changedAnchorNames.isEmpty() || m_allAnchorNamesInvalid) {
         // If there are changes to the anchor names then loop through the existing anchors and see if any of them references those names.
         for (auto [anchorPositionedRenderer, anchors] : m_document->styleScope().anchorPositionedToAnchorMap()) {
-            auto anchorPositioned = Styleable::fromRenderer(anchorPositionedRenderer);
+            auto anchorPositioned = Styleable::fromRenderer(protect(anchorPositionedRenderer));
             if (!anchorPositioned)
                 continue;
 
@@ -1840,13 +1866,6 @@ std::unique_ptr<Style::ComputedStyle> TreeResolver::generatePositionOption(const
     return resolveAgainInDifferentContext(resolvedStyle, styleable, *protect(resolutionContext.parentStyle), PropertyCascade::normalPropertyTypes(), WTF::move(builderFallback), resolutionContext);
 }
 
-const Style::ComputedStyle& TreeResolver::PositionOptions::originalStyle() const
-{
-    ASSERT(optionStyles.size());
-    ASSERT(optionStyles[0].style);
-    return *optionStyles[0].style;
-}
-
 std::unique_ptr<Style::ComputedStyle> TreeResolver::PositionOptions::currentOption() const
 {
     ASSERT(index < optionStyles.size());
@@ -1864,8 +1883,8 @@ void TreeResolver::sortPositionOptionsIfNeeded(PositionOptions& options, const S
     if (!box || !box->isOutOfFlowPositioned())
         return;
 
-    auto order = options.originalStyle().positionTryOrder();
-    if (order != PositionTryOrder::Normal && options.optionStyles.size() > 2) {
+    auto order = options.originalResolvedStyle.style->positionTryOrder();
+    if (order != PositionTryOrder::Normal && options.optionStyles.size() > 1) {
         // "For each entry in the position options list, apply that position option to the box, and find
         // the specified inset-modified containing block size that results from those styles."
         // https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property
@@ -1877,7 +1896,7 @@ void TreeResolver::sortPositionOptionsIfNeeded(PositionOptions& options, const S
         };
         Vector<SortingOption> optionsForSorting(ReserveCapacityTag { }, options.optionStyles.size());
 
-        for (size_t i = 1; i < options.optionStyles.size(); ++i) {
+        for (size_t i = 0; i < options.optionStyles.size(); ++i) {
             auto constraints = PositionedLayoutConstraints { *box, *protect(options.optionStyles[i].style), boxAxis };
             constraints.computeInsets();
             optionsForSorting.append({ WTF::move(options.optionStyles[i]), constraints.insetModifiedContainingSize() });
@@ -1887,7 +1906,7 @@ void TreeResolver::sortPositionOptionsIfNeeded(PositionOptions& options, const S
         std::ranges::stable_sort(optionsForSorting, std::ranges::greater { }, &SortingOption::containingBlockSize);
 
         for (size_t i = 0; i < optionsForSorting.size(); ++i)
-            options.optionStyles[i + 1] = WTF::move(optionsForSorting[i].option);
+            options.optionStyles[i] = WTF::move(optionsForSorting[i].option);
     }
 
     // If the styleable has a last successful position option...
@@ -1938,7 +1957,7 @@ std::optional<ResolvedStyle> TreeResolver::tryChoosePositionOption(const Styleab
 
         options.chosen = true;
         options.index = 0;
-        return ResolvedStyle { Style::ComputedStyle::clonePtr(protect(options.originalStyle())) };
+        return ResolvedStyle { options.currentOption() };
     }
 
     // On the first try, we force apply the original style (which _could_ be different from
@@ -2013,25 +2032,21 @@ void TreeResolver::updateForPositionVisibility(Style::ComputedStyle& style, cons
             if (AnchorPositionEvaluator::isDefaultAnchorInvisibleOrClippedByInterveningBoxes(*anchored))
                 return true;
         }
+
         if (style.positionVisibility().contains(PositionVisibilityValue::NoOverflow)) {
             if (AnchorPositionEvaluator::overflowsInsetModifiedContainingBlock(*anchored))
                 return true;
         }
-        if (style.positionVisibility().contains(PositionVisibilityValue::AnchorsValid) || style.positionVisibility().contains(PositionVisibilityValue::AnchorValid)) {
-            auto* anchorPositionedState = m_treeResolutionState->anchorPositionedStates.get(styleable);
-            if (anchorPositionedState) {
-                for (auto& anchorElement : anchorPositionedState->anchorElements.values()) {
-                    if (!anchorElement)
-                        return true;
-                }
-            }
-        }
+
+        if (style.positionVisibility().contains(PositionVisibilityValue::AnchorsValid) || style.positionVisibility().contains(PositionVisibilityValue::AnchorValid))
+            return !AnchorPositionEvaluator::defaultAnchorForBox(*anchored);
+
         return false;
     };
 
     // FIXME: Implement via "visibility: force-hidden".
     if (shouldHideAnchorPositioned())
-        style.setIsForceHidden();
+        style.setIsForceHiddenByPositionVisibility();
 }
 
 const Style::ComputedStyle* TreeResolver::beforeResolutionStyle(const Element& element, std::optional<PseudoElementIdentifier> pseudo)

@@ -208,6 +208,24 @@ bool isRegisteredPixelFormat(OSType pixelFormat)
     });
 }
 
+std::optional<OSType> uncompressedPixelFormat(OSType pixelFormat)
+{
+    switch (pixelFormat) {
+    case kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange:
+        return kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    case kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarFullRange:
+        return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    case kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange:
+        return kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    case kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarFullRange:
+        return kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+    case kCVPixelFormatType_Lossless_422YpCbCr10PackedBiPlanarVideoRange:
+        return kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange;
+    default:
+        return { };
+    }
+}
+
 std::optional<SampleFormat> pixelBufferSampleFormat(SampleFormat format)
 {
     if (format.bitDepth == 8)
@@ -376,6 +394,23 @@ bool copyColorPlanes(CVPixelBufferRef source, CVPixelBufferRef destination)
     auto conversion = rangeConversion(sourcePlanes->description().isFullRange, destinationPlanes->description().isFullRange);
     return copyPlane(sourcePlanes->y(), destinationPlanes->y(), conversion, Component::Luma)
         && copyPlane(sourcePlanes->uv(), destinationPlanes->uv(), conversion, Component::Chroma);
+}
+
+bool copyAlphaPlane(CVPixelBufferRef source, CVPixelBufferRef destination)
+{
+    ReadOnlyYUVPixelBufferPlanes lockedSourcePlanes { source };
+    WritableYUVPixelBufferPlanes lockedDestinationPlanes { destination };
+    if (!lockedSourcePlanes || !lockedDestinationPlanes)
+        return false;
+    Borrow sourcePlanes = lockedSourcePlanes;
+    Borrow destinationPlanes = lockedDestinationPlanes;
+    ASSERT(sourcePlanes->alpha() && destinationPlanes->alpha());
+    ASSERT(CVPixelBufferGetWidth(source) == CVPixelBufferGetWidth(destination) && CVPixelBufferGetHeight(source) == CVPixelBufferGetHeight(destination));
+    if (!sourcePlanes->alpha() || !destinationPlanes->alpha() || !copyPlane(*sourcePlanes->alpha(), *destinationPlanes->alpha()))
+        return false;
+    CVBufferSetAttachment(destination, kCVImageBufferAlphaChannelModeKey, kCVImageBufferAlphaChannelMode_StraightAlpha, kCVAttachmentMode_ShouldPropagate);
+    CVBufferRemoveAttachment(destination, kCVImageBufferAlphaChannelIsOpaque);
+    return true;
 }
 
 bool copyLumaToAlpha(CVPixelBufferRef alphaSource, const DestinationPlane& destination)

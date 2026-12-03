@@ -51,7 +51,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(SpeculationFailureDebugInfo);
 
@@ -860,6 +860,7 @@ void OSRExit::compileExit(CCallHelpers& jit, VM& vm, const OSRExit& exit, const 
     // Reify inlined call frames.
 
     reifyInlinedCallFrames(jit, exit);
+    exit.m_valueProfile.emitReportGeneratorLocals(jit, vm, exit.m_codeOrigin);
 
     // And finish.
     adjustAndJumpToTarget(vm, jit, exit);
@@ -904,7 +905,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationDebugPrintSpeculationFailure, void, (
     });
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

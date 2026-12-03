@@ -33,7 +33,7 @@
 #include "DFGValueSource.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class StackLayoutPhase : public Phase {
     static constexpr bool verbose = false;
@@ -104,7 +104,8 @@ public:
             }
         }
 
-        for (InlineCallFrameSet::iterator iter = m_graph.m_plan.inlineCallFrames().unsafeGet()->begin(); !!iter; ++iter) {
+        RefPtr inlineCallFrames = m_graph.m_plan.inlineCallFrames();
+        for (InlineCallFrameSet::iterator iter = inlineCallFrames->begin(); !!iter; ++iter) {
             InlineCallFrame* inlineCallFrame = *iter;
             
             if (inlineCallFrame->isVarargs()) {
@@ -253,7 +254,7 @@ bool performStackLayout(Graph& graph)
     return runPhase<StackLayoutPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

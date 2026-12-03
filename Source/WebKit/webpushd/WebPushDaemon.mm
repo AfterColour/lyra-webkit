@@ -143,7 +143,7 @@ static RetainPtr<NSString> platformDefaultActionBundleIdentifier(const WebCore::
 #endif
 }
 
-static RetainPtr<NSString> platformNotificationCenterBundleIdentifier(String pushPartition)
+static RetainPtr<NSString> platformNotificationCenterBundleIdentifier(const String& pushPartition)
 {
     return adoptNS([[NSString alloc] initWithFormat:@"com.apple.WebKit.PushBundle.%@", pushPartition.createNSString().get()]);
 }
@@ -502,7 +502,7 @@ void WebPushDaemon::injectEncryptedPushMessageForTesting(PushClientConnection& c
         if (!daemon.m_pushService)
             return replySender(false);
 
-        RetainPtr data = toNSData(byteCast<uint8_t>(makeUTF8CString(message).span()));
+        RetainPtr data = toNSData(utf8Bytes(message));
 
         id obj = [NSJSONSerialization JSONObjectWithData:data.get() options:0 error:nullptr];
         if (!obj || ![obj isKindOfClass:[NSDictionary class]])
@@ -811,7 +811,7 @@ void WebPushDaemon::getPendingPushMessages(PushClientConnection& connection, Com
         releaseIncomingPushTransaction();
 }
 
-void WebPushDaemon::getPushTopicsForTesting(PushClientConnection& connection, CompletionHandler<void(Vector<String>, Vector<String>)>&& completionHandler)
+void WebPushDaemon::getPushTopicsForTesting(PushClientConnection& connection, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
 {
     if (!connection.hostAppHasPushInjectEntitlement()) {
         WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Need entitlement to get push topics");
@@ -996,7 +996,7 @@ void WebPushDaemon::setPublicTokenForTesting(PushClientConnection& connection, c
             return;
         }
 
-        daemon.m_pushService->setPublicTokenForTesting(Vector<uint8_t> { makeUTF8CString(publicToken).span() });
+        daemon.m_pushService->setPublicTokenForTesting(utf8Bytes(publicToken));
         replySender();
     });
 }

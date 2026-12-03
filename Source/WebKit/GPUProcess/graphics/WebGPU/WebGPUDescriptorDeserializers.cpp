@@ -210,7 +210,7 @@ std::optional<WebCore::WebGPUExternalTextureDescriptor> deserialize(ObjectHeap& 
     if (!base)
         return std::nullopt;
 
-    return { { WTF::move(*base), pixelBuffer, externalTextureDescriptor.colorSpace, externalTextureDescriptor.visibleSize } };
+    return { { WTF::move(*base), pixelBuffer, externalTextureDescriptor.colorSpace, externalTextureDescriptor.visibleSize, externalTextureDescriptor.linearHeadroom } };
 }
 
 std::optional<::WebGPU::FragmentState> deserialize(ObjectHeap& objectHeap, const FragmentState& fragmentState, RenderPipelineDescriptorStorage& storage)
@@ -266,7 +266,7 @@ std::optional<WebCore::WebGPUImageCopyTextureTagged> deserialize(ObjectHeap& obj
     if (!base)
         return std::nullopt;
 
-    return { { WTF::move(*base), imageCopyTextureTagged.colorSpace, imageCopyTextureTagged.premultipliedAlpha } };
+    return { { WTF::move(*base), imageCopyTextureTagged.colorSpace, imageCopyTextureTagged.premultipliedAlpha, imageCopyTextureTagged.linearHeadroom } };
 }
 
 std::optional<WebCore::WebGPUObjectDescriptorBase> deserialize(ObjectHeap&, const ObjectDescriptorBase& objectDescriptorBase)
@@ -482,11 +482,12 @@ std::optional<::WebGPU::VertexState> deserialize(ObjectHeap& objectHeap, const V
     // The attributes of each buffer are sized up front, so that the spans into them stay valid.
     Borrow buffers { vertexState.buffers };
     storage.vertexAttributes.resize(buffers->size());
+    Borrow vertexAttributes { storage.vertexAttributes };
     storage.vertexBuffers.reserveInitialCapacity(buffers->size());
     for (size_t i = 0; i < buffers->size(); ++i) {
         auto& backingBuffer = buffers[i];
         if (backingBuffer) {
-            auto buffer = deserialize(objectHeap, *backingBuffer, borrow(storage.vertexAttributes)[i]);
+            auto buffer = deserialize(objectHeap, *backingBuffer, vertexAttributes[i]);
             if (!buffer)
                 return std::nullopt;
             storage.vertexBuffers.append(WTF::move(*buffer));

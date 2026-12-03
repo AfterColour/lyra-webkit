@@ -52,7 +52,7 @@ private:
     void updateFormat(const VideoInfo&);
     bool ensureDecoder();
 
-    WorkQueue& queue() const { return m_workQueue; }
+    WorkQueue& queue() const LIFETIME_BOUND { return m_workQueue; }
 
     const Ref<WorkQueue> m_workQueue;
     const BlockPtr<void(CVPixelBufferRef, int64_t, int64_t, bool)> m_callback;
@@ -62,6 +62,7 @@ private:
     RefPtr<VideoDecoderVTBSession> m_decoder WTF_GUARDED_BY_CAPABILITY(queue());
     const RefPtr<GPUVideoDecoderVTBQueue> m_queue WTF_GUARDED_BY_CAPABILITY(queue());
     uint8_t m_reorderQueueMaxSize WTF_GUARDED_BY_CAPABILITY(queue()) { 0 };
+    bool m_restoresPQTransferFunction WTF_GUARDED_BY_CAPABILITY(queue()) { false };
 };
 
 }

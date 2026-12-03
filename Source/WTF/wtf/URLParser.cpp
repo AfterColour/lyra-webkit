@@ -639,9 +639,9 @@ ALWAYS_INLINE void URLParser::utf8QueryEncode(const CodePointIterator<CharacterT
 }
 
 template<typename CharacterType>
-void URLParser::encodeNonUTF8Query(const Vector<char16_t>& source, const URLTextEncoding& encoding, CodePointIterator<CharacterType> iterator)
+void URLParser::encodeNonUTF8Query(std::span<const char16_t> source, const URLTextEncoding& encoding, CodePointIterator<CharacterType> iterator)
 {
-    auto encoded = encoding.encodeForURLParsing(source.span());
+    auto encoded = encoding.encodeForURLParsing(source);
     size_t length = encoded.size();
     
     if (!length == !iterator.atEnd()) {
@@ -1204,7 +1204,7 @@ URLParser::URLParser(String&& input, const URL& base, const URLTextEncoding* non
 template<typename CharacterType>
 void URLParser::parse(std::span<const CharacterType> input, const URL& base, const URLTextEncoding* nonUTF8QueryEncoding)
 {
-    URL_PARSER_LOG("Parsing URL <%s> base <%s>", makeUTF8CString(String(input)), makeUTF8CString(base.string()));
+    URL_PARSER_LOG("Parsing URL <%s> base <%s>", makeUTF8CString(input), makeUTF8CString(base.string()));
     m_url = { };
     ASSERT(m_asciiBuffer.isEmpty());
 

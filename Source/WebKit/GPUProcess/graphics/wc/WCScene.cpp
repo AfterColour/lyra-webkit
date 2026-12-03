@@ -51,6 +51,7 @@
 #include <cstdlib>
 #include <windows.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/UniqueRef.h>
 
 namespace WebKit {
 
@@ -114,7 +115,7 @@ public:
     void platformLayerWillBeDestroyed() override
     {
         contentBuffer = nullptr;
-        texmapLayer.setContentsLayer(nullptr);
+        texmapLayer->setContentsLayer(nullptr);
     }
 
     bool contentBufferNeedsDisplay() override
@@ -124,7 +125,7 @@ public:
 
     WCScene& scene;
 
-    WebCore::TextureMapperLayer texmapLayer;
+    const UniqueRef<WebCore::TextureMapperLayer> texmapLayer { makeUniqueRef<WebCore::TextureMapperLayer>() };
     std::unique_ptr<WebCore::TextureMapperSparseBackingStore> backingStore;
     std::unique_ptr<WebCore::TextureMapperLayer> backdropLayer;
     WCContentBuffer* contentBuffer { nullptr };
@@ -198,59 +199,59 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
             Vector<WebCore::TextureMapperLayer*> children;
             for (auto id : layerUpdate.children) {
                 if (auto child = m_layers.get(id))
-                    children.append(&child->texmapLayer);
+                    children.append(&child->texmapLayer.get());
             }
-            layer->texmapLayer.setChildren(WTF::move(children));
+            layer->texmapLayer->setChildren(WTF::move(children));
         }
         if (layerUpdate.changes & WCLayerChange::MaskLayer) {
             WebCore::TextureMapperLayer* maskLayer = nullptr;
             if (layerUpdate.maskLayer) {
                 if (auto mask = m_layers.get(*layerUpdate.maskLayer))
-                    maskLayer = &mask->texmapLayer;
+                    maskLayer = &mask->texmapLayer.get();
             }
-            layer->texmapLayer.setMaskLayer(maskLayer);
+            layer->texmapLayer->setMaskLayer(maskLayer);
         }
         if (layerUpdate.changes & WCLayerChange::ReplicaLayer) {
             WebCore::TextureMapperLayer* replicaLayer = nullptr;
             if (layerUpdate.replicaLayer) {
                 if (auto replica = m_layers.get(*layerUpdate.replicaLayer))
-                    replicaLayer = &replica->texmapLayer;
+                    replicaLayer = &replica->texmapLayer.get();
             }
-            layer->texmapLayer.setReplicaLayer(replicaLayer);
+            layer->texmapLayer->setReplicaLayer(replicaLayer);
         }
         if (layerUpdate.changes & WCLayerChange::Position && layer->scrollingSequence <= update.scrollingSequence) {
-            layer->texmapLayer.setPosition(layerUpdate.position);
+            layer->texmapLayer->setPosition(layerUpdate.position);
             layer->position = layerUpdate.position;
         }
         if (layerUpdate.changes & WCLayerChange::AnchorPoint)
-            layer->texmapLayer.setAnchorPoint(layerUpdate.anchorPoint);
+            layer->texmapLayer->setAnchorPoint(layerUpdate.anchorPoint);
         if (layerUpdate.changes & WCLayerChange::Size)
-            layer->texmapLayer.setSize(layerUpdate.size);
+            layer->texmapLayer->setSize(layerUpdate.size);
         if (layerUpdate.changes & WCLayerChange::BoundsOrigin && layer->scrollingSequence <= update.scrollingSequence) {
-            layer->texmapLayer.setBoundsOrigin(layerUpdate.boundsOrigin);
+            layer->texmapLayer->setBoundsOrigin(layerUpdate.boundsOrigin);
             layer->boundsOrigin = layerUpdate.boundsOrigin;
         }
         if (layerUpdate.changes & WCLayerChange::Preserves3D)
-            layer->texmapLayer.setPreserves3D(layerUpdate.preserves3D);
+            layer->texmapLayer->setPreserves3D(layerUpdate.preserves3D);
         if (layerUpdate.changes & WCLayerChange::ContentsRect)
-            layer->texmapLayer.setContentsRect(layerUpdate.contentsRect);
+            layer->texmapLayer->setContentsRect(layerUpdate.contentsRect);
         if (layerUpdate.changes & WCLayerChange::ContentsClippingRect)
-            layer->texmapLayer.setContentsClippingRect(layerUpdate.contentsClippingRect);
+            layer->texmapLayer->setContentsClippingRect(layerUpdate.contentsClippingRect);
         if (layerUpdate.changes & WCLayerChange::ContentsRectClipsDescendants)
-            layer->texmapLayer.setContentsRectClipsDescendants(layerUpdate.contentsRectClipsDescendants);
+            layer->texmapLayer->setContentsRectClipsDescendants(layerUpdate.contentsRectClipsDescendants);
         if (layerUpdate.changes & WCLayerChange::ContentsVisible)
-            layer->texmapLayer.setContentsVisible(layerUpdate.contentsVisible);
+            layer->texmapLayer->setContentsVisible(layerUpdate.contentsVisible);
         if (layerUpdate.changes & WCLayerChange::BackfaceVisibility)
-            layer->texmapLayer.setBackfaceVisibility(layerUpdate.backfaceVisibility);
+            layer->texmapLayer->setBackfaceVisibility(layerUpdate.backfaceVisibility);
         if (layerUpdate.changes & WCLayerChange::MasksToBounds)
-            layer->texmapLayer.setMasksToBounds(layerUpdate.masksToBounds);
+            layer->texmapLayer->setMasksToBounds(layerUpdate.masksToBounds);
         if (layerUpdate.changes & WCLayerChange::Background) {
             if (layerUpdate.background.hasBackingStore) {
                 if (!layer->backingStore) {
                     layer->backingStore = makeUnique<WebCore::TextureMapperSparseBackingStore>();
                     auto& backingStore = *layer->backingStore;
-                    layer->texmapLayer.setBackgroundColor({ });
-                    layer->texmapLayer.setBackingStore(&backingStore);
+                    layer->texmapLayer->setBackgroundColor({ });
+                    layer->texmapLayer->setBackingStore(&backingStore);
                 }
                 auto& backingStore = *layer->backingStore;
                 backingStore.setSize(layerUpdate.background.backingStoreSize);
@@ -282,31 +283,31 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                     }
                 }
             } else {
-                layer->texmapLayer.setBackgroundColor(layerUpdate.background.color);
-                layer->texmapLayer.setBackingStore(nullptr);
+                layer->texmapLayer->setBackgroundColor(layerUpdate.background.color);
+                layer->texmapLayer->setBackingStore(nullptr);
                 layer->backingStore = nullptr;
             }
         }
         if (layerUpdate.changes & WCLayerChange::SolidColor)
-            layer->texmapLayer.setSolidColor(layerUpdate.solidColor);
+            layer->texmapLayer->setSolidColor(layerUpdate.solidColor);
         if (layerUpdate.changes & WCLayerChange::ShowDebugBorder)
-            layer->texmapLayer.setShowDebugBorder(layerUpdate.showDebugBorder);
+            layer->texmapLayer->setShowDebugBorder(layerUpdate.showDebugBorder);
         if (layerUpdate.changes & WCLayerChange::DebugBorderColor)
-            layer->texmapLayer.setDebugBorderColor(layerUpdate.debugBorderColor);
+            layer->texmapLayer->setDebugBorderColor(layerUpdate.debugBorderColor);
         if (layerUpdate.changes & WCLayerChange::DebugBorderWidth)
-            layer->texmapLayer.setDebugBorderWidth(layerUpdate.debugBorderWidth);
+            layer->texmapLayer->setDebugBorderWidth(layerUpdate.debugBorderWidth);
         if (layerUpdate.changes & WCLayerChange::ShowRepaintCounter)
-            layer->texmapLayer.setShowRepaintCounter(layerUpdate.showRepaintCounter);
+            layer->texmapLayer->setShowRepaintCounter(layerUpdate.showRepaintCounter);
         if (layerUpdate.changes & WCLayerChange::RepaintCount)
-            layer->texmapLayer.setRepaintCount(layerUpdate.repaintCount);
+            layer->texmapLayer->setRepaintCount(layerUpdate.repaintCount);
         if (layerUpdate.changes & WCLayerChange::Opacity)
-            layer->texmapLayer.setOpacity(layerUpdate.opacity);
+            layer->texmapLayer->setOpacity(layerUpdate.opacity);
         if (layerUpdate.changes & WCLayerChange::Transform)
-            layer->texmapLayer.setTransform(layerUpdate.transform);
+            layer->texmapLayer->setTransform(layerUpdate.transform);
         if (layerUpdate.changes & WCLayerChange::ChildrenTransform)
-            layer->texmapLayer.setChildrenTransform(layerUpdate.childrenTransform);
+            layer->texmapLayer->setChildrenTransform(layerUpdate.childrenTransform);
         if (layerUpdate.changes & WCLayerChange::Filters)
-            layer->texmapLayer.setFilters(layerUpdate.filters);
+            layer->texmapLayer->setFilters(layerUpdate.filters);
         if (layerUpdate.changes & WCLayerChange::BackdropFilters || layerUpdate.changes & WCLayerChange::BackdropFiltersRect) {
             if (!layer->backdropLayer) {
                 layer->backdropLayer = makeUnique<WebCore::TextureMapperLayer>();
@@ -317,16 +318,16 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         }
         if (layerUpdate.changes & WCLayerChange::BackdropFilters) {
             if (layerUpdate.backdropFilters.isEmpty())
-                layer->texmapLayer.setBackdropLayer(nullptr);
+                layer->texmapLayer->setBackdropLayer(nullptr);
             else {
                 layer->backdropLayer->setFilters(layerUpdate.backdropFilters);
-                layer->texmapLayer.setBackdropLayer(layer->backdropLayer.get());
+                layer->texmapLayer->setBackdropLayer(layer->backdropLayer.get());
             }
         }
         if (layerUpdate.changes & WCLayerChange::BackdropFiltersRect) {
             layer->backdropLayer->setSize(layerUpdate.backdropFiltersRect.rect().size());
             layer->backdropLayer->setPosition(layerUpdate.backdropFiltersRect.rect().location());
-            layer->texmapLayer.setBackdropFiltersRect(layerUpdate.backdropFiltersRect);
+            layer->texmapLayer->setBackdropFiltersRect(layerUpdate.backdropFiltersRect);
         }
         if (layerUpdate.changes & WCLayerChange::PlatformLayer) {
             if (!layerUpdate.platformLayer.hasLayer) {
@@ -334,7 +335,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                     layer->contentBuffer->setClient(nullptr);
                     layer->contentBuffer = nullptr;
                 }
-                layer->texmapLayer.setContentsLayer(nullptr);
+                layer->texmapLayer->setContentsLayer(nullptr);
             } else {
                 WCContentBuffer* contentBuffer = nullptr;
                 for (auto identifier : layerUpdate.platformLayer.identifiers)
@@ -344,14 +345,14 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                         layer->contentBuffer->setClient(nullptr);
                     contentBuffer->setClient(layer);
                     layer->contentBuffer = contentBuffer;
-                    layer->texmapLayer.setContentsLayer(contentBuffer->platformLayer());
+                    layer->texmapLayer->setContentsLayer(contentBuffer->platformLayer());
                 }
             }
         }
         if (layerUpdate.changes & WCLayerChange::RemoteFrame) {
             if (layerUpdate.hostIdentifier) {
                 auto platformLayer = WCRemoteFrameHostLayerManager::singleton().acquireRemoteFrameHostLayer(*layerUpdate.hostIdentifier, m_webProcessIdentifier);
-                layer->texmapLayer.setContentsLayer(platformLayer);
+                layer->texmapLayer->setContentsLayer(platformLayer);
             } else if (layer->hostIdentifier)
                 WCRemoteFrameHostLayerManager::singleton().releaseRemoteFrameHostLayer(*layer->hostIdentifier);
             layer->hostIdentifier = layerUpdate.hostIdentifier;
@@ -371,7 +372,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         MEDIA_TRACE("update without a known root layer ignored");
         return std::nullopt;
     }
-    auto rootLayer = &rootLayerEntry->texmapLayer;
+    auto rootLayer = &rootLayerEntry->texmapLayer.get();
     rootLayer->applyAnimationsRecursively(MonotonicTime::now());
 
     m_lastRootLayer = *update.rootLayer;
@@ -452,13 +453,13 @@ bool WCScene::applyScrollingLayerUpdate(Layer& layer, uint64_t sequence, const W
         if (layer.boundsOrigin == update.point)
             return false;
         layer.boundsOrigin = update.point;
-        layer.texmapLayer.setBoundsOrigin(update.point);
+        layer.texmapLayer->setBoundsOrigin(update.point);
         return true;
     }
     if (layer.position == update.point)
         return false;
     layer.position = update.point;
-    layer.texmapLayer.setPosition(update.point);
+    layer.texmapLayer->setPosition(update.point);
     return true;
 }
 
@@ -547,12 +548,12 @@ bool WCScene::recomposite()
     if (!root || !m_context->makeContextCurrent())
         return false;
 
-    root->texmapLayer.applyAnimationsRecursively(MonotonicTime::now());
+    root->texmapLayer->applyAnimationsRecursively(MonotonicTime::now());
     m_context->fitSwapChainToWindow(m_lastViewport.height());
     glViewport(0, 0, m_lastViewport.width(), m_lastViewport.height());
     clearToBackground();
     m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, nullptr);
-    root->texmapLayer.paint(*m_textureMapper);
+    root->texmapLayer->paint(*m_textureMapper);
     scheduleAnimationFrameIfNeeded();
     m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
     m_textureMapper->endPainting();

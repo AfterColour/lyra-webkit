@@ -78,6 +78,9 @@ WEBCORE_EXPORT std::optional<OSType> pixelFormat(ChromaSubsampling, SampleFormat
 // One of the formats registered with CoreVideo above. VideoToolbox and AVFoundation don't support them.
 WEBCORE_EXPORT bool isRegisteredPixelFormat(OSType);
 
+// The bi-planar format a lossless-compressed Y'CbCr format compresses. Compressed pixel buffers can't be read outside the GPU process.
+WEBCORE_EXPORT std::optional<OSType> uncompressedPixelFormat(OSType);
+
 // The color sample format of the pixel buffer formats that hold samples of the given format without loss. 12-bit samples
 // use the 10-bit formats: stored MSB aligned, all 12 bits are kept.
 WEBCORE_EXPORT std::optional<SampleFormat> pixelBufferSampleFormat(SampleFormat);
@@ -175,6 +178,10 @@ WEBCORE_EXPORT bool copyFromPixelBuffer(CVPixelBufferRef source, size_t left, si
 
 // The pixel buffers have the same size and chroma subsampling. Alpha planes are not copied.
 WEBCORE_EXPORT bool copyColorPlanes(CVPixelBufferRef source, CVPixelBufferRef destination);
+
+// The pixel buffers have the same size and an alpha plane each, of any sample format. The destination is tagged as
+// straight alpha.
+WEBCORE_EXPORT bool copyAlphaPlane(CVPixelBufferRef source, CVPixelBufferRef destination);
 
 // The luma of alphaSource becomes the alpha. Alpha spans the whole sample range whatever range the luma is tagged with.
 WEBCORE_EXPORT bool copyLumaToAlphaPlane(CVPixelBufferRef alphaSource, CVPixelBufferRef destination);

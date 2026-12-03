@@ -25,6 +25,9 @@
 
 #pragma once
 
+#if PLATFORM(COCOA)
+#include "CoreIPCAuditToken.h"
+#endif
 #include "LoadedWebArchive.h"
 #include "ProcessCrossOriginIsolation.h"
 #include "SharedPreferencesForWebProcess.h"
@@ -50,6 +53,9 @@ struct NetworkProcessConnectionParameters {
     ProcessCrossOriginIsolation crossOriginIsolation { ProcessCrossOriginIsolation::None };
 #if OS(WINDOWS)
     uint32_t sandboxedWebProcessID { 0 }; // Zero when the web process is not sandboxed.
+#endif
+#if PLATFORM(COCOA)
+    std::optional<CoreIPCAuditToken> webProcessAuditToken;
 #endif
 };
 

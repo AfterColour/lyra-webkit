@@ -94,6 +94,7 @@
 #import <pal/spi/mac/NSApplicationSPI.h>
 #import <wtf/ProcessPrivilege.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/CString.h>
@@ -172,8 +173,8 @@ NSWindow *PageClientImpl::activeWindow() const
     if (CheckedPtr impl = m_impl.get()) {
         if (RetainPtr thumbnailView = impl->thumbnailView())
             return [thumbnailView window];
-        if (impl->targetWindowForMovePreparation())
-            return impl->targetWindowForMovePreparation();
+        if (RetainPtr window = impl->targetWindowForMovePreparation())
+            return window.autorelease();
     }
     return [m_view.get() window];
 }
@@ -1117,14 +1118,12 @@ WebCore::WebMediaSessionManager& PageClientImpl::mediaSessionManager()
 
 void PageClientImpl::refView()
 {
-    if (RetainPtr view = m_view.get())
-        CFRetain((__bridge CFTypeRef)view.get());
+    safeCFRetain(bridgeCFCast(m_view.get()));
 }
 
 void PageClientImpl::derefView()
 {
-    if (RetainPtr view = m_view.get())
-        CFRelease((__bridge CFTypeRef)view.get());
+    safeCFRelease(bridgeCFCast(m_view.get()));
 }
 
 void PageClientImpl::startWindowDrag()

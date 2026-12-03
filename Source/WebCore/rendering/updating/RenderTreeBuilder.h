@@ -44,7 +44,7 @@ public:
     // FIXME: Remove.
     static RenderTreeBuilder* current() { return s_current; }
 
-    const RenderView& view() const;
+    NODELETE const RenderView& view() const;
 
     NODELETE static bool isRebuildRootForChildren(const RenderElement&);
 
@@ -100,7 +100,7 @@ private:
     void moveAllChildren(RenderBoxModelObject& from, RenderBoxModelObject& to, NormalizeAfterInsertion);
     void moveAllChildren(RenderBoxModelObject& from, RenderBoxModelObject& to, RenderObject* beforeChild, NormalizeAfterInsertion);
 
-    void removeFloatingObjects(RenderBlock&);
+    void removePlacedFloats(RenderBlock&);
 
     CheckedPtr<RenderObject> splitAnonymousBoxesAroundChild(RenderBoxModelObject& parent, RenderObject& originalBeforeChild);
     void createAnonymousWrappersForInlineContent(RenderBlock& parent, RenderObject* insertionPoint = nullptr);

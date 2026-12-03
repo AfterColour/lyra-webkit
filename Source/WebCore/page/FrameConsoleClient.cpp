@@ -76,6 +76,7 @@
 #include <JavaScriptCore/ScriptCallStack.h>
 #include <JavaScriptCore/ScriptCallStackFactory.h>
 #include <JavaScriptCore/StrongInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/Stopwatch.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/WTFString.h>
@@ -158,7 +159,7 @@ void FrameConsoleClient::addMessage(std::unique_ptr<Inspector::ConsoleMessage>&&
         if (consoleMessage->type() == MessageType::Image) {
             messageArgumentsVector = RefPtr { consoleMessage->arguments() }->getArgumentsAsStrings();
             if (!messageArgumentsVector.isEmpty()) {
-                message = messageArgumentsVector.first();
+                message = borrow(messageArgumentsVector)->first();
                 additionalArguments = messageArgumentsVector.subspan(1);
             }
         } else
@@ -464,7 +465,7 @@ void FrameConsoleClient::screenshot(JSC::JSGlobalObject* lexicalGlobalObject, Re
             String base64;
             if (possibleTarget.getString(lexicalGlobalObject, base64) && base64.length() > 5 && startsWithLettersIgnoringASCIICase(base64, "data:"_s)) {
                 target = possibleTarget;
-                dataURL = base64;
+                dataURL = WTF::move(base64);
             }
         }
     }

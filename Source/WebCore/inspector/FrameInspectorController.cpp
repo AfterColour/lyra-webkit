@@ -37,6 +37,7 @@
 #include "FrameDOMStorageAgent.h"
 #include "FrameDebugger.h"
 #include "FrameDebuggerAgent.h"
+#include "FrameHeapAgent.h"
 #include "FrameIndexedDBAgent.h"
 #include "FrameInlines.h"
 #include "FrameLayerTreeAgent.h"
@@ -46,6 +47,7 @@
 #include "InspectorBackendClient.h"
 #include "InspectorCPUProfilerAgent.h"
 #include "InspectorInstrumentation.h"
+#include "InspectorMemoryAgent.h"
 #include "InspectorWebAgentBase.h"
 #include "InstrumentingAgents.h"
 #include "JSDOMBindingSecurity.h"
@@ -212,6 +214,7 @@ void FrameInspectorController::createLazyAgents()
     m_agents.append(makeUniqueRef<FrameRuntimeAgent>(context));
     m_agents.append(makeUniqueRef<FrameCSSAgent>(context));
     m_agents.append(makeUniqueRef<FrameCanvasAgent>(context));
+    m_agents.append(makeUniqueRef<FrameHeapAgent>(context));
     m_agents.append(makeUniqueRef<FrameLayerTreeAgent>(context));
 
     auto scriptProfilerAgent = makeUniqueRef<InspectorScriptProfilerAgent>(context);
@@ -224,6 +227,7 @@ void FrameInspectorController::createLazyAgents()
 
 #if ENABLE(RESOURCE_USAGE)
     m_agents.append(makeUniqueRef<InspectorCPUProfilerAgent>(context));
+    m_agents.append(makeUniqueRef<InspectorMemoryAgent>(context));
 #endif
 }
 
@@ -352,7 +356,7 @@ JSC::Debugger* FrameInspectorController::debugger()
     return m_debugger.get();
 }
 
-bool FrameInspectorController::coversGlobalObjectForSampling(JSC::JSGlobalObject& globalObject) const
+bool FrameInspectorController::coversGlobalObject(JSC::JSGlobalObject& globalObject) const
 {
     // A DOMWindow loses its frame when its document is detached, but its window proxy stays with the frame, so this
     // also covers documents that the frame navigated away from, in every world. It is based on ownership rather than

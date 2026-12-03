@@ -55,7 +55,6 @@
 #include <wtf/Lock.h>
 #include <wtf/Markable.h>
 #include <wtf/NotFound.h>
-#include <wtf/ParallelHelperPool.h>
 #include <wtf/SegmentedVector.h>
 #include <wtf/SentinelLinkedList.h>
 #include <wtf/Threading.h>
@@ -216,8 +215,6 @@ class Heap;
     v(apiValueWrapperSpace, cellHeapCellType, JSAPIValueWrapper) \
     v(arrayBufferSpace, cellHeapCellType, JSArrayBuffer) \
     v(arrayIteratorSpace, cellHeapCellType, JSArrayIterator) \
-    v(asyncGeneratorSpace, cellHeapCellType, JSAsyncGenerator) \
-    v(asyncFunctionGeneratorSpace, cellHeapCellType, JSAsyncFunctionGenerator) \
     v(bigInt64ArraySpace, cellHeapCellType, JSBigInt64Array) \
     v(bigIntObjectSpace, cellHeapCellType, BigIntObject) \
     v(bigUint64ArraySpace, cellHeapCellType, JSBigUint64Array) \
@@ -238,7 +235,6 @@ class Heap;
     v(float64ArraySpace, cellHeapCellType, JSFloat64Array) \
     v(functionRareDataSpace, destructibleCellHeapCellType, FunctionRareData) \
     v(functionWithFieldsSpace, cellHeapCellType, JSFunctionWithFields) \
-    v(generatorSpace, cellHeapCellType, JSGenerator) \
     v(globalObjectSpace, globalObjectHeapCellType, JSGlobalObject) \
     v(injectedScriptHostSpace, injectedScriptHostSpaceHeapCellType, Inspector::JSInjectedScriptHost) \
     v(int8ArraySpace, cellHeapCellType, JSInt8Array) \

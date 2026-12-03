@@ -37,7 +37,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 const char Node::HashSetTemplateInstantiationString[] = "::JSC::DFG::Node*";
 
@@ -276,13 +276,14 @@ void Node::convertToNewArrayWithSize()
     m_opInfo2 = vectorLengthHint;
 }
 
-void Node::convertToNewArrayWithButterfly(Graph&, Node* butterfly)
+void Node::convertToNewArrayWithButterfly(Edge size, Node* butterfly)
 {
-    ASSERT(op() == NewArrayWithSize);
+    ASSERT(op() == NewArray || op() == NewArrayWithSize);
+    ASSERT(size.useKind() == Int32Use);
+    ASSERT(size->asInt32() < MIN_ARRAY_STORAGE_CONSTRUCTION_LENGTH);
     IndexingType indexingType = this->indexingType();
     setOpAndDefaultFlags(NewArrayWithButterfly);
-    ASSERT(child1()->asInt32() < MIN_ARRAY_STORAGE_CONSTRUCTION_LENGTH);
-    children.child2() = Edge(butterfly, KnownStorageUse);
+    children = AdjacencyList(AdjacencyList::Fixed, size, Edge(butterfly, KnownStorageUse));
     ASSERT_UNUSED(indexingType, indexingType == this->indexingType());
 }
 
@@ -494,7 +495,7 @@ void Node::convertToGetByIdMaybeMegamorphic(Graph& graph, CacheableIdentifier id
     ASSERT(op() == GetByVal || op() == GetByValMegamorphic);
     bool isMegamorphic = op() == GetByValMegamorphic && canUseMegamorphicGetById(graph.m_vm, identifier.uid());
     Edge base = graph.varArgChild(this, 0);
-    ASSERT(base.useKind() == ObjectUse);
+    ASSERT(base.useKind() == ObjectUse || (op() == GetByValMegamorphic && base.useKind() == CellUse));
     for (unsigned i = 0; i < numChildren(); ++i) {
         Edge& edge = graph.varArgChild(this, i);
         edge = Edge();
@@ -552,7 +553,7 @@ PromotedLocationDescriptor Node::promotedLocationDescriptor()
     return PromotedLocationDescriptor(static_cast<PromotedLocationKind>(m_opInfo.as<uint32_t>()), m_opInfo2.as<uint32_t>());
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

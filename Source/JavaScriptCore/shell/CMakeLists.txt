@@ -1,4 +1,10 @@
-set(jsc_SOURCES ../jsc.cpp)
+set(jsc_SOURCES
+    StructuredClone.cpp
+    Worker.cpp
+    WorkerChannel.cpp
+
+    ../jsc.cpp
+)
 set(jsc_LIBRARIES ${CMAKE_DL_LIBS})
 set(jsc_FRAMEWORKS
     JavaScriptCore
@@ -23,7 +29,12 @@ if (ENABLE_FUZZILLI)
 endif ()
 
 if (ENABLE_JAVASCRIPTCORE_TOOLS)
-    set(mya_SOURCES ../mya/mya.cpp)
+    set(mya_SOURCES
+        ../mya/mya.cpp
+
+        ../mya/shell/MyaHistory.cpp
+        ../mya/shell/MyaSession.cpp
+    )
     set(mya_FRAMEWORKS
         JavaScriptCore
         WTF
@@ -32,6 +43,7 @@ if (ENABLE_JAVASCRIPTCORE_TOOLS)
 
     set(mya_PRIVATE_INCLUDE_DIRECTORIES
         $<TARGET_PROPERTY:JavaScriptCore,INCLUDE_DIRECTORIES>
+        ${JAVASCRIPTCORE_DIR}/mya/shell
     )
 
     set(mya_LIBRARIES JavaScriptCoreTools)

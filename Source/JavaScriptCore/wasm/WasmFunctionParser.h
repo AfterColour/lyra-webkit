@@ -41,7 +41,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 class ConstExprGenerator;
 
@@ -4331,7 +4331,7 @@ auto FunctionParser<Context>::parseUnreachableExpression() -> PartialResult
     case BrOnNull:
     case BrOnNonNull: {
         uint32_t target;
-        WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(target));
+        WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(target, m_unreachableBlocks));
         return { };
     }
 
@@ -4472,7 +4472,7 @@ auto FunctionParser<Context>::parseUnreachableExpression() -> PartialResult
             bool hasNull2 = flags & 0x2;
 
             uint32_t unused;
-            WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(unused));
+            WASM_FAIL_IF_HELPER_FAILS(parseBranchTarget(unused, m_unreachableBlocks));
 
             int32_t heapType1, heapType2;
             WASM_PARSER_FAIL_IF(!parseHeapType(m_info, heapType1), "can't get first heap type for "_s, opName);
@@ -4601,7 +4601,7 @@ auto FunctionParser<Context>::parseUnreachableExpression() -> PartialResult
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #undef WASM_TRY_POP_EXPRESSION_STACK_INTO
 #undef WASM_TRY_ADD_TO_CONTEXT

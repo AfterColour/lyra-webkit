@@ -1174,6 +1174,32 @@ TEST(WTF, StringViewPrecomposedCharacterNone)
     EXPECT_EQ(StringView { std::span<const char16_t> { threeLetters } }.precomposedCharacter(), std::nullopt);
 }
 
+TEST(WTF, StringViewHasUnpairedSurrogate)
+{
+    auto hasUnpairedSurrogate16 = [](std::initializer_list<char16_t> characters) {
+        return hasUnpairedSurrogate(StringView { std::span { characters.begin(), characters.size() } });
+    };
+
+    EXPECT_FALSE(hasUnpairedSurrogate({ }));
+    EXPECT_FALSE(hasUnpairedSurrogate("abc"_s));
+    EXPECT_FALSE(hasUnpairedSurrogate16({ 'a', 0x4E00, 0xD83D, 0xDE00 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xD800 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xDC00 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xDC00, 0xD800 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xD800, 0xD800, 0xDC00 }));
+
+    // Long enough for simdutf's vectorized paths, with surrogates around their block boundaries.
+    for (size_t position : { 0, 15, 16, 31, 32, 63, 64, 98 }) {
+        Vector<char16_t> characters(FillWith { }, 100, u'a');
+        characters[position] = 0xD800;
+        EXPECT_TRUE(hasUnpairedSurrogate(StringView { characters.span() }));
+        characters[position + 1] = 0xDC00;
+        EXPECT_FALSE(hasUnpairedSurrogate(StringView { characters.span() }));
+        characters[position] = 'a';
+        EXPECT_TRUE(hasUnpairedSurrogate(StringView { characters.span() }));
+    }
+}
+
 TEST(WTF, StringViewUTF8Length)
 {
     EXPECT_EQ(0u, utf8Length({ }));
@@ -1203,6 +1229,36 @@ TEST(WTF, StringViewUTF8Length)
             characters[position] = character;
             StringView view { characters.span() };
             EXPECT_EQ(makeUTF8CString(view).length(), utf8Length(view));
+        }
+    }
+}
+
+TEST(WTF, StringViewConvertToUTF8)
+{
+    auto expectSameAsUTF8CString = [](StringView view) {
+        Vector<char8_t> buffer(utf8Length(view));
+        convertToUTF8(view, buffer.mutableSpan());
+        EXPECT_EQ(Vector<char8_t> { makeUTF8CString(view).span() }, buffer);
+    };
+
+    expectSameAsUTF8CString({ });
+    expectSameAsUTF8CString("abc"_s);
+
+    std::array<Latin1Character, 4> latin1 { 'a', 0x80, 0xB6, 0xFF };
+    expectSameAsUTF8CString(std::span<const Latin1Character> { latin1 });
+
+    std::array<char16_t, 9> utf16 { u'a', 0xB6, 0x2603, 0xD83D, 0xDE00, 0xD800, u'b', 0xDC00, 0xD800 };
+    StringView utf16View { std::span<const char16_t> { utf16 } };
+    for (unsigned start = 0; start <= utf16View.length(); ++start) {
+        for (unsigned length = 0; start + length <= utf16View.length(); ++length)
+            expectSameAsUTF8CString(utf16View.substring(start, length));
+    }
+
+    for (size_t position : { 0, 15, 16, 17, 31, 32, 63, 64, 99 }) {
+        for (char16_t character : { 0xB6, 0x2603, 0xD800, 0xDC00 }) {
+            Vector<char16_t> characters(FillWith { }, 100, u'a');
+            characters[position] = character;
+            expectSameAsUTF8CString(characters.span());
         }
     }
 }

@@ -109,7 +109,7 @@ public:
     FormDataForUpload(FormDataForUpload&&) = default;
     ~FormDataForUpload();
 
-    FormData& data() { return m_data.get(); }
+    FormData& data() LIFETIME_BOUND { return m_data.get(); }
 private:
     friend class FormData;
     FormDataForUpload(FormData&, Vector<String>&&);
@@ -132,7 +132,6 @@ public:
     WEBCORE_EXPORT static Ref<FormData> create(std::span<const char8_t>);
     WEBCORE_EXPORT static Ref<FormData> create(Vector<uint8_t>&&);
     WEBCORE_EXPORT static Ref<FormData> create(Vector<WebCore::FormDataElement>&&, uint64_t identifier, bool alwaysStream, Vector<uint8_t>&& boundary);
-    static Ref<FormData> create(const Vector<uint8_t>&);
     static Ref<FormData> create(const DOMFormData&, EncodingType = EncodingType::FormURLEncoded);
     static Ref<FormData> createMultiPart(const DOMFormData&);
     WEBCORE_EXPORT static Ref<FormData> create(PendingStreamIdentifier, RefPtr<WebCore::PendingStreamState>&&);
@@ -158,7 +157,7 @@ public:
 
     WEBCORE_EXPORT bool isPendingStream() const;
     WEBCORE_EXPORT void setPendingStreamState(Ref<PendingStreamState>&&);
-    PendingStreamState* pendingStreamState() const { return m_pendingStreamState.get(); }
+    PendingStreamState* pendingStreamState() const LIFETIME_BOUND { return m_pendingStreamState.get(); }
 
     WEBCORE_EXPORT FormDataForUpload prepareForUpload();
 

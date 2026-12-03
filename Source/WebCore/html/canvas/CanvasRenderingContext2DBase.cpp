@@ -41,11 +41,10 @@
 #include "CSSPrimitiveNumericTypes+Serialization.h"
 #include "CSSPropertyNames.h"
 #include "CSSPropertyParserConsumer+LengthDefinitions.h"
-#include "CSSPropertyParserConsumer+MetaConsumer.h"
+#include "CSSPropertyParserConsumer+MetaParser.h"
 #include "CSSPropertyParserState.h"
 #include "CSSSerializationContext.h"
 #include "CSSStyleImageValue.h"
-#include "CSSTokenizer.h"
 #include "CachedImage.h"
 #include "CanvasDrawImageSizing.h"
 #include "CanvasFilterContextSwitcher.h"
@@ -102,6 +101,7 @@
 #include "StyleLengthResolution.h"
 #include "StyleProperties.h"
 #include "StyleResolver.h"
+#include "StyleShadow.h"
 #include "TextMetrics.h"
 #include "TextRun.h"
 #include "TextShapingResultAndDisplayList.h"
@@ -701,7 +701,7 @@ CanvasRenderingContext2DBase::FontProxy::~FontProxy()
 }
 
 CanvasRenderingContext2DBase::FontProxy::FontProxy(const FontProxy& other)
-    : m_font(protect(other.m_font))
+    : m_font(other.m_font)
 {
     if (realized())
         protect(m_font.fontSelector())->registerForInvalidationCallbacks(*this);
@@ -712,7 +712,7 @@ auto CanvasRenderingContext2DBase::FontProxy::operator=(const FontProxy& other) 
     if (realized())
         protect(m_font.fontSelector())->unregisterForInvalidationCallbacks(*this);
 
-    m_font = CheckedRef { other.m_font };
+    m_font = other.m_font;
 
     if (realized())
         protect(m_font.fontSelector())->registerForInvalidationCallbacks(*this);
@@ -1031,7 +1031,7 @@ void CanvasRenderingContext2DBase::setShadowColor(const String& colorString)
     applyShadow();
 }
 
-NODELETE static bool lineDashSequenceIsValid(const Vector<double>& dash)
+NODELETE static bool lineDashSequenceIsValid(std::span<const double> dash)
 {
     for (size_t i = 0; i < dash.size(); i++) {
         if (!std::isfinite(dash[i]) || dash[i] < 0)
@@ -2179,7 +2179,7 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Im
         orientation,
         document.settings().imageSubsamplingEnabled() ? AllowImageSubsampling::Yes : AllowImageSubsampling::No,
         document.settings().showDebugBorders() ? ShowDebugBackground::Yes : ShowDebugBackground::No,
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         InvertContent::No,
 #endif
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
@@ -3012,10 +3012,10 @@ void CanvasRenderingContext2DBase::willUpdateContents(GraphicsContext& context, 
     }
 
     if (options.contains(WillUpdateContentsOption::ApplyShadow) && state().shadowColor.isVisible()) {
-        // The shadow gets applied after transformation
+        // The shadow gets applied after transformation.
         auto shadowRect = dirtyRect;
         shadowRect.move(state().shadowOffset);
-        shadowRect.inflate(state().shadowBlur);
+        shadowRect.inflate(Style::paintingExtent(state().shadowBlur));
         dirtyRect.unite(shadowRect);
     }
 
@@ -3332,14 +3332,8 @@ FloatRect CanvasRenderingContext2DBase::inflatedStrokeRect(const FloatRect& rect
     // Fast approximation of the stroke's bounding rect.
     // This yields a slightly oversized rect but is very fast
     // compared to Path::strokeBoundingRect().
-    static constexpr float root2 = std::numbers::sqrt2_v<float>;
-    float delta = state().lineWidth / 2;
-    if (state().lineJoin == LineJoin::Miter)
-        delta *= state().miterLimit;
-    else if (state().lineCap == LineCap::Square)
-        delta *= root2;
     auto inflatedStrokeRect = rect;
-    inflatedStrokeRect.inflate(delta);
+    inflatedStrokeRect.inflate(strokeOutsetScale(state().lineCap, state().lineJoin, state().miterLimit) * state().lineWidth / 2);
     return inflatedStrokeRect;
 }
 
@@ -3499,18 +3493,18 @@ static bool canUseCachedShapedText(const TextRun& textRun)
 void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, double x, double y, bool fill, std::optional<double> maxWidth)
 {
     RefPtr fontProxy = this->fontProxy();
-    CheckedRef fontCascade = fontProxy->fontCascade();
+    auto& fontCascade = fontProxy->fontCascade();
 
     auto* cachedShapedText = [&]() -> TextShapingResultAndDisplayList* {
         if (!canUseCachedShapedText(textRun))
             return nullptr;
 
-        RefPtr fonts = fontCascade->fonts();
+        RefPtr fonts = fontCascade.fonts();
         ASSERT(fonts);
         return fonts->getOrCreateCachedShapedText(textRun, fontCascade, 0, std::nullopt, ForTextEmphasis::No);
     }();
 
-    float fontWidth = cachedShapedText ? cachedShapedText->textShapingResult.width : fontCascade->width(textRun);
+    float fontWidth = cachedShapedText ? cachedShapedText->textShapingResult.width : fontCascade.width(textRun);
 
     bool useMaxWidth = maxWidth && maxWidth.value() < fontWidth;
     float width = useMaxWidth ? maxWidth.value() : fontWidth;
@@ -3537,7 +3531,7 @@ void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, dou
     bool cachedDisplayListNeedsStateSave = false;
     // Any shadow could add display list items to draw glyphs a 2nd time with different context attributes.
     if (cachedShapedText && !cachedShapedText->displayList && !cachedShapedText->textShapingResult.glyphBuffer.isEmpty() && !c->dropShadow()) {
-        cachedShapedText->displayList = fontCascade->displayListForGlyphBuffer(*c, cachedShapedText->textShapingResult.glyphBuffer, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
+        cachedShapedText->displayList = fontCascade.displayListForGlyphBuffer(*c, cachedShapedText->textShapingResult.glyphBuffer, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
 
         if (cachedShapedText->displayList) {
             for (auto& item : cachedShapedText->displayList->items()) {
@@ -3566,7 +3560,7 @@ void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, dou
                     }
                 } else {
                     FloatPoint startPoint = point + WebCore::size(glyphBuffer.initialAdvance());
-                    fontCascade->drawGlyphBuffer(context, glyphBuffer, startPoint, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
+                    fontCascade.drawGlyphBuffer(context, glyphBuffer, startPoint, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
                 }
             }
         } else
@@ -3712,7 +3706,7 @@ Ref<TextMetrics> CanvasRenderingContext2DBase::measureTextInternal(const TextRun
     metrics->setWidth(fontWidth);
 
     FloatPoint offset = textOffset(fontWidth, textRun.direction());
-    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(protect(fontProxy->fontCascade()));
+    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(fontProxy->fontCascade());
 
     // Bind the primary font's metrics only after width() has run, since it can rebuild the font cache.
     auto& fontMetrics = fontProxy->metricsOfPrimaryFont();
@@ -3747,7 +3741,7 @@ void CanvasRenderingContext2DBase::updateStateTransform(const AffineTransform& t
 
 FloatPoint CanvasRenderingContext2DBase::textOffset(float width, TextDirection direction)
 {
-    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(protect(protect(fontProxy())->fontCascade()));
+    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(protect(fontProxy())->fontCascade());
 
     FloatPoint offset;
 
@@ -3977,14 +3971,10 @@ void CanvasRenderingContext2DBase::setLetterSpacing(const String& letterSpacing)
     if (state().letterSpacing == letterSpacing)
         return;
     realizeSaves();
-    CSSTokenizer tokenizer(letterSpacing);
-    auto tokenRange = tokenizer.tokenRange();
-    tokenRange.consumeWhitespace();
-
     auto parserContext = CSSParserContext { HTMLStandardMode };
     auto parserState = CSS::PropertyParserState { .context = parserContext, .pool = protect(protect(canvasBase())->scriptExecutionContext())->cssValuePool() };
 
-    auto parsedValue = CSSPropertyParserHelpers::MetaConsumer<CSS::Length<>>::consume(tokenRange, parserState);
+    auto parsedValue = CSSPropertyParserHelpers::MetaParser<CSS::Length<>>::parse(letterSpacing, parserState);
     if (!parsedValue)
         return;
     auto rawLength = parsedValue->raw();
@@ -3994,7 +3984,7 @@ void CanvasRenderingContext2DBase::setLetterSpacing(const String& letterSpacing)
         return;
 
     RefPtr fontProxy = this->fontProxy();
-    CheckedRef fontCascade = fontProxy->fontCascade();
+    auto& fontCascade = fontProxy->fontCascade();
     // FIXME: Passing the context's font as the root font means root font relative units ('rem', 'rex', ...) still
     //        resolve against the font of the context here, even though unitAllowedForSpacing() admits
     //        them. Fixing it needs this setter to update style first, so it is done separately.
@@ -4009,14 +3999,10 @@ void CanvasRenderingContext2DBase::setWordSpacing(const String& wordSpacing)
     if (state().wordSpacing == wordSpacing)
         return;
     realizeSaves();
-    CSSTokenizer tokenizer(wordSpacing);
-    auto tokenRange = tokenizer.tokenRange();
-    tokenRange.consumeWhitespace();
-
     auto parserContext = CSSParserContext { HTMLStandardMode };
     auto parserState = CSS::PropertyParserState { .context = parserContext, .pool = protect(protect(canvasBase())->scriptExecutionContext())->cssValuePool() };
 
-    auto parsedValue = CSSPropertyParserHelpers::MetaConsumer<CSS::Length<>>::consume(tokenRange, parserState);
+    auto parsedValue = CSSPropertyParserHelpers::MetaParser<CSS::Length<>>::parse(wordSpacing, parserState);
     if (!parsedValue)
         return;
     auto rawLength = parsedValue->raw();
@@ -4026,7 +4012,7 @@ void CanvasRenderingContext2DBase::setWordSpacing(const String& wordSpacing)
         return;
 
     RefPtr fontProxy = this->fontProxy();
-    CheckedRef fontCascade = fontProxy->fontCascade();
+    auto& fontCascade = fontProxy->fontCascade();
     // FIXME: Passing the context's font as the root font means root font relative units ('rem', 'rex', ...) still
     //        resolve against the font of the context here, even though unitAllowedForSpacing() admits
     //        them. Fixing it needs this setter to update style first, so it is done separately.

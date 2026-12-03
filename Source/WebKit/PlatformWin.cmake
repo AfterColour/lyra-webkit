@@ -50,6 +50,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/Inspector/win/InspectorResourceURLSchemeHandler.cpp
     UIProcess/Inspector/win/WebInspectorUIProxyWin.cpp
 
+    UIProcess/Launcher/win/CrashWatcherWin.cpp
     UIProcess/Launcher/win/ProcessLauncherWin.cpp
 
     UIProcess/WebsiteData/win/WebsiteDataStoreWin.cpp

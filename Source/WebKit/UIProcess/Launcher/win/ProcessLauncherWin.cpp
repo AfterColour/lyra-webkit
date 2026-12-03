@@ -28,6 +28,7 @@
 #include "ProcessLauncher.h"
 
 #include "Connection.h"
+#include "CrashWatcherWin.h"
 #include "IPCUtilities.h"
 #include <aclapi.h>
 #include <sddl.h>
@@ -425,6 +426,9 @@ void ProcessLauncher::launchProcess()
         commandLineBuilder.append(" -configure-jsc-for-testing"_s);
     if (!m_client->isJITEnabled())
         commandLineBuilder.append(" -disable-jit"_s);
+    auto crashWatcher = CrashWatcher::create(m_launchOptions.processType);
+    if (crashWatcher)
+        crashWatcher->appendArguments(commandLineBuilder);
     commandLineBuilder.append('\0');
 
     auto commandLine = commandLineBuilder.toString().wideCharacters();
@@ -448,7 +452,9 @@ void ProcessLauncher::launchProcess()
         mitigations |= PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON;
     if (m_launchOptions.processType == ProcessLauncher::ProcessType::Network)
         mitigations |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
-    HANDLE inheritedHandles[] = { clientIdentifier };
+    Vector<HANDLE> inheritedHandles { clientIdentifier };
+    if (crashWatcher)
+        inheritedHandles.appendVector(crashWatcher->inheritedHandles());
 
     SIZE_T attributeListSize = 0;
     ::InitializeProcThreadAttributeList(nullptr, 3, 0, &attributeListSize);
@@ -456,7 +462,7 @@ void ProcessLauncher::launchProcess()
     auto attributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeListStorage.mutableSpan().data());
     auto setUpAttributes = [&]() -> bool {
         return ::InitializeProcThreadAttributeList(attributeList, 3, 0, &attributeListSize)
-            && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)
+            && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles.mutableSpan().data(), inheritedHandles.sizeInBytes(), nullptr, nullptr)
             && ::UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof(mitigations), nullptr, nullptr);
     };
     bool haveAttributes = setUpAttributes();
@@ -539,6 +545,15 @@ void ProcessLauncher::launchProcess()
     if (!result) {
         // FIXME: What should we do here?
         ASSERT_NOT_REACHED();
+    }
+
+    if (result && crashWatcher) {
+        // A null token stands for the own one.
+        Win32Handle helperToken;
+        if (sandboxJob)
+            helperToken = createLowIntegrityToken();
+        if (!sandboxJob || helperToken)
+            CrashWatcher::watch(WTF::move(crashWatcher), processInformation.hProcess, processInformation.dwProcessId, WTF::move(helperToken));
     }
 
     // Don't leak the thread handle.

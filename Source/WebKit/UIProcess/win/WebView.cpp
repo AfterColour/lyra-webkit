@@ -42,6 +42,7 @@
 #include "WebPageProxy.h"
 #include "UIGamepadProvider.h"
 #include "WebProcessPool.h"
+#include <WebCore/BitmapInfo.h>
 #include <WebCore/Cursor.h>
 #include <WebCore/Document.h>
 #include <WebCore/Editor.h>
@@ -54,6 +55,7 @@
 #include <WebCore/WindowMessageBroadcaster.h>
 #include <array>
 #include <commctrl.h>
+#include <shlobj.h>
 #include <wtf/FileSystem.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SoftLinking.h>
@@ -91,6 +93,266 @@ enum {
     UpdateActiveStateTimer = 1,
 };
 
+// Runs the drag a page started. DoDragDrop() has its own message loop, so it is not run while a message of the web process is dispatched.
+static constexpr UINT performDragMessage = WM_APP + 0x3A1;
+
+static OptionSet<DragOperation> dragOperationsFromEffect(DWORD effect)
+{
+    OptionSet<DragOperation> operations;
+    if (effect & DROPEFFECT_COPY)
+        operations.add(DragOperation::Copy);
+    if (effect & DROPEFFECT_LINK)
+        operations.add(DragOperation::Link);
+    if (effect & DROPEFFECT_MOVE)
+        operations.add({ DragOperation::Move, DragOperation::Generic });
+    return operations;
+}
+
+static DWORD effectFromDragOperations(OptionSet<DragOperation> operations)
+{
+    DWORD effect = DROPEFFECT_NONE;
+    if (operations.contains(DragOperation::Copy))
+        effect |= DROPEFFECT_COPY;
+    if (operations.contains(DragOperation::Link))
+        effect |= DROPEFFECT_LINK;
+    if (operations.containsAny({ DragOperation::Move, DragOperation::Generic }))
+        effect |= DROPEFFECT_MOVE;
+    return effect;
+}
+
+// What is dragged over the page: gives it the data, and lets the application have the files that the page does not take.
+class WebViewDropTarget final : public IDropTarget {
+public:
+    explicit WebViewDropTarget(WebView& view)
+        : m_view(&view)
+    {
+        ::CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&m_helper));
+    }
+
+    void detach() { m_view = nullptr; }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** result) final
+    {
+        if (riid != IID_IUnknown && riid != IID_IDropTarget) {
+            *result = nullptr;
+            return E_NOINTERFACE;
+        }
+        *result = static_cast<IDropTarget*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() final { return ++m_refCount; }
+    ULONG STDMETHODCALLTYPE Release() final
+    {
+        auto count = --m_refCount;
+        if (!count)
+            delete this;
+        return count;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* dataObject, DWORD keyState, POINTL pointl, DWORD* effect) final
+    {
+        POINT point { pointl.x, pointl.y };
+        m_data = DragData::readDataObject(dataObject);
+        m_hoverData = DragData::withoutContents(m_data);
+        m_hasFiles = m_data.contains(DragData::fileListFormat());
+        m_allowedEffect = *effect;
+        if (m_view) {
+            RefPtr page = m_view->page();
+            page->resetCurrentDragInformation();
+            auto data = dragData(m_hoverData, point, keyState);
+            page->dragEntered(data);
+        }
+        *effect = currentEffect(*effect);
+        if (m_helper && m_view)
+            m_helper->DragEnter(m_view->window(), dataObject, &point, *effect);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD keyState, POINTL pointl, DWORD* effect) final
+    {
+        POINT point { pointl.x, pointl.y };
+        m_allowedEffect = *effect;
+        if (m_view) {
+            auto data = dragData(m_hoverData, point, keyState);
+            protect(m_view->page())->dragUpdated(data);
+        }
+        *effect = currentEffect(*effect);
+        if (m_helper)
+            m_helper->DragOver(&point, *effect);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragLeave() final
+    {
+        if (m_helper)
+            m_helper->DragLeave();
+        exit();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* dataObject, DWORD keyState, POINTL pointl, DWORD* effect) final
+    {
+        POINT point { pointl.x, pointl.y };
+        m_allowedEffect = *effect;
+        *effect = currentEffect(*effect);
+        if (m_helper)
+            m_helper->Drop(dataObject, &point, *effect);
+        if (!m_view)
+            return S_OK;
+
+        if (m_hasFiles && !pageTakesDrop()) {
+            auto files = m_data.take(DragData::fileListFormat());
+            exit();
+            openFiles(files, point);
+            return S_OK;
+        }
+
+        auto data = dragData(m_data, point, keyState);
+        if (m_hasFiles) {
+            auto files = m_data.get(DragData::fileListFormat());
+            data.setFileNames(files);
+        }
+        RefPtr page = m_view->page();
+        page->performDragOperation(data, { }, { }, { });
+        page->resetCurrentDragInformation();
+        clear();
+        return S_OK;
+    }
+
+private:
+    bool pageTakesDrop() const
+    {
+        RefPtr page = m_view->page();
+        return page->currentDragOperation() && page->currentDragHandlingMethod() != DragHandlingMethod::None && page->currentDragHandlingMethod() != DragHandlingMethod::PageLoad;
+    }
+
+    DWORD currentEffect(DWORD allowed) const
+    {
+        if (!m_view)
+            return DROPEFFECT_NONE;
+        // Files are never moved: the one who drags them would delete them.
+        if (m_hasFiles)
+            return allowed & DROPEFFECT_COPY ? DROPEFFECT_COPY : allowed & DROPEFFECT_LINK;
+        RefPtr page = m_view->page();
+        auto operation = page->currentDragOperation();
+        if (!operation)
+            return DROPEFFECT_NONE;
+        auto effect = effectFromDragOperations(*operation) & allowed;
+        return effect ? effect : allowed & DROPEFFECT_COPY;
+    }
+
+    DragData dragData(const DragDataMap& map, POINT point, DWORD keyState) const
+    {
+        OptionSet<DragApplicationFlags> flags;
+        if (m_view->m_isDragSource)
+            flags.add(DragApplicationFlags::IsSource);
+        if (keyState & MK_CONTROL)
+            flags.add(DragApplicationFlags::IsCopyKeyDown);
+        auto operations = dragOperationsFromEffect(m_allowedEffect);
+        // The keys choose the operation, as everywhere else. The application of the drag reads the page's choice from the effect.
+        if ((keyState & MK_CONTROL) && (keyState & MK_SHIFT) && operations.contains(DragOperation::Link))
+            operations = { DragOperation::Link };
+        else if ((keyState & MK_CONTROL) && operations.contains(DragOperation::Copy))
+            operations = { DragOperation::Copy };
+        else if ((keyState & MK_SHIFT) && operations.contains(DragOperation::Move))
+            operations = { DragOperation::Move, DragOperation::Generic };
+        return { map, m_view->clientPointFromScreen(point), m_view->globalPointFromScreen(point), operations, flags, anyDragDestinationAction(), m_view->page()->webPageIDInMainFrameProcess() };
+    }
+
+    void exit()
+    {
+        if (m_view) {
+            RefPtr page = m_view->page();
+            POINT point { };
+            ::GetCursorPos(&point);
+            auto data = dragData(m_hoverData, point, 0);
+            page->dragExited(data);
+            page->resetCurrentDragInformation();
+        }
+        clear();
+    }
+
+    void clear()
+    {
+        m_data.clear();
+        m_hoverData.clear();
+        m_hasFiles = false;
+    }
+
+    // Gives the files to the window that takes dropped files, as if they were dropped on it.
+    void openFiles(const Vector<String>& files, POINT point)
+    {
+        HWND window = m_view->window();
+        while (window && !(::GetWindowLongPtr(window, GWL_EXSTYLE) & WS_EX_ACCEPTFILES))
+            window = ::GetAncestor(window, GA_PARENT);
+        if (!window)
+            return;
+
+        ::ScreenToClient(window, &point);
+        Vector<wchar_t> names;
+        for (auto& file : files) {
+            names.append(file.wideCharacters().span());
+            if (names.isEmpty() || names.last())
+                names.append(0);
+        }
+        names.append(0);
+
+        HGLOBAL global = ::GlobalAlloc(GHND, sizeof(DROPFILES) + names.sizeInBytes());
+        if (!global)
+            return;
+        auto* dropFiles = static_cast<DROPFILES*>(::GlobalLock(global));
+        dropFiles->pFiles = sizeof(DROPFILES);
+        dropFiles->pt = point;
+        dropFiles->fWide = TRUE;
+        memcpy(dropFiles + 1, names.span().data(), names.sizeInBytes());
+        ::GlobalUnlock(global);
+        if (!::PostMessage(window, WM_DROPFILES, reinterpret_cast<WPARAM>(global), 0))
+            ::GlobalFree(global);
+    }
+
+    ULONG m_refCount { 1 };
+    WebView* m_view;
+    COMPtr<IDropTargetHelper> m_helper;
+    DragDataMap m_data;
+    DragDataMap m_hoverData;
+    DWORD m_allowedEffect { DROPEFFECT_NONE };
+    bool m_hasFiles { false };
+};
+
+// The default cursors; the drag ends with the button it began with.
+class WebViewDropSource final : public IDropSource {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** result) final
+    {
+        if (riid != IID_IUnknown && riid != IID_IDropSource) {
+            *result = nullptr;
+            return E_NOINTERFACE;
+        }
+        *result = static_cast<IDropSource*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() final { return ++m_refCount; }
+    ULONG STDMETHODCALLTYPE Release() final
+    {
+        auto count = --m_refCount;
+        if (!count)
+            delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escapePressed, DWORD keyState) final
+    {
+        if (escapePressed || (keyState & MK_RBUTTON))
+            return DRAGDROP_S_CANCEL;
+        return keyState & MK_LBUTTON ? S_OK : DRAGDROP_S_DROP;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) final { return DRAGDROP_S_USEDEFAULTCURSORS; }
+
+private:
+    ULONG m_refCount { 1 };
+};
+
 LRESULT CALLBACK WebView::WebViewWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     LONG_PTR longPtr = ::GetWindowLongPtr(hWnd, 0);
@@ -120,6 +382,7 @@ LRESULT WebView::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     case WM_DESTROY:
         m_isBeingDestroyed = true;
+        ::RevokeDragDrop(hWnd);
         closeInternal();
         break;
     case WM_ERASEBKGND:
@@ -189,6 +452,9 @@ LRESULT WebView::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     case WM_MENUCOMMAND:
         lResult = onMenuCommand(hWnd, message, wParam, lParam, handled);
+        break;
+    case performDragMessage:
+        performDrag();
         break;
     case WM_INPUT:
         lResult = onRawInput(hWnd, message, wParam, lParam, handled);
@@ -274,11 +540,15 @@ WebView::WebView(RECT rect, const API::PageConfiguration& configuration, HWND pa
     windowAncestryDidChange();
 
     allWebViews().append(this);
+
+    m_dropTarget = adoptCOM(new WebViewDropTarget(*this));
+    ::RegisterDragDrop(m_window, m_dropTarget.get());
 }
 
 WebView::~WebView()
 {
     allWebViews().removeFirst(this);
+    m_dropTarget->detach();
 
     // Tooltip window needs to be explicitly destroyed since it isn't a WS_CHILD.
     if (::IsWindow(m_toolTipWindow))
@@ -941,8 +1211,81 @@ void WebView::close()
         DestroyWindow(m_window);
 }
 
+IntPoint WebView::clientPointFromScreen(POINT point) const
+{
+    ::ScreenToClient(m_window, &point);
+    float scale = m_page->intrinsicDeviceScaleFactor();
+    return roundedIntPoint(FloatPoint(point.x / scale, point.y / scale));
+}
+
+IntPoint WebView::globalPointFromScreen(POINT point) const
+{
+    float scale = m_page->intrinsicDeviceScaleFactor();
+    return roundedIntPoint(FloatPoint(point.x / scale, point.y / scale));
+}
+
+void WebView::startDrag(DragDataMap&& data, OptionSet<DragOperation> operationMask, RefPtr<ShareableBitmap>&& image, IntPoint hotspot)
+{
+    bool alreadyDragging = m_pendingDrag || m_isDragSource;
+    m_pendingDrag = PendingDrag { WTF::move(data), operationMask, WTF::move(image), hotspot };
+    if (!alreadyDragging)
+        ::PostMessage(m_window, performDragMessage, 0, 0);
+}
+
+static void setDragImage(IDataObject* dataObject, const ShareableBitmap& image, IntPoint hotspot)
+{
+    auto size = image.size();
+    auto bitmapInfo = BitmapInfo::create(size);
+    void* pixels = nullptr;
+    HBITMAP bitmap = ::CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (!bitmap)
+        return;
+    size_t rowLength = size.width() * 4;
+    auto destination = unsafeMakeSpan(static_cast<uint8_t*>(pixels), rowLength * size.height());
+    auto source = image.span();
+    for (int y = 0; y < size.height(); ++y) // BitmapInfo::create() makes a bottom-up bitmap.
+        memcpySpan(destination.subspan((size.height() - 1 - y) * rowLength, rowLength), source.subspan(y * image.bytesPerRow(), rowLength));
+
+    COMPtr<IDragSourceHelper> helper;
+    SHDRAGIMAGE dragImage { { size.width(), size.height() }, { hotspot.x(), hotspot.y() }, bitmap, CLR_NONE };
+    if (FAILED(::CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&helper))) || FAILED(helper->InitializeFromBitmap(&dragImage, dataObject)))
+        ::DeleteObject(bitmap);
+}
+
+void WebView::performDrag()
+{
+    auto drag = std::exchange(m_pendingDrag, std::nullopt);
+    if (!drag || m_isDragSource)
+        return;
+
+    Ref protectedThis { *this };
+    RefPtr page = m_page;
+    DWORD effect = DROPEFFECT_NONE;
+    int button = ::GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    if (::GetAsyncKeyState(button) & 0x8000) {
+        auto dataObject = DragData::createDataObject(drag->data);
+        if (drag->image)
+            setDragImage(dataObject.get(), *drag->image, drag->hotspot);
+        ::ReleaseCapture();
+        m_isDragSource = true;
+        auto dropSource = adoptCOM(new WebViewDropSource);
+        DWORD allowedEffects = effectFromDragOperations(drag->operationMask);
+        if (::DoDragDrop(dataObject.get(), dropSource.get(), allowedEffects, &effect) != DRAGDROP_S_DROP)
+            effect = DROPEFFECT_NONE;
+        m_isDragSource = false;
+        m_pendingDrag = std::nullopt;
+    }
+    if (!m_window)
+        return;
+
+    POINT point { };
+    ::GetCursorPos(&point);
+    page->dragEnded(clientPointFromScreen(point), globalPointFromScreen(point), dragOperationsFromEffect(effect));
+}
+
 void WebView::closeInternal()
 {
+    m_dropTarget->detach();
     m_window = 0;
     setParentWindow(0);
     m_page->close();

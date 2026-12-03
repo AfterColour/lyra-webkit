@@ -87,6 +87,8 @@ list(APPEND WebCore_SOURCES
     accessibility/win/AccessibilityObjectWin.cpp
     accessibility/win/AccessibilityObjectWrapperWin.cpp
 
+    editing/glib/WebContentReaderGLib.cpp
+
     editing/win/EditorWin.cpp
 
     html/HTMLSelectElementWin.cpp

@@ -2002,6 +2002,9 @@ public:
 #if PLATFORM(GTK) || PLATFORM(WPE)
     void startDrag(WebCore::SelectionData&&, OptionSet<WebCore::DragOperation>, std::optional<WebCore::ShareableBitmapHandle>&& dragImage, WebCore::IntPoint&& dragImageHotspot);
 #endif
+#if PLATFORM(WIN)
+    void startDrag(HashMap<unsigned, Vector<String>>&&, OptionSet<WebCore::DragOperation>, std::optional<WebCore::ShareableBitmapHandle>&& dragImage, WebCore::IntPoint dragImageHotspot);
+#endif
 #if ENABLE(MODEL_PROCESS)
     void modelDragEnded(const WebCore::NodeIdentifier);
 #endif

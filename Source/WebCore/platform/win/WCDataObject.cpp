@@ -254,6 +254,15 @@ STDMETHODIMP WCDataObject::SetData(FORMATETC* pformatetc, STGMEDIUM* pmedium, BO
     if (!pformatetc || !pmedium)
         return E_POINTER;
 
+    // New data replaces what there was; the drag image helper changes its data while dragging.
+    for (size_t i = 0; i < m_formats.size(); ++i) {
+        if (m_formats[i]->cfFormat == pformatetc->cfFormat && m_formats[i]->dwAspect == pformatetc->dwAspect && m_formats[i]->lindex == pformatetc->lindex && m_formats[i]->tymed == pformatetc->tymed) {
+            m_formats.removeAt(i);
+            m_medium.removeAt(i);
+            break;
+        }
+    }
+
     auto fetc = makeUniqueWithoutFastMallocCheck<FORMATETC>();
     std::unique_ptr<STGMEDIUM, StgMediumDeleter> pStgMed(new STGMEDIUM);
 

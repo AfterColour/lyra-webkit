@@ -29,6 +29,20 @@
 #if ENABLE(DRAG_SUPPORT)
 
 #include "WebPage.h"
+#if PLATFORM(WIN)
+#include "MessageSenderInlines.h"
+#include "WebPageProxyMessages.h"
+#include <WebCore/DataTransfer.h>
+#include <WebCore/DragData.h>
+#include <WebCore/DragItem.h>
+#include <WebCore/GraphicsContext.h>
+#include <WebCore/Pasteboard.h>
+#include <WebCore/ShareableBitmap.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkCanvas.h>
+#include <skia/core/SkImage.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#endif
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -53,10 +67,38 @@ OptionSet<DragSourceAction> WebDragClient::dragSourceActionMaskForPoint(const In
     return m_page.get()->allowedDragSourceActions();
 }
 
-#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
+#if PLATFORM(WIN)
+void WebDragClient::startDrag(DragItem item, DataTransfer& dataTransfer, Frame&, const std::optional<NodeIdentifier>&)
+{
+    RefPtr page = m_page.get();
+    if (!page)
+        return;
+    page->willStartDrag();
+
+    std::optional<ShareableBitmap::Handle> handle;
+    IntPoint hotspot;
+    if (auto image = item.image.platformImage()) {
+        IntSize size { image->width(), image->height() };
+        if (RefPtr bitmap = ShareableBitmap::create({ size })) {
+            if (auto context = bitmap->createGraphicsContext())
+                context->platformContext()->drawImage(image.get(), 0, 0);
+            handle = bitmap->createHandle();
+        }
+        // The image is in device pixels.
+        FloatSize offset = item.eventPositionInContentCoordinates - item.dragLocationInContentCoordinates;
+        offset.scale(page->deviceScaleFactor());
+        hotspot = { clampTo<int>(offset.width(), 0, size.width()), clampTo<int>(offset.height(), 0, size.height()) };
+    }
+
+    page->send(Messages::WebPageProxy::StartDrag(dataTransfer.pasteboard().dragDataMap(), dataTransfer.sourceOperationMask(), WTF::move(handle), hotspot));
+}
+#elif !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
 void WebDragClient::startDrag(DragItem, DataTransfer&, Frame&, const std::optional<NodeIdentifier>&)
 {
 }
+#endif
+
+#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
 
 void WebDragClient::didConcludeEditDrag()
 {

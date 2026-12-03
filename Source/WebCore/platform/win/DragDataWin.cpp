@@ -29,10 +29,12 @@
 
 #include "COMPtr.h"
 #include "ClipboardUtilitiesWin.h"
+#include "WCDataObject.h"
 #include <objidl.h>
 #include <pal/text/TextEncoding.h>
 #include <shlwapi.h>
 #include <wininet.h>
+#include <wtf/FileSystem.h>
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/RefPtr.h>
@@ -40,12 +42,13 @@
 
 namespace WebCore {
 
-DragData::DragData(const DragDataMap& data, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> flags, std::optional<PageIdentifier> pageID)
+DragData::DragData(const DragDataMap& data, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> flags, OptionSet<DragDestinationAction> destinationActionMask, std::optional<PageIdentifier> pageID)
     : m_clientPosition(clientPosition)
     , m_globalPosition(globalPosition)
     , m_platformDragData(0)
     , m_draggingSourceOperationMask(sourceOperationMask)
     , m_applicationFlags(flags)
+    , m_dragDestinationActionMask(destinationActionMask)
     , m_pageID(pageID)
     , m_dragDataMap(data)
 {
@@ -63,37 +66,57 @@ bool DragData::containsURL(FilenameConversionPolicy filenamePolicy) const
         || (filenamePolicy == ConvertFilenames && (m_dragDataMap.contains(filenameWFormat()->cfFormat) || m_dragDataMap.contains(filenameFormat()->cfFormat)));
 }
 
-const DragDataMap& DragData::dragDataMap()
+DragDataMap DragData::readDataObject(IDataObject* dataObject)
 {
-    if (!m_dragDataMap.isEmpty() || !m_platformDragData)
-        return m_dragDataMap;
-    // Enumerate clipboard content and load it in the map.
-    COMPtr<IEnumFORMATETC> itr;
+    DragDataMap map;
+    COMPtr<IEnumFORMATETC> formats;
+    if (FAILED(dataObject->EnumFormatEtc(DATADIR_GET, &formats)) || !formats)
+        return map;
 
-    if (FAILED(m_platformDragData->EnumFormatEtc(DATADIR_GET, &itr)) || !itr)
-        return m_dragDataMap;
-
-    FORMATETC dataFormat;
-    while (itr->Next(1, &dataFormat, 0) == S_OK) {
+    FORMATETC format;
+    while (formats->Next(1, &format, nullptr) == S_OK) {
+        if (format.ptd)
+            ::CoTaskMemFree(format.ptd);
+        // The names of files come only from CF_HDROP.
+        if (!format.cfFormat || map.contains(format.cfFormat) || format.cfFormat == filenameFormat()->cfFormat || format.cfFormat == filenameWFormat()->cfFormat)
+            continue;
         Vector<String> dataStrings;
-        getClipboardData(m_platformDragData, &dataFormat, dataStrings);
+        getClipboardData(dataObject, &format, dataStrings);
         if (!dataStrings.isEmpty())
-            m_dragDataMap.set(dataFormat.cfFormat, dataStrings); 
+            map.set(format.cfFormat, WTF::move(dataStrings));
     }
-    return m_dragDataMap;
+    return map;
 }
 
-void DragData::getDragFileDescriptorData(int& size, String& pathname)
+COMPtr<IDataObject> DragData::createDataObject(const DragDataMap& map)
 {
-    size = 0;
-    if (m_platformDragData)
-        getFileDescriptorData(m_platformDragData, size, pathname);
+    COMPtr<WCDataObject> dataObject;
+    WCDataObject::createInstance(&dataObject);
+    for (auto* format : { urlWFormat(), htmlFormat(), plainTextWFormat(), customDataFormat(), smartPasteFormat() }) {
+        auto found = map.find(format->cfFormat);
+        if (found != map.end() && !found->value.isEmpty())
+            setClipboardData(dataObject.get(), format->cfFormat, found->value);
+    }
+    return COMPtr<IDataObject> { dataObject.get() };
 }
 
-void DragData::getDragFileContentData(int size, void* dataBlob)
+unsigned DragData::fileListFormat()
 {
-    if (m_platformDragData)
-        getFileContentData(m_platformDragData, size, dataBlob);
+    return CF_HDROP;
+}
+
+DragDataMap DragData::withoutContents(const DragDataMap& map)
+{
+    DragDataMap result;
+    for (auto& [format, strings] : map) {
+        if (format == fileListFormat())
+            result.set(format, strings.map([](auto& path) { return FileSystem::pathFileName(path); }));
+        else if (format == customDataClipboardFormat())
+            result.set(format, strings); // Its types are visible to pages of the origin that started the drag.
+        else
+            result.set(format, Vector<String> { emptyString() });
+    }
+    return result;
 }
 
 String DragData::asURL(FilenameConversionPolicy filenamePolicy, String* title) const
@@ -108,24 +131,7 @@ bool DragData::containsFiles() const
 
 unsigned DragData::numberOfFiles() const
 {
-    if (!m_platformDragData)
-        return 0;
-
-    STGMEDIUM medium;
-    if (FAILED(m_platformDragData->GetData(cfHDropFormat(), &medium)))
-        return 0;
-
-    HDROP hdrop = static_cast<HDROP>(GlobalLock(medium.hGlobal));
-
-    if (!hdrop)
-        return 0;
-
-    unsigned numFiles = DragQueryFileW(hdrop, 0xFFFFFFFF, 0, 0);
-
-    DragFinish(hdrop);
-    GlobalUnlock(medium.hGlobal);
-
-    return numFiles;
+    return asFilenames().size();
 }
 
 Vector<String> DragData::asFilenames() const
@@ -133,28 +139,7 @@ Vector<String> DragData::asFilenames() const
     Vector<String> result;
 
     if (m_platformDragData) {
-        WCHAR filename[MAX_PATH];
-
-        STGMEDIUM medium;
-        if (FAILED(m_platformDragData->GetData(cfHDropFormat(), &medium)))
-            return result;
-
-        HDROP hdrop = reinterpret_cast<HDROP>(GlobalLock(medium.hGlobal)); 
-
-        if (!hdrop)
-            return result;
-
-        const unsigned numFiles = DragQueryFileW(hdrop, 0xFFFFFFFF, 0, 0);
-        for (unsigned i = 0; i < numFiles; i++) {
-            if (!DragQueryFileW(hdrop, i, filename, std::size(filename)))
-                continue;
-            result.append(filename);
-        }
-
-        // Free up memory from drag
-        DragFinish(hdrop);
-
-        GlobalUnlock(medium.hGlobal);
+        getClipboardData(m_platformDragData, cfHDropFormat(), result);
         return result;
     }
     result = m_dragDataMap.get(cfHDropFormat()->cfFormat);
@@ -187,8 +172,10 @@ bool DragData::canSmartReplace() const
     return m_dragDataMap.contains(smartPasteFormat()->cfFormat);
 }
 
-bool DragData::containsCompatibleContent(DraggingPurpose) const
+bool DragData::containsCompatibleContent(DraggingPurpose purpose) const
 {
+    if (purpose == DraggingPurpose::ForFileUpload)
+        return containsFiles();
     return containsPlainText() || containsURL()
         || ((m_platformDragData) ? (containsHTML(m_platformDragData) || containsFilenames(m_platformDragData))
             : (containsHTML(&m_dragDataMap) || containsFilenames(&m_dragDataMap)))

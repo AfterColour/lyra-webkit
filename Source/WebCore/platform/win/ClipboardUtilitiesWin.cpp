@@ -34,6 +34,7 @@
 #include <wininet.h> // for INTERNET_MAX_URL_LENGTH
 #include <wtf/URL.h>
 #include <wtf/Vector.h>
+#include <wtf/text/Base64.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
@@ -57,9 +58,9 @@ FORMATETC* cfHDropFormat()
 static bool getDataMapItem(const DragDataMap* dataObject, FORMATETC* format, String& item)
 {
     DragDataMap::const_iterator found = dataObject->find(format->cfFormat);
-    if (found == dataObject->end())
+    if (found == dataObject->end() || found->value.isEmpty())
         return false;
-    item = found->value[0];
+    item = found->value.first();
     return true;
 }
 
@@ -100,30 +101,6 @@ exit:
     DragFinish(hdrop);
     GlobalUnlock(medium.hGlobal);
     return succeeded;
-}
-
-static bool getWebLocData(const DragDataMap* dataObject, String& url, String* title) 
-{
-    WCHAR filename[MAX_PATH];
-    WCHAR urlBuffer[INTERNET_MAX_URL_LENGTH];
-
-    if (!dataObject->contains(cfHDropFormat()->cfFormat))
-        return false;
-
-    wcscpy(filename, dataObject->get(cfHDropFormat()->cfFormat)[0].wideCharacters().span().data());
-    if (_wcsicmp(PathFindExtensionW(filename), L".url"))
-        return false;    
-
-    if (!GetPrivateProfileStringW(L"InternetShortcut", L"url", 0, urlBuffer, std::size(urlBuffer), filename))
-        return false;
-
-    if (title) {
-        PathRemoveExtension(filename);
-        *title = String(filename);
-    }
-    
-    url = String(urlBuffer);
-    return true;
 }
 
 static String extractURL(const String& url, String* title)
@@ -230,11 +207,16 @@ static void append(Vector<char>& vector, const CStringBase& string)
 // Find the markup between "<!--StartFragment -->" and "<!--EndFragment -->", accounting for browser quirks.
 static String extractMarkupFromCFHTML(const String& cfhtml)
 {
-    unsigned markupStart = cfhtml.findIgnoringASCIICase("<html"_s);
-    unsigned tagStart = cfhtml.findIgnoringASCIICase("startfragment"_s, markupStart);
-    unsigned fragmentStart = cfhtml.find('>', tagStart) + 1;
-    unsigned tagEnd = cfhtml.findIgnoringASCIICase("endfragment"_s, fragmentStart);
-    unsigned fragmentEnd = cfhtml.reverseFind('<', tagEnd);
+    size_t markupStart = cfhtml.findIgnoringASCIICase("<html"_s);
+    size_t tagStart = cfhtml.findIgnoringASCIICase("startfragment"_s, markupStart == notFound ? 0 : markupStart);
+    size_t fragmentStart = tagStart == notFound ? notFound : cfhtml.find('>', tagStart);
+    if (fragmentStart == notFound)
+        return cfhtml.startsWithIgnoringASCIICase("version:"_s) ? String() : cfhtml;
+    ++fragmentStart;
+    size_t tagEnd = cfhtml.findIgnoringASCIICase("endfragment"_s, fragmentStart);
+    size_t fragmentEnd = tagEnd == notFound ? cfhtml.length() : cfhtml.reverseFind('<', tagEnd);
+    if (fragmentEnd == notFound || fragmentEnd < fragmentStart)
+        return { };
     return cfhtml.substring(fragmentStart, fragmentEnd - fragmentStart).trim(deprecatedIsSpaceOrNewline);
 }
 
@@ -364,6 +346,12 @@ FORMATETC* smartPasteFormat()
     return &htmlFormat;
 }
 
+FORMATETC* customDataFormat()
+{
+    static FORMATETC customDataFormat = { static_cast<CLIPFORMAT>(customDataClipboardFormat()), 0, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    return &customDataFormat;
+}
+
 FORMATETC* fileDescriptorFormat()
 {
     static CLIPFORMAT cf = registerClipboardFormat(CFSTR_FILEDESCRIPTOR);
@@ -376,72 +364,6 @@ FORMATETC* fileContentFormatZero()
     static CLIPFORMAT cf = registerClipboardFormat(CFSTR_FILECONTENTS);
     static FORMATETC fileContentFormat = { cf, 0, DVASPECT_CONTENT, 0, TYMED_HGLOBAL };
     return &fileContentFormat;
-}
-
-void getFileDescriptorData(IDataObject* dataObject, int& size, String& pathname)
-{
-    STGMEDIUM store;
-    size = 0;
-    if (FAILED(dataObject->GetData(fileDescriptorFormat(), &store)))
-        return;
-
-    FILEGROUPDESCRIPTOR* fgd = static_cast<FILEGROUPDESCRIPTOR*>(GlobalLock(store.hGlobal));
-    size = fgd->fgd[0].nFileSizeLow;
-    pathname = String(fgd->fgd[0].cFileName);
-
-    GlobalUnlock(store.hGlobal);
-    ::ReleaseStgMedium(&store);
-}
-
-void getFileContentData(IDataObject* dataObject, int size, void* dataBlob)
-{
-    STGMEDIUM store;
-    if (FAILED(dataObject->GetData(fileContentFormatZero(), &store)))
-        return;
-    void* data = GlobalLock(store.hGlobal);
-    ::CopyMemory(dataBlob, data, size);
-
-    GlobalUnlock(store.hGlobal);
-    ::ReleaseStgMedium(&store);
-}
-
-void setFileDescriptorData(IDataObject* dataObject, int size, const String& passedPathname)
-{
-    String pathname = passedPathname;
-
-    STGMEDIUM medium { };
-    medium.tymed = TYMED_HGLOBAL;
-
-    medium.hGlobal = ::GlobalAlloc(GPTR, sizeof(FILEGROUPDESCRIPTOR));
-    if (!medium.hGlobal)
-        return;
-
-    FILEGROUPDESCRIPTOR* fgd = static_cast<FILEGROUPDESCRIPTOR*>(GlobalLock(medium.hGlobal));
-    ::ZeroMemory(fgd, sizeof(FILEGROUPDESCRIPTOR));
-    fgd->cItems = 1;
-    fgd->fgd[0].dwFlags = FD_FILESIZE;
-    fgd->fgd[0].nFileSizeLow = size;
-
-    int maxSize = std::min<int>(pathname.length(), std::size(fgd->fgd[0].cFileName));
-    CopyMemory(fgd->fgd[0].cFileName, pathname.charactersWithNullTermination()->span().data(), maxSize * sizeof(char16_t));
-    GlobalUnlock(medium.hGlobal);
-
-    dataObject->SetData(fileDescriptorFormat(), &medium, TRUE);
-}
-
-void setFileContentData(IDataObject* dataObject, int size, void* dataBlob)
-{
-    STGMEDIUM medium { };
-    medium.tymed = TYMED_HGLOBAL;
-
-    medium.hGlobal = ::GlobalAlloc(GPTR, size);
-    if (!medium.hGlobal)
-        return;
-    void* fileContents = GlobalLock(medium.hGlobal);
-    ::CopyMemory(fileContents, dataBlob, size);
-    GlobalUnlock(medium.hGlobal);
-
-    dataObject->SetData(fileContentFormatZero(), &medium, TRUE);
 }
 
 String getURL(IDataObject* dataObject, DragData::FilenameConversionPolicy filenamePolicy, String* title)
@@ -494,8 +416,6 @@ String getURL(const DragDataMap* data, DragData::FilenameConversionPolicy filena
 {
     String url;
 
-    if (getWebLocData(data, url, title))
-        return url;
     if (getDataMapItem(data, urlWFormat(), url))
         return extractURL(url, title);
     if (getDataMapItem(data, urlFormat(), url))
@@ -691,103 +611,108 @@ using ClipboardFormatMap = HashMap<UINT, ClipboardDataItem*>;
 
 // Getter functions.
 
+static Vector<uint8_t> getGlobalData(IDataObject* data, FORMATETC* format)
+{
+    STGMEDIUM store { };
+    if (FAILED(data->GetData(format, &store)))
+        return { };
+    Vector<uint8_t> result;
+    if (store.tymed == TYMED_HGLOBAL && store.hGlobal) {
+        if (auto* bytes = static_cast<const uint8_t*>(::GlobalLock(store.hGlobal))) {
+            result.append(unsafeMakeSpan(bytes, ::GlobalSize(store.hGlobal)));
+            ::GlobalUnlock(store.hGlobal);
+        }
+    }
+    ::ReleaseStgMedium(&store);
+    return result;
+}
+
+// Strings end at the terminator; the memory is often larger.
+template<typename T> std::span<const T> nullTerminatedSpan(std::span<const uint8_t> bytes)
+{
+    auto characters = unsafeMakeSpan(reinterpret_cast<const T*>(bytes.data()), bytes.size() / sizeof(T));
+    size_t length = 0;
+    while (length < characters.size() && characters[length])
+        ++length;
+    return characters.first(length);
+}
+
 template<typename T> void getStringData(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
 {
-    STGMEDIUM store;
-    if (FAILED(data->GetData(format, &store)))
+    auto bytes = getGlobalData(data, format);
+    if (bytes.isEmpty())
         return;
-    auto characters = unsafeMakeSpan(static_cast<const T*>(GlobalLock(store.hGlobal)), ::GlobalSize(store.hGlobal) / sizeof(T));
     if constexpr (std::is_same_v<T, char>)
-        dataStrings.append(String::fromLatin1(characters));
+        dataStrings.append(String::fromLatin1(nullTerminatedSpan<char>(bytes.span())));
     else
-        dataStrings.append(String(characters));
-    GlobalUnlock(store.hGlobal);
-    ReleaseStgMedium(&store);
+        dataStrings.append(String(nullTerminatedSpan<T>(bytes.span())));
 }
 
-void getUTF8Data(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
+static void getUTF8Data(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
 {
-    STGMEDIUM store;
-    if (FAILED(data->GetData(format, &store)))
-        return;
-    std::span bytes { static_cast<uint8_t*>(GlobalLock(store.hGlobal)), GlobalSize(store.hGlobal) };
-    dataStrings.append(String(PAL::UTF8Encoding().decode(bytes)));
-    GlobalUnlock(store.hGlobal);
-    ReleaseStgMedium(&store);
+    auto bytes = getGlobalData(data, format);
+    if (!bytes.isEmpty())
+        dataStrings.append(String(PAL::UTF8Encoding().decode(nullTerminatedSpan<uint8_t>(bytes.span()))));
 }
 
-void getHDropData(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
+static void getBase64Data(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
 {
-    STGMEDIUM store;
+    auto bytes = getGlobalData(data, format);
+    if (!bytes.isEmpty())
+        dataStrings.append(base64EncodeToString(bytes.span()));
+}
+
+static void getHDropData(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
+{
+    STGMEDIUM store { };
     if (FAILED(data->GetData(format, &store)))
         return;
 
-    HDROP hdrop = reinterpret_cast<HDROP>(GlobalLock(store.hGlobal));
-    if (!hdrop)
-        return;
-
-    WCHAR filename[MAX_PATH];
-    UINT fileCount = DragQueryFileW(hdrop, 0xFFFFFFFF, 0, 0);
-    for (UINT i = 0; i < fileCount; i++) {
-        if (!DragQueryFileW(hdrop, i, filename, std::size(filename)))
-            continue;
-        dataStrings.append(filename);
+    if (auto hdrop = static_cast<HDROP>(::GlobalLock(store.hGlobal))) {
+        UINT fileCount = ::DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < fileCount; i++) {
+            Vector<wchar_t> filename(::DragQueryFileW(hdrop, i, nullptr, 0) + 1);
+            if (auto length = ::DragQueryFileW(hdrop, i, filename.mutableSpan().data(), filename.size()))
+                dataStrings.append(String(spanReinterpretCast<const char16_t>(filename.subspan(0, length))));
+        }
+        ::GlobalUnlock(store.hGlobal);
     }
-
-    GlobalUnlock(store.hGlobal);
-    ReleaseStgMedium(&store);
+    ::ReleaseStgMedium(&store);
 }
 
 // Setter functions.
 
-void setUTF16Data(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
+static void setGlobalData(IDataObject* data, FORMATETC* format, HGLOBAL global)
 {
+    if (!global)
+        return;
     STGMEDIUM medium { };
     medium.tymed = TYMED_HGLOBAL;
-
-    medium.hGlobal = createGlobalData(dataStrings.first());
-    if (!medium.hGlobal)
-        return;
-    data->SetData(format, &medium, FALSE);
-    ::GlobalFree(medium.hGlobal);
+    medium.hGlobal = global;
+    if (FAILED(data->SetData(format, &medium, TRUE)))
+        ::GlobalFree(global);
 }
 
-void setUTF8Data(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
+static void setUTF16Data(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
 {
-    STGMEDIUM medium { };
-    medium.tymed = TYMED_HGLOBAL;
-
-    auto charString = makeUTF8CString(dataStrings.first());
-    size_t stringLength = charString.length();
-    medium.hGlobal = ::GlobalAlloc(GPTR, stringLength + 1);
-    if (!medium.hGlobal)
-        return;
-    auto buffer = unsafeMakeSpan(static_cast<char*>(GlobalLock(medium.hGlobal)), stringLength + 1);
-    memcpySpan(buffer, charString.span());
-    buffer[stringLength] = 0;
-    GlobalUnlock(medium.hGlobal);
-    data->SetData(format, &medium, FALSE);
-    ::GlobalFree(medium.hGlobal);
+    setGlobalData(data, format, createGlobalData(dataStrings.first()));
 }
 
-void setHDropData(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
+static void setUTF8Data(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
 {
-    STGMEDIUM medium { };
-    medium.tymed = TYMED_HGLOBAL;
+    auto string = makeUTF8CString(dataStrings.first());
+    setGlobalData(data, format, createGlobalData(byteCast<uint8_t>(string.span())));
+}
 
-    SIZE_T dropFilesSize = sizeof(DROPFILES) + (sizeof(WCHAR) * (dataStrings.first().length() + 2));
-    medium.hGlobal = ::GlobalAlloc(GHND | GMEM_SHARE, dropFilesSize);
-    if (!medium.hGlobal) 
-        return;
+static void setBase64Data(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
+{
+    if (auto bytes = base64Decode(dataStrings.first()))
+        setGlobalData(data, format, createGlobalData(bytes->span()));
+}
 
-    DROPFILES* dropFiles = reinterpret_cast<DROPFILES *>(GlobalLock(medium.hGlobal));
-    dropFiles->pFiles = sizeof(DROPFILES);
-    dropFiles->fWide = TRUE;
-    String filename = dataStrings.first();
-    wcscpy(reinterpret_cast<LPWSTR>(dropFiles + 1), filename.wideCharacters().span().data());
-    GlobalUnlock(medium.hGlobal);
-    data->SetData(format, &medium, FALSE);
-    ::GlobalFree(medium.hGlobal);
+static void setNoData(IDataObject*, FORMATETC*, const Vector<String>&)
+{
+    // Pages may not name files.
 }
 
 static const ClipboardFormatMap& getClipboardMap()
@@ -798,10 +723,12 @@ static const ClipboardFormatMap& getClipboardMap()
         formatMap.add(texthtmlFormat()->cfFormat, new ClipboardDataItem(texthtmlFormat(), getStringData<char16_t>, setUTF16Data));
         formatMap.add(plainTextFormat()->cfFormat,  new ClipboardDataItem(plainTextFormat(), getStringData<char>, setUTF8Data));
         formatMap.add(plainTextWFormat()->cfFormat,  new ClipboardDataItem(plainTextWFormat(), getStringData<char16_t>, setUTF16Data));
-        formatMap.add(cfHDropFormat()->cfFormat,  new ClipboardDataItem(cfHDropFormat(), getHDropData, setHDropData));
-        formatMap.add(filenameFormat()->cfFormat,  new ClipboardDataItem(filenameFormat(), getStringData<char>, setUTF8Data));
-        formatMap.add(filenameWFormat()->cfFormat,  new ClipboardDataItem(filenameWFormat(), getStringData<char16_t>, setUTF16Data));
+        formatMap.add(cfHDropFormat()->cfFormat,  new ClipboardDataItem(cfHDropFormat(), getHDropData, setNoData));
+        formatMap.add(filenameFormat()->cfFormat,  new ClipboardDataItem(filenameFormat(), getStringData<char>, setNoData));
+        formatMap.add(filenameWFormat()->cfFormat,  new ClipboardDataItem(filenameWFormat(), getStringData<char16_t>, setNoData));
         formatMap.add(urlFormat()->cfFormat,  new ClipboardDataItem(urlFormat(), getStringData<char>, setUTF8Data));
+        formatMap.add(customDataFormat()->cfFormat, new ClipboardDataItem(customDataFormat(), getBase64Data, setBase64Data));
+        formatMap.add(smartPasteFormat()->cfFormat, new ClipboardDataItem(smartPasteFormat(), getStringData<char>, setUTF8Data));
         formatMap.add(urlWFormat()->cfFormat,  new ClipboardDataItem(urlWFormat(), getStringData<char16_t>, setUTF16Data));
     }
     return formatMap;
@@ -820,7 +747,7 @@ void setClipboardData(IDataObject* dataObject, UINT format, const Vector<String>
 {
     const ClipboardFormatMap& formatMap = getClipboardMap();
     ClipboardFormatMap::const_iterator found = formatMap.find(format);
-    if (found == formatMap.end())
+    if (found == formatMap.end() || dataStrings.isEmpty())
         return;
     found->value->setString(dataObject, found->value->format, dataStrings);
 }

@@ -31,6 +31,8 @@
 #include "WKView.h"
 #include "WebPageProxy.h"
 #include <WebCore/COMPtr.h>
+#include <WebCore/DragData.h>
+#include <WebCore/ShareableBitmap.h>
 #include <WebCore/WindowMessageListener.h>
 #include <optional>
 #include <wtf/Forward.h>
@@ -43,6 +45,7 @@ class IntSize;
 namespace WebKit {
 
 class DrawingAreaProxy;
+class WebViewDropTarget;
 
 class WebView
     : public API::ObjectImpl<API::Object::Type::View>
@@ -97,7 +100,20 @@ public:
 
     void close();
 
+    void startDrag(WebCore::DragDataMap&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&& image, WebCore::IntPoint hotspot);
+
 private:
+    friend class WebViewDropTarget;
+    struct PendingDrag {
+        WebCore::DragDataMap data;
+        OptionSet<WebCore::DragOperation> operationMask;
+        RefPtr<WebCore::ShareableBitmap> image;
+        WebCore::IntPoint hotspot;
+    };
+    void performDrag();
+    WebCore::IntPoint clientPointFromScreen(POINT) const;
+    WebCore::IntPoint globalPointFromScreen(POINT) const;
+
     WebView(RECT, const API::PageConfiguration&, HWND parentWindow);
 
     static bool registerWebViewWindowClass();
@@ -180,6 +196,10 @@ private:
     POINT m_pointerLockPoint { }; // Client coordinates where the cursor was when the lock began.
     std::optional<POINT> m_lastRawAbsolutePoint; // For Raw Input devices that report absolute positions.
     std::optional<POINT> m_lastMouseScreenPoint;
+
+    COMPtr<WebViewDropTarget> m_dropTarget;
+    std::optional<PendingDrag> m_pendingDrag;
+    bool m_isDragSource { false };
 
     const std::unique_ptr<WebKit::PageClientImpl> m_pageClient;
     const RefPtr<WebPageProxy> m_page;

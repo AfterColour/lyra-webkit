@@ -4834,9 +4834,24 @@ void WebPageProxy::performDragOperation(DragData& dragData, const String& dragSt
     if (!m_mainFrame)
         return;
 
-    sendWithAsyncReplyToProcessContainingFrame(m_mainFrame->frameID(), Messages::WebPage::PerformDragOperation(m_mainFrame->frameID(), WTF::move(dragData), WTF::move(sandboxExtensionHandle), WTF::move(sandboxExtensionsForUpload)), [protectedThis = Ref { *this }, frameID = m_mainFrame->frameID()] (DragOperationResult dragOperationResult) mutable {
-        protect(protectedThis->pageClient())->didPerformDragOperation(std::holds_alternative<bool>(dragOperationResult) ? std::get<bool>(dragOperationResult) : false);
-    });
+    auto processID = siteIsolatedProcess().coreProcessIdentifier();
+    auto filenames = dragData.fileNames();
+    auto afterAllowed = [weakThis = WeakPtr { *this }, dragData = WTF::move(dragData), sandboxExtensionHandle = WTF::move(sandboxExtensionHandle), sandboxExtensionsForUpload = WTF::move(sandboxExtensionsForUpload)] () mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis || !protectedThis->m_mainFrame)
+            return;
+
+        auto frameID = protectedThis->m_mainFrame->frameID();
+        protectedThis->sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::PerformDragOperation(frameID, WTF::move(dragData), WTF::move(sandboxExtensionHandle), WTF::move(sandboxExtensionsForUpload)), [protectedThis] (DragOperationResult dragOperationResult) mutable {
+            if (RefPtr pageClient = protectedThis->pageClient())
+                pageClient->didPerformDragOperation(std::holds_alternative<bool>(dragOperationResult) ? std::get<bool>(dragOperationResult) : false);
+        });
+    };
+
+    if (filenames.isEmpty())
+        return afterAllowed();
+
+    protect(protect(websiteDataStore())->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AllowFilesAccessFromWebProcess(processID, WTF::move(filenames)), WTF::move(afterAllowed));
 #endif
 }
 
@@ -4963,6 +4978,17 @@ void WebPageProxy::startDrag(SelectionData&& selectionData, OptionSet<WebCore::D
     }
 #endif
     didStartDrag();
+}
+#endif
+
+#if PLATFORM(WIN)
+void WebPageProxy::startDrag(HashMap<unsigned, Vector<String>>&& dragDataMap, OptionSet<WebCore::DragOperation> dragOperationMask, std::optional<ShareableBitmap::Handle>&& dragImageHandle, IntPoint dragImageHotspot)
+{
+    didStartDrag();
+    if (RefPtr pageClient = this->pageClient()) {
+        RefPtr dragImage = dragImageHandle ? ShareableBitmap::create(WTF::move(*dragImageHandle)) : nullptr;
+        pageClient->startDrag(WTF::move(dragDataMap), dragOperationMask, WTF::move(dragImage), dragImageHotspot);
+    }
 }
 #endif
 

@@ -64,6 +64,9 @@ std::unique_ptr<PasteboardContext> DragData::createPasteboardContext() const
 void DragData::disallowFileAccess()
 {
     m_fileNames = { };
+#if PLATFORM(WIN)
+    m_dragDataMap.remove(fileListFormat());
+#endif
     m_disallowFileAccess = true;
 }
 

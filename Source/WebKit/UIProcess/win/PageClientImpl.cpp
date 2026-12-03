@@ -240,6 +240,13 @@ void PageClientImpl::preferencesDidChange()
     notImplemented();
 }
 
+#if ENABLE(DRAG_SUPPORT)
+void PageClientImpl::startDrag(HashMap<unsigned, Vector<String>>&& dragDataMap, OptionSet<DragOperation> operationMask, RefPtr<ShareableBitmap>&& image, IntPoint hotspot)
+{
+    m_view.startDrag(WTF::move(dragDataMap), operationMask, WTF::move(image), hotspot);
+}
+#endif
+
 bool PageClientImpl::handleRunOpenPanel(const WebPageProxy&, const WebFrameProxy&, const FrameInfoData&, API::OpenPanelParameters& parameters, WebOpenPanelResultListenerProxy& listener)
 {
     HWND viewWindow = viewWidget();

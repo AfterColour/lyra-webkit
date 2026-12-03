@@ -63,9 +63,9 @@ std::optional<DragOperation> DragController::dragOperation(const DragData& dragD
     return std::nullopt;
 }
 
-bool DragController::isCopyKeyDown(const DragData&)
+bool DragController::isCopyKeyDown(const DragData& dragData)
 {
-    return ::GetAsyncKeyState(VK_CONTROL);
+    return dragData.flags().contains(DragApplicationFlags::IsCopyKeyDown);
 }
     
 const IntSize& DragController::maxDragImageSize()
@@ -81,15 +81,9 @@ void DragController::cleanupAfterSystemDrag()
 
 void DragController::declareAndWriteDragImage(DataTransfer& dataTransfer, Element& element, const URL& url, const String& label)
 {
+    // FIXME: Offer the image as a file, as the other ports do.
     Pasteboard& pasteboard = dataTransfer.pasteboard();
-
-    // FIXME: Do we really need this check?
-    if (!pasteboard.writableDataObject())
-        return;
-
-    // Order is important here for Explorer's sake
-    pasteboard.writeURLToWritableDataObject(url, label);
-    pasteboard.writeImageToDataObject(element, url);
+    pasteboard.writeURLForDrag(url, label);
     pasteboard.writeMarkup(serializeFragment(element, SerializedNodes::SubtreeIncludingNode, nullptr, ResolveURLs::Yes));
 }
 

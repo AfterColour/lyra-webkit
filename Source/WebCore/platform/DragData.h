@@ -48,6 +48,7 @@ OBJC_PROTOCOL(NSDraggingInfo);
 typedef NSDraggingInfo* DragDataRef;
 
 #elif PLATFORM(WIN)
+#include <WebCore/COMPtr.h>
 typedef struct IDataObject* DragDataRef;
 #elif PLATFORM(GTK) || PLATFORM(WPE)
 namespace WebCore {
@@ -94,10 +95,15 @@ public:
     // is initialized by the decoder and not in the constructor.
     DragData() = default;
 #if PLATFORM(WIN)
-    WEBCORE_EXPORT DragData(const DragDataMap&, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> = { }, std::optional<PageIdentifier> pageID = std::nullopt);
-    const DragDataMap& dragDataMap();
-    void getDragFileDescriptorData(int& size, String& pathname);
-    void getDragFileContentData(int size, void* dataBlob);
+    WEBCORE_EXPORT DragData(const DragDataMap&, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> = { }, OptionSet<DragDestinationAction> = anyDragDestinationAction(), std::optional<PageIdentifier> pageID = std::nullopt);
+    const DragDataMap& dragDataMap() const LIFETIME_BOUND { return m_dragDataMap; }
+    // The contents of an object dragged over the page, as far as they can be given to a page.
+    WEBCORE_EXPORT static DragDataMap readDataObject(IDataObject*);
+    // A new object with the given contents, without files: for a drag that a page starts.
+    WEBCORE_EXPORT static COMPtr<IDataObject> createDataObject(const DragDataMap&);
+    // What a page may know while something is dragged over it: the formats and the names of files.
+    WEBCORE_EXPORT static DragDataMap withoutContents(const DragDataMap&);
+    WEBCORE_EXPORT static unsigned fileListFormat();
 #endif
     const IntPoint& clientPosition() const LIFETIME_BOUND { return m_clientPosition; }
     const IntPoint& globalPosition() const LIFETIME_BOUND { return m_globalPosition; }

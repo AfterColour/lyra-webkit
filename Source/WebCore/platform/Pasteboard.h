@@ -57,7 +57,6 @@ OBJC_CLASS NSArray;
 #if PLATFORM(WIN)
 #include "COMPtr.h"
 #include "ShareableBitmap.h"
-#include "WCDataObject.h"
 #include <objidl.h>
 #include <windows.h>
 typedef struct HWND__* HWND;
@@ -76,6 +75,10 @@ class PasteboardStrategy;
 class FragmentedSharedBuffer;
 
 struct SimpleRange;
+
+#if PLATFORM(WIN)
+using DragDataMap = HashMap<unsigned, Vector<String>>;
+#endif
 
 static constexpr auto pasteboardExpirationDelay = 8_min;
 
@@ -164,7 +167,7 @@ class PasteboardWebContentReader {
 public:
     virtual ~PasteboardWebContentReader() = default;
 
-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
     virtual bool readFilePath(const String&, PresentationSize preferredPresentationSize = { }, const String& contentType = { }) = 0;
     virtual bool readFilePaths(const Vector<String>&) = 0;
     virtual bool readHTML(const String&) = 0;
@@ -218,7 +221,6 @@ public:
 
 #if PLATFORM(WIN)
     explicit Pasteboard(std::unique_ptr<PasteboardContext>&&, IDataObject*);
-    explicit Pasteboard(std::unique_ptr<PasteboardContext>&&, WCDataObject*);
     explicit Pasteboard(std::unique_ptr<PasteboardContext>&&, const DragDataMap&);
 #endif
 
@@ -329,9 +331,7 @@ public:
     COMPtr<IDataObject> dataObject() const { return m_dataObject; }
     WEBCORE_EXPORT void setExternalDataObject(IDataObject*);
     const DragDataMap& dragDataMap() const LIFETIME_BOUND { return m_dragDataMap; }
-    void writeURLToWritableDataObject(const URL&, const String&);
-    COMPtr<WCDataObject> writableDataObject() const { return m_writableDataObject; }
-    void writeImageToDataObject(Element&, const URL&); // FIXME: Layering violation.
+    void writeURLForDrag(const URL&, const String& title);
 #endif
 
     std::optional<Vector<PasteboardItemInfo>> allPasteboardItemInfo() const;
@@ -358,9 +358,6 @@ private:
 
 #if PLATFORM(WIN)
     void finishCreatingPasteboard();
-    void writeRangeToDataObject(const SimpleRange&, LocalFrame&); // FIXME: Layering violation.
-    void writeURLToDataObject(const URL&, const String&);
-    void writePlainTextToDataObject(const String&, SmartReplaceOption);
     std::optional<PasteboardCustomData> readPasteboardCustomData();
 #endif
 
@@ -398,9 +395,9 @@ private:
 #if PLATFORM(WIN)
     HWND m_owner;
     COMPtr<IDataObject> m_dataObject;
-    COMPtr<WCDataObject> m_writableDataObject;
+    // The data of a drag and drop pasteboard: what is dropped here, or what a drag that starts here carries.
     DragDataMap m_dragDataMap;
-    // Drag and drop pasteboards use their own data object, so only the copy and paste pasteboard is backed by the clipboard.
+    // Only the copy and paste pasteboard is backed by the clipboard.
     bool m_forCopyAndPaste { false };
     int64_t m_changeCount { 0 };
 #endif

@@ -1705,7 +1705,7 @@ void WebPage::updateChildFrameVisibleRectsFromParent(WebCore::Frame& parentCoreF
 
 void WebPage::updateUserActivationState(const Vector<FrameIdentifier>& frameIDs, MonotonicTime activationTime, std::optional<UserGestureTokenIdentifier> forcedActivationToken)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -1719,7 +1719,7 @@ void WebPage::updateUserActivationState(const Vector<FrameIdentifier>& frameIDs,
 
 void WebPage::updateLastHandledUserGestureTimestamp(const Vector<FrameIdentifier>& frameIDs, MonotonicTime gestureTime)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -1734,7 +1734,7 @@ void WebPage::updateLastHandledUserGestureTimestamp(const Vector<FrameIdentifier
 
 void WebPage::consumeUserActivations(const Vector<FrameIdentifier>& frameIDs)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -11585,7 +11585,7 @@ void WebPage::requestTargetedFrameContent(Vector<WebCore::FrameIdentifier>&& fra
         return completion({ });
 
     HashMap<WebCore::FrameIdentifier, WebCore::TargetedFrameContent> contentByFrame;
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebFrame::webFrame(frameID);
         RefPtr localFrame = webFrame ? webFrame->coreLocalFrame() : nullptr;
         if (!localFrame || localFrame->page() != page.get())

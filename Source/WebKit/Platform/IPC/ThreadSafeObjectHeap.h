@@ -87,6 +87,10 @@ public:
     // WriteReference::retiredReference().
     TakeType take(WriteReference&&, Timeout);
 
+    // For stream message handlers, see read(StreamServerConnection&, ReadReference&&). Waits only for the object
+    // to be added: returns the empty value if there are pending reads.
+    std::optional<TakeType> take(StreamServerConnection&, WriteReference&&);
+
     // Marks the object for removal.
     bool remove(WriteReference&&);
 
@@ -267,6 +271,24 @@ auto ThreadSafeObjectHeap<Identifier, HeldType>::take(WriteReference&& write, Ti
         }
     } while (m_objectsCondition.waitUntil(m_objectsLock, timeout.deadline()));
     return MappedTraits::take(MappedTraits::emptyValue());
+}
+
+template<typename Identifier, typename HeldType>
+auto ThreadSafeObjectHeap<Identifier, HeldType>::take(StreamServerConnection& connection, WriteReference&& write) -> std::optional<TakeType>
+{
+    Locker locker { m_objectsLock };
+    auto it = m_objects.find(write.reference());
+    if (it == m_objects.end()) {
+        if (waitForAdd(connection, write.reference()))
+            return std::nullopt;
+        return MappedTraits::take(MappedTraits::emptyValue());
+    }
+    auto& state = it->value;
+    if (!state.object || state.finalRead || state.retiredReads != write.pendingReads())
+        return MappedTraits::take(MappedTraits::emptyValue());
+    auto result = MappedTraits::take(WTF::move(*state.object));
+    m_objects.remove(it);
+    return result;
 }
 
 template<typename Identifier, typename HeldType>

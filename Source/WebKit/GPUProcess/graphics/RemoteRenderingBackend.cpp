@@ -274,7 +274,13 @@ static void adjustImageBufferCreationContext(RemoteSharedResourceCache& sharedRe
 void RemoteRenderingBackend::moveToImageBuffer(RemoteSerializedImageBufferIdentifier identifier, RenderingResourceIdentifier imageBufferIdentifier, RemoteGraphicsContextIdentifier contextIdentifier)
 {
     assertIsCurrent(workQueue());
-    RefPtr imageBuffer = m_sharedResourceCache->takeSerializedImageBuffer(identifier);
+    // Another stream connection serializes the buffer, possibly on this work queue. Wait without blocking the queue.
+    auto takenImageBuffer = m_sharedResourceCache->takeSerializedImageBuffer(m_streamConnection, identifier);
+    if (!takenImageBuffer) {
+        m_streamConnection->markCurrentlyDispatchedMessageAsDeferred();
+        return;
+    }
+    RefPtr imageBuffer = WTF::move(*takenImageBuffer);
     MESSAGE_CHECK(imageBuffer, "Missing SerializedImageBuffer");
 
     ImageBufferCreationContext creationContext;

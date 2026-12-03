@@ -64,6 +64,8 @@ public:
 
     bool addSerializedImageBuffer(RemoteSerializedImageBufferIdentifier, Ref<WebCore::ImageBuffer>);
     RefPtr<WebCore::ImageBuffer> takeSerializedImageBuffer(RemoteSerializedImageBufferIdentifier);
+    // For stream message handlers. Returns std::nullopt if the message should be deferred.
+    std::optional<RefPtr<WebCore::ImageBuffer>> takeSerializedImageBuffer(IPC::StreamServerConnection&, RemoteSerializedImageBufferIdentifier);
 
     bool addNativeImage(RemoteNativeImageReference, Ref<WebCore::NativeImage>);
     RefPtr<WebCore::NativeImage> readNativeImage(RemoteNativeImageReadReference&&, Seconds timeout);

@@ -81,6 +81,14 @@ RefPtr<ImageBuffer> RemoteSharedResourceCache::takeSerializedImageBuffer(RemoteS
     return imageBuffer;
 }
 
+std::optional<RefPtr<ImageBuffer>> RemoteSharedResourceCache::takeSerializedImageBuffer(IPC::StreamServerConnection& connection, RemoteSerializedImageBufferIdentifier identifier)
+{
+    std::optional<RefPtr<ImageBuffer>> imageBuffer = m_serializedImageBuffers.take(connection, { { identifier, 0 }, 0 });
+    if (imageBuffer && *imageBuffer)
+        didReleaseImageBuffer((*imageBuffer)->renderingPurpose(), (*imageBuffer)->renderingMode());
+    return imageBuffer;
+}
+
 bool RemoteSharedResourceCache::addNativeImage(RemoteNativeImageReference reference, Ref<NativeImage> image)
 {
     return m_nativeImages.add(reference, WTF::move(image));

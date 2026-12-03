@@ -547,14 +547,8 @@ void ProcessLauncher::launchProcess()
         ASSERT_NOT_REACHED();
     }
 
-    if (result && crashWatcher) {
-        // A null token stands for the own one.
-        Win32Handle helperToken;
-        if (sandboxJob)
-            helperToken = createLowIntegrityToken();
-        if (!sandboxJob || helperToken)
-            CrashWatcher::watch(WTF::move(crashWatcher), processInformation.hProcess, processInformation.dwProcessId, WTF::move(helperToken));
-    }
+    if (result && crashWatcher)
+        CrashWatcher::watch(WTF::move(crashWatcher), processInformation.hProcess, processInformation.dwProcessId);
 
     // Don't leak the thread handle.
     ::CloseHandle(processInformation.hThread);

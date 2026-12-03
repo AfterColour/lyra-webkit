@@ -36,7 +36,7 @@ namespace WebKit {
 // WEBKIT_CRASH_DIRECTORY, where to. The program is started with
 //     --crash-dump <process> <thread id> <exception pointers> <dump file> <text file> <name>
 // where the process and the files are inherited handles and the pointers are an address in the
-// process. It runs outside the UI process, and at low integrity for web content, since what it
+// process. It runs outside the UI process and without privileges, since what it
 // reads may come from an exploited process.
 class CrashWatcher {
     WTF_MAKE_NONCOPYABLE(CrashWatcher);
@@ -50,7 +50,7 @@ public:
     void appendArguments(StringBuilder&) const;
 
     // After it started. Watches it, on a thread of its own, until it exits.
-    static void watch(std::unique_ptr<CrashWatcher>&&, HANDLE process, DWORD processID, Win32Handle&& helperToken);
+    static void watch(std::unique_ptr<CrashWatcher>&&, HANDLE process, DWORD processID);
 
 private:
     explicit CrashWatcher(ProcessLauncher::ProcessType);
@@ -68,7 +68,6 @@ private:
     Win32Handle m_crashed;
     Win32Handle m_done;
     Win32Handle m_process;
-    Win32Handle m_helperToken;
     DWORD m_processID { 0 };
     Vector<HANDLE, 3> m_childHandles;
 };

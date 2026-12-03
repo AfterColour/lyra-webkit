@@ -123,7 +123,7 @@ void CrashWatcher::appendArguments(StringBuilder& commandLine) const
     }
 }
 
-void CrashWatcher::watch(std::unique_ptr<CrashWatcher>&& watcher, HANDLE process, DWORD processID, Win32Handle&& helperToken)
+void CrashWatcher::watch(std::unique_ptr<CrashWatcher>&& watcher, HANDLE process, DWORD processID)
 {
     watcher->closeChildHandles();
     HANDLE ownProcess;
@@ -131,7 +131,6 @@ void CrashWatcher::watch(std::unique_ptr<CrashWatcher>&& watcher, HANDLE process
         return;
     watcher->m_process = Win32Handle::adopt(ownProcess);
     watcher->m_processID = processID;
-    watcher->m_helperToken = WTF::move(helperToken);
     Thread::create("CrashWatcher"_s, [watcher = WTF::move(watcher)] {
         watcher->run();
     })->detach();
@@ -176,8 +175,25 @@ void CrashWatcher::noteExitCode(DWORD exitCode)
     ::WriteFile(text.get(), line, length, &written, nullptr);
 }
 
+// The helper reads what the crashed process left in its memory, so it gets no privilege and starts
+// no process. It cannot have low integrity: Windows then denies it the threads of an AppContainer's
+// process, whose access lists name that container.
+static Win32Handle createHelperToken()
+{
+    HANDLE ownToken;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &ownToken))
+        return { };
+    HANDLE token;
+    bool created = ::CreateRestrictedToken(ownToken, DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr, &token);
+    ::CloseHandle(ownToken);
+    return created ? Win32Handle::adopt(token) : Win32Handle();
+}
+
 void CrashWatcher::saveDump()
 {
+    auto token = createHelperToken();
+    if (!token)
+        return;
     auto* slot = static_cast<const CrashSlot*>(::MapViewOfFile(m_section.get(), FILE_MAP_READ, 0, 0, sizeof(CrashSlot)));
     if (!slot)
         return;
@@ -201,16 +217,23 @@ void CrashWatcher::saveDump()
 
     HANDLE inheritedHandles[] = { process.get(), dump.get(), text.get() };
     SIZE_T attributeListSize = 0;
-    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeListSize);
+    ::InitializeProcThreadAttributeList(nullptr, 3, 0, &attributeListSize);
     Vector<uint8_t> attributeListStorage(attributeListSize);
     STARTUPINFOEXW startupInfo { };
     startupInfo.StartupInfo.cb = sizeof(startupInfo);
     startupInfo.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeListStorage.mutableSpan().data());
-    if (!::InitializeProcThreadAttributeList(startupInfo.lpAttributeList, 1, 0, &attributeListSize))
+    if (!::InitializeProcThreadAttributeList(startupInfo.lpAttributeList, 3, 0, &attributeListSize))
         return;
+    DWORD childProcessPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+    DWORD64 mitigations = PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON
+        | PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON
+        | PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON
+        | PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
     PROCESS_INFORMATION processInformation { };
     if (::UpdateProcThreadAttribute(startupInfo.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)
-        && ::CreateProcessAsUserW(m_helperToken.get(), m_helper.c_str(), commandLine, nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startupInfo.StartupInfo, &processInformation)) {
+        && ::UpdateProcThreadAttribute(startupInfo.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &childProcessPolicy, sizeof(childProcessPolicy), nullptr, nullptr)
+        && ::UpdateProcThreadAttribute(startupInfo.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof(mitigations), nullptr, nullptr)
+        && ::CreateProcessAsUserW(token.get(), m_helper.c_str(), commandLine, nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startupInfo.StartupInfo, &processInformation)) {
         if (::WaitForSingleObject(processInformation.hProcess, helperTimeout) == WAIT_TIMEOUT)
             ::TerminateProcess(processInformation.hProcess, 1);
         ::CloseHandle(processInformation.hThread);

@@ -153,8 +153,18 @@ typename std::time_t toTimeT(FileTimeType fileTime)
 
 static WallTime toWallTime(std::filesystem::file_time_type fileTime)
 {
+#if OS(WINDOWS)
+    // toTimeT() reads two clocks one after the other, which makes the time of a file differ by a second
+    // from one call to the next. MSVC's clock counts 100 ns from 1601, like FILETIME.
+    constexpr int64_t ticksPerSecond = 10000000;
+    constexpr int64_t secondsFrom1601To1970 = 11644473600;
+    static_assert(std::is_same_v<std::filesystem::file_time_type::period, std::ratio<1, ticksPerSecond>>);
+    auto ticks = static_cast<int64_t>(fileTime.time_since_epoch().count()) - secondsFrom1601To1970 * ticksPerSecond;
+    return WallTime::fromRawSeconds(static_cast<double>(ticks) / ticksPerSecond);
+#else
     // FIXME: Use std::chrono::file_clock::to_sys() once we can use C++20.
     return WallTime::fromRawSeconds(toTimeT(fileTime));
+#endif
 }
 
 #endif // HAVE(STD_FILESYSTEM) || HAVE(STD_EXPERIMENTAL_FILESYSTEM)

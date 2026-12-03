@@ -48,6 +48,7 @@ public:
     RepetitionCount repetitionCount() const final;
     ScalableImageDecoderFrame* frameBufferAtIndex(size_t index) final WTF_REQUIRES_LOCK(m_lock);
     bool setFailed() final;
+    void setOrientation(ImageOrientation orientation) { m_orientation = orientation; }
 
 private:
     AVIFImageDecoder(AlphaOption, GammaAndColorProfileOption);

@@ -10,7 +10,7 @@
         {
           "name": "libavif",
           "features": [
-            "aom"
+            "dav1d"
           ]
         }
       ]

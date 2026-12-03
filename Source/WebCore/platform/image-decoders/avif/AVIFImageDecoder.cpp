@@ -109,7 +109,7 @@ bool AVIFImageDecoder::isComplete()
 void AVIFImageDecoder::tryDecodeSize(bool allDataReceived)
 {
     if (!m_reader)
-        m_reader = makeUnique<AVIFImageReader>(this);
+        m_reader = makeUnique<AVIFImageReader>(*this);
 
     if (!m_reader->parseHeader(*m_data, allDataReceived))
         return;

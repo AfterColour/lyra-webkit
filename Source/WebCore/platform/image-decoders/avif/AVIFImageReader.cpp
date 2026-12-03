@@ -30,14 +30,17 @@
 
 #include "AVIFImageReader.h"
 #include "AVIFImageDecoder.h"
+#include "ImageOrientation.h"
+#include <algorithm>
+#include <wtf/NumberOfCores.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AVIFImageReader);
 
-AVIFImageReader::AVIFImageReader(RefPtr<AVIFImageDecoder>&& decoder)
-    : m_decoder(WTF::move(decoder))
+AVIFImageReader::AVIFImageReader(AVIFImageDecoder& decoder)
+    : m_decoder(decoder)
     , m_avifDecoder(avifDecoderCreate())
 {
     // Allow the PixelInformationProperty ('pixi') to be missing in AV1 image
@@ -45,62 +48,90 @@ AVIFImageReader::AVIFImageReader(RefPtr<AVIFImageDecoder>&& decoder)
     // AV1 image items. (This issue has been corrected in libheif v1.12.0.).
     // See the definition of AVIF_STRICT_PIXI_REQUIRED in avif.h.
     m_avifDecoder->strictFlags &= ~AVIF_STRICT_PIXI_REQUIRED;
+    m_avifDecoder->ignoreExif = AVIF_TRUE;
+    m_avifDecoder->ignoreXMP = AVIF_TRUE;
+    m_avifDecoder->maxThreads = std::clamp(numberOfProcessorCores() / 2, 1, 4);
 }
 
 AVIFImageReader::~AVIFImageReader() = default;
 
+// libavif leaves applying the rotation and the mirroring to its caller.
+static ImageOrientation orientation(const avifImage& image)
+{
+    bool mirrored = image.transformFlags & AVIF_TRANSFORM_IMIR;
+    bool leftToRight = mirrored && image.imir.axis;
+    int exifValue = 1;
+    switch (image.transformFlags & AVIF_TRANSFORM_IROT ? image.irot.angle : 0) {
+    case 0:
+        exifValue = mirrored ? (leftToRight ? 2 : 4) : 1;
+        break;
+    case 1:
+        exifValue = mirrored ? (leftToRight ? 7 : 5) : 8;
+        break;
+    case 2:
+        exifValue = mirrored ? (leftToRight ? 4 : 2) : 3;
+        break;
+    case 3:
+        exifValue = mirrored ? (leftToRight ? 5 : 7) : 6;
+        break;
+    }
+    return ImageOrientation::fromEXIFValue(exifValue);
+}
+
+avifResult AVIFImageReader::parse(const SharedBuffer& data)
+{
+    m_data = &data;
+    auto dataSpan = data.span();
+    auto result = avifDecoderSetIOMemory(m_avifDecoder.get(), dataSpan.data(), dataSpan.size());
+    return result == AVIF_RESULT_OK ? avifDecoderParse(m_avifDecoder.get()) : result;
+}
+
 bool AVIFImageReader::parseHeader(const SharedBuffer& data, bool allDataReceived)
 {
-    auto dataSpan = data.span();
-    if (avifDecoderSetIOMemory(m_avifDecoder.get(), dataSpan.data(), dataSpan.size()) != AVIF_RESULT_OK)
-        return allDataReceived ? m_decoder->setFailed() : false;
-
-    if (avifDecoderParse(m_avifDecoder.get()) != AVIF_RESULT_OK
+    if (parse(data) != AVIF_RESULT_OK
         || avifDecoderNextImage(m_avifDecoder.get()) != AVIF_RESULT_OK)
-        return allDataReceived ? m_decoder->setFailed() : false;
+        return allDataReceived ? m_decoder.setFailed() : false;
 
     if (!m_dataParsed && allDataReceived)
         m_dataParsed = true;
 
     const avifImage* firstImage = m_avifDecoder->image;
-    return m_decoder->setSize(IntSize(firstImage->width, firstImage->height));
+    m_decoder.setOrientation(orientation(*firstImage));
+    return m_decoder.setSize(IntSize(firstImage->width, firstImage->height));
 }
 
 void AVIFImageReader::decodeFrame(size_t frameIndex, ScalableImageDecoderFrame& buffer, const SharedBuffer& data)
 {
-    if (m_decoder->failed())
+    if (m_decoder.failed())
         return;
 
     if (!m_dataParsed) {
-        auto dataSpan = data.span();
-        if (avifDecoderSetIOMemory(m_avifDecoder.get(), dataSpan.data(), dataSpan.size()) != AVIF_RESULT_OK) {
-            m_decoder->setFailed();
+        if (parse(data) != AVIF_RESULT_OK) {
+            m_decoder.setFailed();
             return;
         }
 
-        if (avifDecoderParse(m_avifDecoder.get()) != AVIF_RESULT_OK) {
-            m_decoder->setFailed();
-            return;
-        }
-
-        if (m_decoder->isAllDataReceived())
+        if (m_decoder.isAllDataReceived())
             m_dataParsed = true;
     }
 
-    if (avifDecoderNthImage(m_avifDecoder.get(), frameIndex) != AVIF_RESULT_OK) {
-        m_decoder->setFailed();
+    if (auto result = avifDecoderNthImage(m_avifDecoder.get(), frameIndex); result != AVIF_RESULT_OK) {
+        // A frame of an animation that is still being loaded.
+        if (!m_dataParsed && (result == AVIF_RESULT_TRUNCATED_DATA || result == AVIF_RESULT_WAITING_ON_IO))
+            return;
+        m_decoder.setFailed();
         return;
     }
 
-    IntSize imageSize(m_decoder->size());
+    IntSize imageSize(m_decoder.size());
 
     if (IntSize(m_avifDecoder->image->width, m_avifDecoder->image->height) != imageSize) {
-        m_decoder->setFailed();
+        m_decoder.setFailed();
         return;
     }
 
-    if (buffer.isInvalid() && !buffer.initialize(imageSize, m_decoder->premultiplyAlpha())) {
-        m_decoder->setFailed();
+    if (buffer.isInvalid() && !buffer.initialize(imageSize, m_decoder.premultiplyAlpha())) {
+        m_decoder.setFailed();
         return;
     }
 
@@ -110,17 +141,17 @@ void AVIFImageReader::decodeFrame(size_t frameIndex, ScalableImageDecoderFrame& 
     avifRGBImageSetDefaults(&decodedRGBImage, m_avifDecoder->image);
 
     decodedRGBImage.depth = 8;
-    decodedRGBImage.alphaPremultiplied = m_decoder->premultiplyAlpha();
+    decodedRGBImage.alphaPremultiplied = m_decoder.premultiplyAlpha();
     decodedRGBImage.format = AVIF_RGB_FORMAT_BGRA;
     decodedRGBImage.rowBytes = imageSize.width() * sizeof(uint32_t);
     decodedRGBImage.pixels = reinterpret_cast<uint8_t*>(buffer.backingStore()->pixelsStartingAt(0, 0).data());
 
     if (avifImageYUVToRGB(m_avifDecoder->image, &decodedRGBImage) != AVIF_RESULT_OK) {
-        m_decoder->setFailed();
+        m_decoder.setFailed();
         return;
     }
 
-    buffer.setHasAlpha(avifRGBFormatHasAlpha(decodedRGBImage.format));
+    buffer.setHasAlpha(m_avifDecoder->alphaPresent);
     buffer.setDuration(Seconds(m_avifDecoder->imageTiming.duration));
     buffer.setDecodingStatus(DecodingStatus::Complete);
 }

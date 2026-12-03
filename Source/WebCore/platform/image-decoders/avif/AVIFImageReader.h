@@ -28,6 +28,7 @@
 #include "AVIFImageDecoder.h"
 
 #include "AVIFUniquePtr.h"
+#include <WebCore/SharedBuffer.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebCore {
@@ -37,7 +38,7 @@ class ScalableImageDecoderFrame;
 class AVIFImageReader {
     WTF_MAKE_TZONE_ALLOCATED(AVIFImageReader);
 public:
-    AVIFImageReader(RefPtr<AVIFImageDecoder>&&);
+    explicit AVIFImageReader(AVIFImageDecoder&);
     ~AVIFImageReader();
 
     bool parseHeader(const SharedBuffer&, bool allDataReceived);
@@ -45,7 +46,11 @@ public:
     size_t imageCount() const;
 
 private:
-    const RefPtr<WebCore::AVIFImageDecoder> m_decoder;
+    avifResult parse(const SharedBuffer&);
+
+    AVIFImageDecoder& m_decoder; // Owns this.
+    // libavif reads from it as long as it decodes.
+    RefPtr<const SharedBuffer> m_data;
     AVIFUniquePtr<avifDecoder> m_avifDecoder;
 
     bool m_dataParsed { false };

@@ -143,8 +143,12 @@ static bool sharesCompositorThread()
 
 static Ref<IPC::StreamConnectionWorkQueue> createRenderingWorkQueue()
 {
-    if (sharesCompositorThread())
+    if (sharesCompositorThread()) {
+        ImageBufferSkiaAcceleratedBackend::setSurfaceReleaseDispatcher([](Function<void()>&& function) {
+            remoteGraphicsStreamWorkQueue().dispatch(WTF::move(function));
+        });
         return Ref { remoteGraphicsStreamWorkQueue() };
+    }
     return IPC::StreamConnectionWorkQueue::create("RemoteRenderingBackend work queue"_s);
 }
 #else

@@ -59,12 +59,35 @@ unsigned ImageBufferSkiaSurfaceBackend::calculateBytesPerRow(const IntSize& back
 ImageBufferSkiaSurfaceBackend::ImageBufferSkiaSurfaceBackend(const ImageBufferParameters& parameters, sk_sp<SkSurface>&& surface, RenderingMode renderingMode)
     : ImageBufferSkiaBackend(parameters)
     , m_surface(WTF::move(surface))
-    , m_context(*m_surface->getCanvas(), renderingMode, parameters.purpose)
+    , m_contextRenderingMode(renderingMode)
 {
-    m_context.applyDeviceScaleFactor(parameters.resolutionScale);
+    ImageBufferSkiaSurfaceBackend::context();
 }
 
 ImageBufferSkiaSurfaceBackend::~ImageBufferSkiaSurfaceBackend() = default;
+
+GraphicsContext& ImageBufferSkiaSurfaceBackend::context()
+{
+    if (!m_context) {
+        m_context = makeUnique<GraphicsContextSkia>(*m_surface->getCanvas(), m_contextRenderingMode, purpose());
+        m_context->applyDeviceScaleFactor(resolutionScale());
+    }
+    return *m_context;
+}
+
+// The canvas belongs to the surface, so the next context has to start from its initial state.
+void ImageBufferSkiaSurfaceBackend::releaseGraphicsContext()
+{
+    if (!m_context)
+        return;
+
+    m_context->unwindStateStack();
+    m_context = nullptr;
+
+    auto* canvas = m_surface->getCanvas();
+    canvas->restoreToCount(1);
+    canvas->resetMatrix();
+}
 
 unsigned ImageBufferSkiaSurfaceBackend::bytesPerRow() const
 {

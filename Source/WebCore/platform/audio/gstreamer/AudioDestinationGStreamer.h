@@ -23,6 +23,7 @@
 #include "GRefPtrGStreamer.h"
 #include <wtf/Forward.h>
 #include <wtf/ThreadSafeWeakPtr.h>
+#include <wtf/WorkQueue.h>
 
 namespace WebCore {
 
@@ -43,7 +44,7 @@ public:
     unsigned framesPerBuffer() const final;
     MediaTime outputLatency() const final;
 
-    bool handleMessage(GstMessage*, bool handleLatencyMessage);
+    void handleMessage(GstMessage*);
     void notifyIsPlaying(bool);
 
     const RefPtr<AudioBus>& renderBus() const { return m_renderBus; }
@@ -54,8 +55,8 @@ protected:
 
 private:
     void initializePipeline();
-    void notifyStartupResult(bool);
-    void notifyStopResult(bool);
+    void changeStateAsync(GstState, CompletionHandler<void(bool)>&&);
+    bool changeState(GstState);
 
     const RefPtr<AudioBus> m_renderBus;
 
@@ -63,8 +64,7 @@ private:
     GRefPtr<GstElement> m_pipeline;
     GRefPtr<GstElement> m_src;
     GRefPtr<GstElement> m_audioSink;
-    CompletionHandler<void(bool)> m_startupCompletionHandler;
-    CompletionHandler<void(bool)> m_stopCompletionHandler;
+    const Ref<WorkQueue> m_stateQueue;
 };
 
 } // namespace WebCore

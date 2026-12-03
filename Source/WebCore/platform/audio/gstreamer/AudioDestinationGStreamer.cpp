@@ -132,22 +132,22 @@ unsigned long AudioDestination::maxChannelCount()
 AudioDestinationGStreamer::AudioDestinationGStreamer(const CreationOptions& options)
     : AudioDestination(options)
     , m_renderBus(AudioBus::create(options.numberOfOutputChannels, AudioUtilities::renderQuantumSize, false))
+    , m_stateQueue(WorkQueue::create("WebAudio pipeline state"_s))
 {
 }
 
 AudioDestinationGStreamer::~AudioDestinationGStreamer()
 {
-    auto scopeExit = makeScopeExit([&] {
-        notifyStopResult(true);
-    });
-
     if (!m_pipeline)
         return;
 
     GST_DEBUG_OBJECT(m_pipeline.get(), "Disposing");
     unregisterPipeline(m_pipeline);
     disconnectSimpleBusMessageCallback(m_pipeline.get());
-    gst_element_set_state(m_pipeline.get(), GST_STATE_NULL);
+    // Closing the audio device blocks as well.
+    m_stateQueue->dispatch([pipeline = WTF::move(m_pipeline)] {
+        gst_element_set_state(pipeline.get(), GST_STATE_NULL);
+    });
 }
 
 void AudioDestinationGStreamer::initializePipeline()
@@ -162,7 +162,7 @@ void AudioDestinationGStreamer::initializePipeline()
         RefPtr destination = weakThis.get();
         if (!destination)
             return;
-        destination->handleMessage(message, false);
+        destination->handleMessage(message);
     });
 
     m_src = GST_ELEMENT_CAST(g_object_new(WEBKIT_TYPE_WEB_AUDIO_SRC, nullptr));
@@ -208,24 +208,13 @@ void AudioDestinationGStreamer::initializePipeline()
     if (GST_IS_AUDIO_BASE_SINK(m_audioSink.get()))
         g_object_set(m_audioSink.get(), "buffer-time", audioSinkBufferTime, "slave-method", GST_AUDIO_BASE_SINK_SLAVE_NONE, nullptr);
     else {
-        // Probe platform early on for a working audio output device in autoaudiosink.
+        // Autoaudiosink looks for a working audio output device when the pipeline goes to READY.
         auto nameView = StringView::fromLatin1(GST_OBJECT_NAME(m_audioSink.get()));
         if (nameView.startsWith("autoaudiosink"_s)) {
             g_signal_connect(m_audioSink.get(), "child-added", G_CALLBACK(+[](GstChildProxy*, GObject* object, gchar*, gpointer) {
                 if (GST_IS_AUDIO_BASE_SINK(object))
                     g_object_set(object, "buffer-time", audioSinkBufferTime, "slave-method", GST_AUDIO_BASE_SINK_SLAVE_NONE, nullptr);
             }), nullptr);
-
-            // Autoaudiosink does the real sink detection in the GST_STATE_NULL->READY transition
-            // so it's best to roll it to READY as soon as possible to ensure the underlying platform
-            // audiosink was loaded correctly.
-            GstStateChangeReturn stateChangeReturn = gst_element_set_state(m_audioSink.get(), GST_STATE_READY);
-            if (stateChangeReturn == GST_STATE_CHANGE_FAILURE) {
-                GST_ERROR("Failed to change autoaudiosink element state");
-                gst_element_set_state(m_audioSink.get(), GST_STATE_NULL);
-                m_audioSink = nullptr;
-                return;
-            }
         }
     }
 
@@ -307,124 +296,89 @@ MediaTime AudioDestinationGStreamer::outputLatency() const
     return fromGstClockTime(webkitWebAudioSourceGetOutputLatency(WEBKIT_WEB_AUDIO_SRC(m_src.get())));
 }
 
-bool AudioDestinationGStreamer::handleMessage(GstMessage* message, bool handleLatencyMessage)
+void AudioDestinationGStreamer::handleMessage(GstMessage* message)
 {
-    switch (GST_MESSAGE_TYPE(message)) {
-    case GST_MESSAGE_ERROR:
+    if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
         notifyIsPlaying(false);
-        break;
-    case GST_MESSAGE_LATENCY:
-        if (!handleLatencyMessage)
-            break;
-        gst_element_call_async(m_pipeline.get(), reinterpret_cast<GstElementCallAsyncFunc>(+[](GstElement* pipeline, gpointer) {
-            gst_bin_recalculate_latency(GST_BIN_CAST(pipeline));
-        }), nullptr, nullptr);
-        break;
-    default:
-        break;
-    }
-    return true;
 }
 
 void AudioDestinationGStreamer::start(Function<void(Function<void()>&&)>&& dispatchToRenderThread, CompletionHandler<void(bool)>&& completionHandler)
 {
     if (!m_pipeline)
         initializePipeline();
-    webkitWebAudioSourceSetDispatchToRenderThreadFunction(WEBKIT_WEB_AUDIO_SRC(m_src.get()), WTF::move(dispatchToRenderThread));
+
+    // Opening the audio device can take hundreds of milliseconds, so state changes are done on a
+    // serial queue, in the order they were requested, instead of blocking the main thread.
+    m_stateQueue->dispatch([protectedThis = Ref { *this }, dispatchToRenderThread = WTF::move(dispatchToRenderThread)]() mutable {
+        webkitWebAudioSourceSetDispatchToRenderThreadFunction(WEBKIT_WEB_AUDIO_SRC(protectedThis->m_src.get()), WTF::move(dispatchToRenderThread));
+    });
     startRendering(WTF::move(completionHandler));
+}
+
+void AudioDestinationGStreamer::changeStateAsync(GstState targetState, CompletionHandler<void(bool)>&& completionHandler)
+{
+    m_stateQueue->dispatch([protectedThis = Ref { *this }, targetState, completionHandler = WTF::move(completionHandler)]() mutable {
+        bool success = protectedThis->changeState(targetState);
+        callOnMainThread([protectedThis = WTF::move(protectedThis), targetState, success, completionHandler = WTF::move(completionHandler)]() mutable {
+            if (success)
+                protectedThis->notifyIsPlaying(targetState == GST_STATE_PLAYING);
+            completionHandler(success);
+        });
+    });
+}
+
+bool AudioDestinationGStreamer::changeState(GstState targetState)
+{
+    assertIsCurrent(m_stateQueue.get());
+    constexpr auto timeout = 10 * GST_SECOND;
+
+    GST_DEBUG_OBJECT(m_pipeline.get(), "Setting state to %s", gst_state_get_name(targetState));
+    auto result = gst_element_set_state(m_pipeline.get(), targetState);
+    if (result == GST_STATE_CHANGE_ASYNC)
+        result = gst_element_get_state(m_pipeline.get(), nullptr, nullptr, timeout);
+    GST_DEBUG_OBJECT(m_pipeline.get(), "Result: %s", gst_state_change_return_get_name(result));
+    if (result != GST_STATE_CHANGE_SUCCESS && result != GST_STATE_CHANGE_NO_PREROLL)
+        return false;
+
+    if (targetState == GST_STATE_PLAYING)
+        gst_bin_recalculate_latency(GST_BIN_CAST(m_pipeline.get()));
+    return true;
 }
 
 void AudioDestinationGStreamer::startRendering(CompletionHandler<void(bool)>&& completionHandler)
 {
-    ASSERT(m_audioSink);
     ASSERT(m_pipeline);
-    m_startupCompletionHandler = WTF::move(completionHandler);
     GST_DEBUG_OBJECT(m_pipeline.get(), "Starting audio rendering, sink %s", m_audioSink ? "available" : "not available");
-
-    if (m_isPlaying) {
-        notifyStartupResult(true);
-        return;
-    }
-
     if (!m_audioSink) {
-        notifyStartupResult(false);
+        completionHandler(false);
         return;
     }
-
-    notifyStartupResult(webkitGstSetElementStateSynchronously(m_pipeline.get(), GST_STATE_PLAYING, [weakThis = ThreadSafeWeakPtr { *this }](GstMessage* message) -> bool {
-        RefPtr destination = weakThis.get();
-        if (!destination)
-            return false;
-        return destination->handleMessage(message, true);
-    }));
+    changeStateAsync(GST_STATE_PLAYING, WTF::move(completionHandler));
 }
 
 void AudioDestinationGStreamer::stop(CompletionHandler<void(bool)>&& completionHandler)
 {
     stopRendering(WTF::move(completionHandler));
-    if (m_src)
-        webkitWebAudioSourceSetDispatchToRenderThreadFunction(WEBKIT_WEB_AUDIO_SRC(m_src.get()), nullptr);
+    if (!m_src)
+        return;
+    m_stateQueue->dispatch([protectedThis = Ref { *this }] {
+        webkitWebAudioSourceSetDispatchToRenderThreadFunction(WEBKIT_WEB_AUDIO_SRC(protectedThis->m_src.get()), nullptr);
+    });
 }
 
 void AudioDestinationGStreamer::stopRendering(CompletionHandler<void(bool)>&& completionHandler)
 {
-    m_stopCompletionHandler = WTF::move(completionHandler);
     if (!m_pipeline) {
-        notifyStopResult(true);
+        completionHandler(true);
         return;
     }
 
-    ASSERT(m_audioSink);
     GST_DEBUG_OBJECT(m_pipeline.get(), "Stopping audio rendering, sink %s", m_audioSink ? "available" : "not available");
-
-    if (!m_isPlaying) {
-        GST_DEBUG_OBJECT(m_pipeline.get(), "Already stopped");
-        notifyStopResult(true);
-        return;
-    }
-
     if (!m_audioSink) {
-        notifyStopResult(false);
+        completionHandler(false);
         return;
     }
-
-    notifyStopResult(webkitGstSetElementStateSynchronously(m_pipeline.get(), GST_STATE_READY, [weakThis = ThreadSafeWeakPtr { *this }](GstMessage* message) -> bool {
-        RefPtr destination = weakThis.get();
-        if (!destination)
-            return false;
-        return destination->handleMessage(message, true);
-    }));
-}
-
-void AudioDestinationGStreamer::notifyStartupResult(bool success)
-{
-    if (success)
-        notifyIsPlaying(true);
-
-    callOnMainThreadAndWait([this, completionHandler = WTF::move(m_startupCompletionHandler), success]() mutable {
-#ifdef GST_DISABLE_GST_DEBUG
-        UNUSED_VARIABLE(this);
-#endif
-        GST_DEBUG_OBJECT(m_pipeline.get(), "Has start completion handler: %s", boolForPrinting(!!completionHandler));
-        if (completionHandler)
-            completionHandler(success);
-    });
-}
-
-void AudioDestinationGStreamer::notifyStopResult(bool success)
-{
-    if (success)
-        notifyIsPlaying(false);
-
-    callOnMainThreadAndWait([this, completionHandler = WTF::move(m_stopCompletionHandler), success]() mutable {
-#ifdef GST_DISABLE_GST_DEBUG
-        UNUSED_VARIABLE(this);
-#endif
-        if (m_pipeline)
-            GST_DEBUG_OBJECT(m_pipeline.get(), "Has stop completion handler: %s", boolForPrinting(!!completionHandler));
-        if (completionHandler)
-            completionHandler(success);
-    });
+    changeStateAsync(GST_STATE_READY, WTF::move(completionHandler));
 }
 
 void AudioDestinationGStreamer::notifyIsPlaying(bool isPlaying)

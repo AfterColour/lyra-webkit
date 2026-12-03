@@ -140,6 +140,7 @@ std::unique_ptr<ImageBufferSkiaAcceleratedBackend> ImageBufferSkiaAcceleratedBac
 
 ImageBufferSkiaAcceleratedBackend::ImageBufferSkiaAcceleratedBackend(const ImageBufferParameters& parameters, sk_sp<SkSurface>&& surface)
     : ImageBufferSkiaSurfaceBackend(parameters, WTF::move(surface), RenderingMode::Accelerated)
+    , m_thread(Thread::currentSingleton())
 {
 #if USE(COORDINATED_GRAPHICS)
     // Use a content layer for canvas.
@@ -148,8 +149,26 @@ ImageBufferSkiaAcceleratedBackend::ImageBufferSkiaAcceleratedBackend(const Image
 #endif
 }
 
+static std::atomic<ImageBufferSkiaAcceleratedBackend::SurfaceReleaseDispatcher> s_surfaceReleaseDispatcher;
+
+void ImageBufferSkiaAcceleratedBackend::setSurfaceReleaseDispatcher(SurfaceReleaseDispatcher dispatcher)
+{
+    s_surfaceReleaseDispatcher = dispatcher;
+}
+
 ImageBufferSkiaAcceleratedBackend::~ImageBufferSkiaAcceleratedBackend()
 {
+    if (m_thread.ptr() != &Thread::currentSingleton()) {
+        if (auto dispatcher = s_surfaceReleaseDispatcher.load()) {
+            m_switchableCanvas = nullptr;
+            dispatcher([surface = WTF::move(m_surface)]() mutable {
+                PlatformDisplay::makeSkiaGLContextCurrentIfExists();
+                surface = nullptr;
+            });
+            return;
+        }
+    }
+
     PlatformDisplay::makeSkiaGLContextCurrentIfExists();
 
     // Unwind the surface context's save/restore stack before destruction
@@ -166,6 +185,25 @@ GraphicsContext& ImageBufferSkiaAcceleratedBackend::context()
     return *m_canvasRecordingContext;
 }
 
+void ImageBufferSkiaAcceleratedBackend::releaseGraphicsContext()
+{
+    // Execute what is still recorded or pending before the state it depends on goes away.
+    flushContext();
+
+    if (m_canvasRecordingContext) {
+        m_canvasRecordingContext->unwindStateStack();
+        m_canvasRecordingContext = nullptr;
+        m_switchableCanvas = nullptr;
+        m_hasActiveRecording = false;
+
+        auto* canvas = m_surface->getCanvas();
+        canvas->restoreToCount(1);
+        canvas->resetMatrix();
+    }
+
+    ImageBufferSkiaSurfaceBackend::releaseGraphicsContext();
+}
+
 GrDirectContext* ImageBufferSkiaAcceleratedBackend::grContext() const
 {
     auto* recordingContext = m_surface->recordingContext();
@@ -180,12 +218,12 @@ void ImageBufferSkiaAcceleratedBackend::ensureCanvasRecordingContext()
     // Create a switchable canvas that will delegate to either recording or surface canvas.
     // GraphicsContextSkia holds a reference to this canvas, which never changes - only the
     // target canvas it delegates to changes.
-    lazyInitialize(m_switchableCanvas, makeUnique<SkiaSwitchableCanvas>(size()));
+    m_switchableCanvas = makeUnique<SkiaSwitchableCanvas>(size());
 
     auto* recordingCanvas = m_pictureRecorder.beginRecording(size().width(), size().height());
     m_switchableCanvas->switchToCanvas(recordingCanvas);
 
-    lazyInitialize(m_canvasRecordingContext, makeUnique<GraphicsContextSkia>(static_cast<SkCanvas&>(*m_switchableCanvas), RenderingMode::Accelerated, RenderingPurpose::Canvas));
+    m_canvasRecordingContext = makeUnique<GraphicsContextSkia>(static_cast<SkCanvas&>(*m_switchableCanvas), RenderingMode::Accelerated, RenderingPurpose::Canvas);
     m_canvasRecordingContext->applyDeviceScaleFactor(resolutionScale());
     m_canvasRecordingContext->beginRecording(GraphicsContextSkia::RecordingMode::Canvas);
     m_hasActiveRecording = true;

@@ -51,7 +51,9 @@ public:
 protected:
     ImageBufferSkiaSurfaceBackend(const ImageBufferParameters&, sk_sp<SkSurface>&&, RenderingMode);
 
-    GraphicsContext& context() LIFETIME_BOUND override { return m_context; }
+    GraphicsContext& context() LIFETIME_BOUND override;
+    void releaseGraphicsContext() override;
+    bool hasGraphicsContext() const override { return !!m_context; }
     unsigned bytesPerRow() const final;
     bool canMapBackingStore() const final;
 
@@ -59,7 +61,8 @@ protected:
     void putPixelBuffer(const PixelBufferSourceView&, const IntRect& srcRect, const IntPoint& destPoint, AlphaPremultiplication destFormat) override;
 
     sk_sp<SkSurface> m_surface;
-    GraphicsContextSkia m_context;
+    const RenderingMode m_contextRenderingMode;
+    std::unique_ptr<GraphicsContextSkia> m_context;
 };
 
 } // namespace WebCore

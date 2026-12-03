@@ -490,8 +490,14 @@ void webkitWebAudioSourceSetDestination(WebKitWebAudioSrc* src, const RefPtr<Aud
 
 void webkitWebAudioSourceSetDispatchToRenderThreadFunction(WebKitWebAudioSrc* src, Function<void(Function<void()>&&)>&& function)
 {
-    Locker locker { src->priv->dispatchToRenderThreadLock };
-    src->priv->dispatchToRenderThreadFunction = WTF::move(function);
+    Function<void(Function<void()>&&)> previousFunction;
+    {
+        Locker locker { src->priv->dispatchToRenderThreadLock };
+        previousFunction = std::exchange(src->priv->dispatchToRenderThreadFunction, WTF::move(function));
+    }
+    // It may hold the last reference to the AudioWorklet's proxy.
+    if (previousFunction)
+        callOnMainThread([previousFunction = WTF::move(previousFunction)] { });
 }
 
 void webkitWebAudioSourceSetSilent(WebKitWebAudioSrc* src, bool isSilent)

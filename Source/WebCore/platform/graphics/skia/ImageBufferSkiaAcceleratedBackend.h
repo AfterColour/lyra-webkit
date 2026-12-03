@@ -33,7 +33,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkPictureRecorder.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
+#include <wtf/Function.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/Threading.h>
 
 class GrDirectContext;
 
@@ -51,12 +53,19 @@ public:
     static std::unique_ptr<ImageBufferSkiaAcceleratedBackend> create(const ImageBufferParameters&, const ImageBufferCreationContext&, sk_sp<SkSurface>&&);
     WEBCORE_EXPORT ~ImageBufferSkiaAcceleratedBackend();
 
+    // A buffer in flight between rendering backends can be dropped on any thread, but its surface
+    // may only be released on the thread of its GrContext.
+    using SurfaceReleaseDispatcher = void (*)(Function<void()>&&);
+    WEBCORE_EXPORT static void setSurfaceReleaseDispatcher(SurfaceReleaseDispatcher);
+
     RenderingMode renderingMode() const final { return RenderingMode::Accelerated; }
 
 private:
     ImageBufferSkiaAcceleratedBackend(const ImageBufferParameters&, sk_sp<SkSurface>&&);
 
     GraphicsContext& context() final;
+    void releaseGraphicsContext() final;
+    bool hasGraphicsContext() const final { return m_canvasRecordingContext || ImageBufferSkiaSurfaceBackend::hasGraphicsContext(); }
     void flushContext() final;
     void prepareForDisplay() final;
 
@@ -76,10 +85,11 @@ private:
     const RefPtr<GraphicsLayerContentsDisplayDelegate> m_layerContentsDisplayDelegate;
 #endif
 
+    const Ref<Thread> m_thread;
     bool m_hasActiveRecording : 1 { false };
     SkPictureRecorder m_pictureRecorder;
-    const std::unique_ptr<SkiaSwitchableCanvas> m_switchableCanvas;
-    const std::unique_ptr<GraphicsContextSkia> m_canvasRecordingContext;
+    std::unique_ptr<SkiaSwitchableCanvas> m_switchableCanvas;
+    std::unique_ptr<GraphicsContextSkia> m_canvasRecordingContext;
 };
 
 } // namespace WebCore

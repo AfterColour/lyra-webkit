@@ -38,6 +38,12 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
+#if OS(WINDOWS)
+#include <audioclient.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
+#endif
+
 namespace WebCore {
 
 // The audio sink buffer time (in microseconds). It is used to compute the
@@ -59,6 +65,35 @@ static void initializeAudioDestinationDebugCategory()
     });
 }
 
+#if OS(WINDOWS)
+// The channels of the default output device's mix format. The device monitor below probes every
+// audio device and takes hundreds of milliseconds (seconds when cold) on the main thread; WASAPI
+// answers in a few. Returns 0 if it cannot tell.
+static int defaultOutputDeviceChannels()
+{
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    auto uninitialize = makeScopeExit([init] {
+        if (SUCCEEDED(init))
+            CoUninitialize();
+    });
+    Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
+        return 0;
+    Microsoft::WRL::ComPtr<IMMDevice> device;
+    if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)))
+        return 0;
+    Microsoft::WRL::ComPtr<IAudioClient> client;
+    if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf()))))
+        return 0;
+    WAVEFORMATEX* format = nullptr;
+    if (FAILED(client->GetMixFormat(&format)) || !format)
+        return 0;
+    const int channels = format->nChannels;
+    CoTaskMemFree(format);
+    return channels;
+}
+#endif
+
 static unsigned long maximumNumberOfOutputChannels()
 {
     initializeAudioDestinationDebugCategory();
@@ -74,6 +109,12 @@ static unsigned long maximumNumberOfOutputChannels()
             }
         }
 
+#if OS(WINDOWS)
+        if ((count = defaultOutputDeviceChannels()) > 0) {
+            GST_DEBUG("maximumNumberOfOutputChannels: %d (default device mix format)", count);
+            return;
+        }
+#endif
         GRefPtr monitor = adoptGRef(gst_device_monitor_new());
         GRefPtr caps = adoptGRef(gst_caps_new_empty_simple("audio/x-raw"));
         gst_device_monitor_add_filter(monitor.get(), "Audio/Sink", caps.get());

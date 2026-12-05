@@ -233,10 +233,14 @@ static SkSamplingOptions toSkSamplingOptions(InterpolationQuality quality)
     switch (quality) {
     case InterpolationQuality::DoNotInterpolate:
         return SkSamplingOptions(SkFilterMode::kNearest, SkMipmapMode::kNone);
+    // Without mipmaps, bilinear sampling skips source pixels once an image is drawn at less than
+    // half its size, so photos and thumbnails come out jagged and fine patterns turn into moire.
+    // Mipmaps only change downscaled draws; Skia builds them once per image and caches them. The
+    // nearest level (as Chrome does) keeps images drawn at 70-100% of their size as sharp as before.
     case InterpolationQuality::Low:
     case InterpolationQuality::Medium:
     case InterpolationQuality::Default:
-        return SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone);
+        return SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNearest);
     case InterpolationQuality::High:
         return SkSamplingOptions(SkCubicResampler::CatmullRom());
     }
@@ -327,6 +331,12 @@ void GraphicsContextSkia::drawNativeImage(const NativeImage& nativeImage, const 
     // This is the image we have to pass on to m_canvas.drawImageRect(...) below.
     auto* imageForDrawing = imageInThisThread.get();
     auto samplingOptions = toSkSamplingOptions(imageInterpolationQualityForOptions(options));
+
+    // SkCanvas drops mipmaps from strict draws, so every downscaled image lost them. When the whole
+    // image is drawn there is nothing outside the source rect to bleed in: the fast constraint
+    // clamps the same way and keeps the mipmaps.
+    if (clampingConstraint == SkCanvas::kStrict_SrcRectConstraint && normalizedSrcRect.contains(FloatRect { { }, nativeImage.size() }))
+        clampingConstraint = SkCanvas::kFast_SrcRectConstraint;
 
     if (hasDropShadow()) {
         inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {

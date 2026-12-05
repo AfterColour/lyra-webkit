@@ -37,10 +37,12 @@
 #include "ResourceError.h"
 #include "SharedBuffer.h"
 #include <wtf/CrossThreadCopier.h>
+#include <wtf/FileSystem.h>
 #include <wtf/Language.h>
 #include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 namespace WebCore {
 
@@ -194,6 +196,8 @@ CURL* CurlRequest::setupTransfer()
     m_curlHandle->setURL(m_request.url(), m_localhostAlias);
 
     m_curlHandle->appendRequestHeaders(httpHeaderFields);
+    if (!m_fileRange.isEmpty())
+        curl_easy_setopt(m_curlHandle->handle(), CURLOPT_RANGE, makeUTF8CString(m_fileRange).legacyCStringPointer());
 
     const auto& method = m_request.httpMethod();
     if (method == "GET"_s)
@@ -590,12 +594,41 @@ void CurlRequest::invokeDidReceiveResponseForFile(const URL& url)
     // Determine the MIME type based on the path.
     auto mimeType = MIMETypeRegistry::mimeTypeForPath(url.path().toString());
 
+    // The size, and the part asked for with a Range header ("bytes=first-" or "bytes=first-last"),
+    // as an HTTP server would answer: media players need them to seek.
+    Vector<String> headers { makeString("Content-Type: "_s, mimeType) };
+    int statusCode = 200;
+    long long length = 0;
+    if (auto size = FileSystem::fileSize(url.fileSystemPath())) {
+        headers.append("Accept-Ranges: bytes"_s);
+        std::optional<uint64_t> first, last;
+        auto range = m_request.httpHeaderField(HTTPHeaderName::Range);
+        if (range.startsWith("bytes="_s) && range.find(',') == notFound) {
+            auto spec = StringView(range).substring(6);
+            if (auto dash = spec.find('-'); dash != notFound && dash) {
+                first = parseInteger<uint64_t>(spec.left(dash));
+                auto end = spec.substring(dash + 1);
+                last = end.isEmpty() ? std::optional<uint64_t>(*size ? *size - 1 : 0) : parseInteger<uint64_t>(end);
+            }
+        }
+        if (first && last && *first < *size && *first <= *last) {
+            last = std::min<uint64_t>(*last, *size - 1);
+            statusCode = 206;
+            m_fileRange = makeString(*first, '-', *last);
+            headers.append(makeString("Content-Range: bytes "_s, *first, '-', *last, '/', *size));
+            length = *last - *first + 1;
+        } else
+            length = *size;
+        headers.append(makeString("Content-Length: "_s, length));
+    }
+
     // DidReceiveResponse must not be called immediately
-    runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }, url = crossThreadCopy(url), mimeType = crossThreadCopy(WTF::move(mimeType))]() mutable {
+    runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }, url = crossThreadCopy(url), headers = crossThreadCopy(WTF::move(headers)), statusCode, length]() mutable {
         CurlResponse response;
         response.url = WTF::move(url);
-        response.statusCode = 200;
-        response.headers.append(makeString("Content-Type: "_s, mimeType));
+        response.statusCode = statusCode;
+        response.headers = WTF::move(headers);
+        response.expectedContentLength = length;
 
         invokeDidReceiveResponse(response, [this] {
             startWithJobManager();

@@ -154,6 +154,7 @@ private:
     std::unique_ptr<CurlMultipartHandle> m_multipartHandle;
 
     CurlResponse m_response;
+    String m_fileRange; // "first-last" of a file: URL asked for with a Range header
     bool m_didStartTransfer { false };
     bool m_didReceiveResponse { false };
     bool m_didNotifyResponse { false };

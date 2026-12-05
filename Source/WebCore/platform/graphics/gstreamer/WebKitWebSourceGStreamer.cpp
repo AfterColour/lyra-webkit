@@ -871,6 +871,11 @@ static gboolean webKitWebSrcUnLockStop(GstBaseSrc* baseSrc)
 
 static bool urlHasSupportedProtocol(const URL& url)
 {
+#if OS(WINDOWS)
+    // Local files too: the sandboxed web process cannot open them itself (see webKitWebSrcGetProtocols).
+    if (url.isValid() && url.protocolIsFile())
+        return true;
+#endif
     return url.isValid() && url.protocolIsInHTTPFamilyOrBlob();
 }
 
@@ -883,7 +888,13 @@ static GstURIType webKitWebSrcUriGetType(GType)
 
 const gchar* const* webKitWebSrcGetProtocols(GType)
 {
+#if OS(WINDOWS)
+    // On Windows the web process runs in an AppContainer and cannot open local files, so file:
+    // URLs are loaded through the network process here instead of by filesrc.
+    static std::array<const char*, 5> protocols { "http", "https", "blob", "file" };
+#else
     static std::array<const char*, 4> protocols { "http", "https", "blob" };
+#endif
     return protocols.data();
 }
 

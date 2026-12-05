@@ -1302,6 +1302,19 @@ bool TextureMapperLayer::descendantsOrSelfHaveRunningAnimations() const
         });
 }
 
+std::optional<FloatRect> TextureMapperLayer::rootSurfaceRectForBackingStoreRect(const FloatRect& rect, const FloatSize& backingStoreSize) const
+{
+    for (auto* layer = this; layer; layer = layer->m_parent) {
+        auto& state = layer->m_state;
+        if (layer->isFlattened() || layer->m_effectTarget || state.preserves3D || state.maskLayer || state.replicaLayer || state.backdropLayer || !state.filters.isEmpty())
+            return std::nullopt;
+    }
+    if (backingStoreSize.isEmpty() || !m_layerTransforms.combined.isAffine())
+        return std::nullopt;
+    auto toLayer = TransformationMatrix::rectToRect({ { }, backingStoreSize }, layerRect());
+    return (m_layerTransforms.combined * toLayer).mapRect(rect);
+}
+
 bool TextureMapperLayer::applyAnimationsRecursively(MonotonicTime time)
 {
     bool hasRunningAnimations = syncAnimations(time);

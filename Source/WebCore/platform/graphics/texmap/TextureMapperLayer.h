@@ -106,6 +106,12 @@ public:
     bool syncAnimations(MonotonicTime);
     WEBCORE_EXPORT bool descendantsOrSelfHaveRunningAnimations() const;
 
+    // Lyra: where a rect of this layer's backing store (sized backingStoreSize) was drawn in the
+    // root surface by the last paint, for repainting only what changed. Null when the layer is not
+    // drawn straight into the root surface with a 2D transform (3D rendering context, flattened,
+    // inside a mask, replica or filter, which can spread the change past the rect).
+    WEBCORE_EXPORT std::optional<FloatRect> rootSurfaceRectForBackingStoreRect(const FloatRect&, const FloatSize& backingStoreSize) const;
+
     WEBCORE_EXPORT void prepareForPainting(TextureMapper&);
     WEBCORE_EXPORT void paint(TextureMapper&);
 

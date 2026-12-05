@@ -33,6 +33,7 @@
 #include <epoxy/egl.h>
 #else
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #endif
 #include <windows.h>
 #include <WebCore/PlatformDisplay.h>
@@ -91,6 +92,23 @@ void WCSceneContext::fitSwapChainToWindow(int contentHeight)
 void WCSceneContext::swapBuffers()
 {
     m_glContext->swapBuffers();
+}
+
+bool WCSceneContext::presentRect(const WebCore::IntRect& rect, int height)
+{
+    static auto postSubBuffer = reinterpret_cast<PFNEGLPOSTSUBBUFFERNVPROC>(eglGetProcAddress("eglPostSubBufferNV"));
+    if (!postSubBuffer || !m_glContext)
+        return false;
+    // EGL counts y from the bottom.
+    return postSubBuffer(eglGetCurrentDisplay(), eglGetCurrentSurface(EGL_DRAW), rect.x(), height - rect.maxY(), rect.width(), rect.height());
+}
+
+WebCore::IntSize WCSceneContext::clientSize() const
+{
+    RECT client;
+    if (!GetClientRect(reinterpret_cast<HWND>(m_nativeWindow), &client))
+        return { };
+    return { client.right - client.left, client.bottom - client.top };
 }
 
 } // namespace WebKit

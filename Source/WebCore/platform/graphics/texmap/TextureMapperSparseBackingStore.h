@@ -53,6 +53,10 @@ public:
     WEBCORE_EXPORT void updateContentsFromTexture(const TileIndex&, unsigned textureID, const IntRect& dirtyRect);
     WEBCORE_EXPORT void removeTile(const TileIndex&);
 
+    // Lyra: placeholders or tile fade-ins are (or may soon be) drawn, which change over time
+    // without a tile update.
+    bool hasTransientContent() const { return !m_missingSince.isEmpty() || !m_placeholderShown.isEmpty() || !m_fadeStart.isEmpty(); }
+
     // Lyra: tiles the web process has not painted yet (a fast scroll outran it) show a softly
     // pulsing placeholder, and a tile that arrives where a placeholder was shown fades in. After
     // painting a scene, this returns how soon it should be painted again to animate them (zero

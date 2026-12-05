@@ -96,7 +96,20 @@ private:
     void scheduleAnimationFrameIfNeeded();
     uint64_t m_sceneID { 0 };
     WebCore::Color m_backgroundColor { WebCore::Color::white };
-    void clearToBackground();
+    void clearToBackground(std::optional<WebCore::IntRect> = std::nullopt);
+
+    // Lyra: repaint and present only what changed. When an update only brings new tile contents
+    // for layers drawn straight into the window, the frame is drawn inside the bounds of those
+    // tiles and presented as a dirty rect; the rest of the window keeps the previous frame. Any
+    // other change (layers added, moved or restyled, animations, scrolling, video, effects that
+    // read or spread pixels, a new window size) repaints the whole window as before.
+    // MYBROWSER_DISABLE_PARTIAL_PRESENT=1 always repaints everything; MYBROWSER_SHOW_DAMAGE=1
+    // tints each partial repaint.
+    std::optional<WebCore::FloatRect> damageForUpdate(const WCUpdateInfo&);
+    bool canPresentPartially() const;
+    void didPresentWholeWindow();
+    WebCore::IntSize m_presentedViewport;
+    WebCore::IntSize m_presentedClientSize;
 
     bool applyScrollingLayerUpdate(Layer&, uint64_t sequence, const WCScrollingLayerUpdate&);
     bool ownsWindow() const;

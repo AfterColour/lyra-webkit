@@ -27,6 +27,7 @@
 
 #if USE(GRAPHICS_LAYER_WC)
 
+#include <WebCore/IntRect.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebCore {
@@ -45,6 +46,13 @@ public:
     bool makeContextCurrent();
     std::unique_ptr<WebCore::TextureMapper> createTextureMapper();
     void swapBuffers();
+    // Lyra: presents only `rect` (window coordinates, top-left origin; the window is `height`
+    // pixels high). The rest of the window keeps the previous frame: ANGLE draws into one
+    // offscreen texture that it keeps between frames, copies the rect to the swap chain and
+    // presents it as a dirty rect, so DWM recomposes only that part. False if not supported.
+    bool presentRect(const WebCore::IntRect&, int height);
+    // The window's client size, which the swap chain follows.
+    WebCore::IntSize clientSize() const;
     // Lyra: ANGLE gives the window's swap chain a new size only after a frame was presented, so
     // the first frame after a resize is shown at the old size (a stale strip where the window
     // grew). With the context current, resize it now when the window already has the height of

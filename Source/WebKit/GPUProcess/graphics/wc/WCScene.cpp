@@ -38,6 +38,7 @@
 #include "WCTileTextureRegistry.h"
 #include "WCUpdateInfo.h"
 #include <WebCore/BitmapTexturePool.h>
+#include <WebCore/FloatRoundedRect.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/ShareableBitmap.h>
 #include <WebCore/TextureMapper.h>
@@ -136,6 +137,11 @@ public:
     uint64_t scrollingSequence { 0 };
     WebCore::FloatPoint position;
     WebCore::FloatPoint boundsOrigin;
+
+    // Lyra: for partial repaints (WCScene::damageForUpdate).
+    WebCore::IntSize backingStoreSize;
+    WebCore::Color backgroundColor; // shown while the layer has no backing store
+    bool hasBackdropFilters { false };
 };
 
 // Scenes alive on the scene thread, for recomposites dispatched to it (a scene is destroyed by a
@@ -181,6 +187,9 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
     if (!m_context->makeContextCurrent())
         return std::nullopt;
     m_textureMapper->releaseUnusedTexturesNow();
+
+    // Before the update changes the layers: the damage is mapped with the last frame's geometry.
+    auto damage = damageForUpdate(update);
 
     for (auto id : update.addedLayers) {
         auto layer = makeUnique<Layer>(*this);
@@ -255,6 +264,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                 }
                 auto& backingStore = *layer->backingStore;
                 backingStore.setSize(layerUpdate.background.backingStoreSize);
+                layer->backingStoreSize = layerUpdate.background.backingStoreSize;
                 for (auto& tileUpdate : layerUpdate.background.tileUpdates) {
                     if (tileUpdate.willRemove)
                         backingStore.removeTile(tileUpdate.index);
@@ -284,8 +294,10 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                 }
             } else {
                 layer->texmapLayer->setBackgroundColor(layerUpdate.background.color);
+                layer->backgroundColor = layerUpdate.background.color;
                 layer->texmapLayer->setBackingStore(nullptr);
                 layer->backingStore = nullptr;
+                layer->backingStoreSize = { };
             }
         }
         if (layerUpdate.changes & WCLayerChange::SolidColor)
@@ -317,6 +329,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
             }
         }
         if (layerUpdate.changes & WCLayerChange::BackdropFilters) {
+            layer->hasBackdropFilters = !layerUpdate.backdropFilters.isEmpty();
             if (layerUpdate.backdropFilters.isEmpty())
                 layer->texmapLayer->setBackdropLayer(nullptr);
             else {
@@ -379,6 +392,33 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
     m_lastViewport = update.viewport;
     m_canRecomposite = !update.remoteContextHostedIdentifier && !m_usesOffscreenRendering;
 
+    // Lyra: things that change the picture without a tile update rule out a partial repaint.
+    if (damage) {
+        if (rootLayer->descendantsOrSelfHaveRunningAnimations())
+            damage = std::nullopt;
+        for (auto& layer : m_layers.values()) {
+            if (!damage)
+                break;
+            if (layer->hasBackdropFilters || layer->hostIdentifier || (layer->backingStore && layer->backingStore->hasTransientContent()))
+                damage = std::nullopt;
+        }
+    }
+    std::optional<WebCore::IntRect> partialRect;
+    if (damage) {
+        WebCore::IntRect viewportRect { { }, update.viewport };
+        auto rect = enclosingIntRect(*damage);
+        // Tiles land on whole device pixels (snapped) and filter their edges: cover that.
+        rect.inflate(2);
+        rect.intersect(viewportRect);
+        if (rect.isEmpty()) {
+            MEDIA_TRACE_TIME("GPU: nothing changed on screen");
+            return std::nullopt;
+        }
+        // Past half of the window a full present costs about the same.
+        if (static_cast<uint64_t>(rect.width()) * rect.height() * 2 <= static_cast<uint64_t>(viewportRect.width()) * viewportRect.height())
+            partialRect = rect;
+    }
+
     WebCore::BitmapTexture* surface = nullptr;
     RefPtr<WebCore::BitmapTexture> texture;
     bool showFPS = true;
@@ -403,13 +443,25 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         if (!update.remoteContextHostedIdentifier) {
             if (update.backgroundColor.isVisible())
                 m_backgroundColor = update.backgroundColor;
-            clearToBackground();
+            clearToBackground(partialRect);
         }
     }
 
     m_needsRecomposite = false; // this frame shows the newest video frames and scroll positions
     m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, surface);
+    if (partialRect)
+        m_textureMapper->beginClip(WebCore::TransformationMatrix(), WebCore::FloatRoundedRect(WebCore::FloatRect(*partialRect)));
     rootLayer->paint(*m_textureMapper);
+    if (partialRect) {
+        static const bool showDamage = [] {
+            const char* v = getenv("MYBROWSER_SHOW_DAMAGE");
+            return v && *v == '1';
+        }();
+        if (showDamage)
+            m_textureMapper->drawSolidColor(WebCore::FloatRect(*partialRect), WebCore::TransformationMatrix(), WebCore::Color(WebCore::SRGBA<uint8_t> { 255, 0, 0, 48 }), true);
+        m_textureMapper->endClip();
+        showFPS = false;
+    }
     if (!m_usesOffscreenRendering && !update.remoteContextHostedIdentifier)
         scheduleAnimationFrameIfNeeded();
     else
@@ -438,8 +490,15 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         }
     } else {
         dumpFrameIfAsked(m_sceneID, update.viewport);
-        MEDIA_TRACE_TIME("GPU: swapBuffers (vsync wait)");
-        m_context->swapBuffers();
+        if (partialRect) {
+            MEDIA_TRACE_TIME("GPU: present dirty rect");
+            if (!m_context->presentRect(*partialRect, update.viewport.height()))
+                m_context->swapBuffers(); // the rest of the buffer still holds the previous frame
+        } else {
+            MEDIA_TRACE_TIME("GPU: swapBuffers (vsync wait)");
+            m_context->swapBuffers();
+            didPresentWholeWindow();
+        }
     }
     return result;
 }
@@ -528,12 +587,75 @@ bool WCScene::requestRecomposite()
 
 // Lyra: the window's buffers keep earlier frames. Where no layer paints (tiles the main thread
 // has not painted yet, after a fast scroll on the scrolling thread) they showed through as smears.
-void WCScene::clearToBackground()
+void WCScene::clearToBackground(std::optional<WebCore::IntRect> rect)
 {
     auto [r, g, b, a] = m_backgroundColor.toColorTypeLossy<WebCore::SRGBA<float>>().resolved();
-    glDisable(GL_SCISSOR_TEST);
+    if (rect) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(rect->x(), m_lastViewport.height() - rect->maxY(), rect->width(), rect->height());
+    } else
+        glDisable(GL_SCISSOR_TEST);
     glClearColor(r, g, b, 1);
     glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+}
+
+bool WCScene::canPresentPartially() const
+{
+    static const bool disabled = [] {
+        const char* v = getenv("MYBROWSER_DISABLE_PARTIAL_PRESENT");
+        return v && *v == '1';
+    }();
+    return !disabled && !m_usesOffscreenRendering && m_context;
+}
+
+void WCScene::didPresentWholeWindow()
+{
+    m_presentedViewport = m_lastViewport;
+    m_presentedClientSize = m_context->clientSize();
+}
+
+std::optional<WebCore::FloatRect> WCScene::damageForUpdate(const WCUpdateInfo& update)
+{
+    if (!canPresentPartially() || update.remoteContextHostedIdentifier)
+        return std::nullopt;
+    // The window must still show this scene's last whole frame, at the same size.
+    if (m_context->activeSceneID != m_sceneID || m_presentedViewport.isEmpty() || m_presentedViewport != update.viewport
+        || m_presentedClientSize != m_context->clientSize() || m_lastRootLayer != update.rootLayer)
+        return std::nullopt;
+    // A video frame or scrolling-thread move is waiting to be shown everywhere.
+    if (m_needsRecomposite || m_pendingScrollingLayerUpdates || m_fpsCounter.isActive())
+        return std::nullopt;
+    if (!update.addedLayers.isEmpty() || !update.removedLayers.isEmpty() || !update.scrollingLayers.isEmpty())
+        return std::nullopt;
+    if (update.backgroundColor.isVisible() && update.backgroundColor != m_backgroundColor)
+        return std::nullopt;
+
+    WebCore::FloatRect damage;
+    for (auto& layerUpdate : update.changedLayers) {
+        auto* layer = m_layers.get(layerUpdate.id);
+        if (!layer)
+            return std::nullopt;
+        if (!(layerUpdate.changes - OptionSet { WCLayerChange::Background, WCLayerChange::RepaintCount }).isEmpty())
+            return std::nullopt;
+        if (!(layerUpdate.changes & WCLayerChange::Background))
+            continue;
+        auto& background = layerUpdate.background;
+        // A layer that draws nothing and keeps its color looks the same.
+        if (!background.hasBackingStore && !layer->backingStore && background.color == layer->backgroundColor)
+            continue;
+        if (!background.hasBackingStore || !layer->backingStore || background.backingStoreSize != layer->backingStoreSize)
+            return std::nullopt;
+        for (auto& tileUpdate : background.tileUpdates) {
+            if (tileUpdate.willRemove)
+                return std::nullopt;
+            auto rect = layer->texmapLayer->rootSurfaceRectForBackingStoreRect(tileUpdate.dirtyRect, layer->backingStoreSize);
+            if (!rect)
+                return std::nullopt;
+            damage.unite(*rect);
+        }
+    }
+    return damage;
 }
 
 bool WCScene::recomposite()
@@ -558,6 +680,7 @@ bool WCScene::recomposite()
     m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
     m_textureMapper->endPainting();
     m_context->swapBuffers();
+    didPresentWholeWindow();
     return true;
 }
 

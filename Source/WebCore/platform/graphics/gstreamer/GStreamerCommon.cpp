@@ -1371,6 +1371,17 @@ bool gstElementFactoryEquals(GstElement* element, ASCIILiteral name)
 
 GstElement* /* (transfer floating) */ createAutoAudioSink(const String& role)
 {
+#if OS(WINDOWS)
+    // autoaudiosink would load every audio sink plugin and open the device with each candidate in
+    // turn until one works: WASAPI is the one it ends up with, and opening it directly saves that
+    // (a few hundred milliseconds on the first start). Without a working device it keeps consuming
+    // buffers, as autoaudiosink's fallback would, so that video still plays.
+    if (auto* wasapiSink = makeGStreamerElement("wasapi2sink"_s)) {
+        g_object_set(wasapiSink, "continue-on-error", TRUE, nullptr);
+        ASSERT(g_object_is_floating(wasapiSink));
+        return wasapiSink;
+    }
+#endif
     auto* audioSink = makeGStreamerElement("autoaudiosink"_s);
     g_signal_connect_data(audioSink, "child-added", G_CALLBACK(+[](GstChildProxy*, GObject* object, gchar*, gpointer userData) {
         auto* role = reinterpret_cast<StringImpl*>(userData);

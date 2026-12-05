@@ -406,6 +406,9 @@ protected:
     mutable bool m_isCachedPositionValid { false };
     mutable MediaTime m_cachedDuration;
     bool m_canFallBackToLastFinishedSeekPosition { false };
+    // Set when a seek finishes, cleared by the first position the sinks report after it. Until
+    // then the seek target is the position (the sinks may still be prerolling the new segment).
+    mutable bool m_awaitingPositionAfterSeek { false };
     bool m_isChangingRate { false };
     bool m_didDownloadFinish { false };
     bool m_didErrorOccur { false };

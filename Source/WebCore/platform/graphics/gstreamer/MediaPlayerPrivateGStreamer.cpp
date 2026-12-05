@@ -1826,9 +1826,12 @@ MediaTime MediaPlayerPrivateGStreamer::playbackPosition() const
     // Cached position is marked as non valid here but we might fail to get a new one so initializing to this as "educated guess".
     MediaTime playbackPosition = m_cachedPosition;
 
-    if (GST_CLOCK_TIME_IS_VALID(gstreamerPosition))
+    // The fallback flag is cleared by every bus message, so it may be gone while the sinks still
+    // preroll after the seek; the cached position is then the one from before the seek.
+    if (GST_CLOCK_TIME_IS_VALID(gstreamerPosition)) {
         playbackPosition = MediaTime(gstreamerPosition, GST_SECOND);
-    else if (m_canFallBackToLastFinishedSeekPosition)
+        m_awaitingPositionAfterSeek = false;
+    } else if (m_canFallBackToLastFinishedSeekPosition || m_awaitingPositionAfterSeek)
         playbackPosition = m_seekTarget.time;
 
     // Avoid exceeding the reported duration even by minuscule amounts.
@@ -3113,6 +3116,7 @@ void MediaPlayerPrivateGStreamer::finishSeek()
         toString(m_seekTarget.time));
 #endif
     m_isSeeking = false;
+    m_awaitingPositionAfterSeek = true;
     invalidateCachedPosition();
     if (m_timeOfOverlappingSeek != m_seekTarget.time && m_timeOfOverlappingSeek.isValid()) {
         if (!prepareSeek(SeekTarget { m_timeOfOverlappingSeek })) {
@@ -3141,8 +3145,9 @@ void MediaPlayerPrivateGStreamer::didPreroll()
     // A flush seek completes on GST_MESSAGE_ASYNC_DONE (re-preroll), which may not be followed by a
     // GST_MESSAGE_STATE_CHANGED reaching updateStates() — the only other place finishSeek() runs.
     // Complete the seek here so its promise resolves. Skip while the seek is still pending (not yet
-    // committed via doSeek()).
-    if (m_isSeeking && !m_isSeekPending)
+    // committed via doSeek()), and while the pipeline still waits for preroll: an ASYNC_DONE posted
+    // before a seek made while playing can arrive after it, when the flush has not prerolled yet.
+    if (m_isSeeking && !m_isSeekPending && !isPipelineWaitingPreroll())
         finishSeek();
 }
 

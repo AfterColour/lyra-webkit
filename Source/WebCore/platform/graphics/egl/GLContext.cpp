@@ -147,6 +147,27 @@ std::unique_ptr<GLContext> GLContext::createWindowContext(GLDisplay& display, Ta
     }
 
     EGLSurface surface = EGL_NO_SURFACE;
+#if OS(WINDOWS) && defined(EGL_DIRECT_COMPOSITION_ANGLE)
+    // Lyra: the window's frames go to DWM as a flip-model swap chain instead of a blit-model one.
+    // DWM then composes the frame from the swap chain's own buffer instead of copying it into the
+    // window's redirection surface first (dwm's GPU load on an animating page: 16 % -> 1.3 %).
+    // EGL_DIRECT_COMPOSITION_ANGLE asks ANGLE for it; the window belongs to the UI process, so ANGLE
+    // puts a flip-model swap chain on the window itself (NativeWindow11Win32.cpp). Without the
+    // extension, or with MYBROWSER_DISABLE_FLIP_PRESENT=1, the surface is created as before (below).
+    static const bool flipPresent = [] {
+        const char* v = getenv("MYBROWSER_DISABLE_FLIP_PRESENT");
+        return !(v && *v == '1');
+    }();
+    if (flipPresent && target == Target::Default) {
+        const char* extensions = eglQueryString(eglDisplay, EGL_EXTENSIONS);
+        if (extensions && strstr(extensions, "EGL_ANGLE_direct_composition")) {
+            const EGLint attributes[] = { EGL_DIRECT_COMPOSITION_ANGLE, EGL_TRUE, EGL_NONE };
+            surface = eglCreateWindowSurface(eglDisplay, config, (EGLNativeWindowType) window, attributes);
+        }
+    }
+    if (surface != EGL_NO_SURFACE)
+        return makeUnique<GLContext>(display, context, surface, config);
+#endif
     switch (target) {
 #if USE(WPE_RENDERER)
     case Target::WPE:

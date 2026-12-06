@@ -56,7 +56,14 @@ HRESULT NativeWindow11Win32::createSwapChain(ID3D11Device *device,
         return E_INVALIDARG;
     }
 
-    if (mDirectComposition)
+    // Lyra: DirectComposition can only target a window of this process. WebKit's GPU process draws
+    // into a window of the UI process, where CreateTargetForHwnd fails with E_ACCESSDENIED; such a
+    // window gets a flip-model swap chain on the window itself instead (below).
+    DWORD windowProcess = 0;
+    GetWindowThreadProcessId(getNativeWindow(), &windowProcess);
+    const bool foreignWindow = windowProcess != GetCurrentProcessId();
+
+    if (mDirectComposition && !foreignWindow)
     {
         HMODULE dcomp = ::GetModuleHandle(TEXT("dcomp.dll"));
         if (!dcomp)
@@ -118,8 +125,9 @@ HRESULT NativeWindow11Win32::createSwapChain(ID3D11Device *device,
         swapChainDesc.BufferCount = 2;
         swapChainDesc.Scaling     = DXGI_SCALING_STRETCH;
         swapChainDesc.SwapEffect  = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        swapChainDesc.AlphaMode =
-            mHasAlpha ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
+        // Lyra: a window's frame is opaque; with the premultiplied mode an alpha-config surface (as
+        // WebKit's) let whatever is behind the visual show through pixels left transparent.
+        swapChainDesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         swapChainDesc.Flags         = 0;
         angle::ComPtr<IDXGISwapChain1> swapChain1;
         HRESULT result =
@@ -136,6 +144,32 @@ HRESULT NativeWindow11Win32::createSwapChain(ID3D11Device *device,
     // Use IDXGIFactory2::CreateSwapChainForHwnd if DXGI 1.2 is available to create a
     // DXGI_SWAP_EFFECT_SEQUENTIAL swap chain.
     angle::ComPtr<IDXGIFactory2> factory2 = angle::DynamicCastComObject<IDXGIFactory2>(factory);
+    if (factory2 != nullptr && mDirectComposition && samples <= 1)
+    {
+        // Lyra: flip model on the window (see foreignWindow above). DWM composes the frame from the
+        // swap chain's buffer instead of copying it into the window's redirection surface first.
+        DXGI_SWAP_CHAIN_DESC1 swapChainDesc = {};
+        swapChainDesc.Width              = width;
+        swapChainDesc.Height             = height;
+        swapChainDesc.Format             = format;
+        swapChainDesc.SampleDesc.Count   = 1;
+        swapChainDesc.BufferUsage =
+            DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT | DXGI_USAGE_BACK_BUFFER;
+        swapChainDesc.BufferCount = 2;
+        swapChainDesc.Scaling     = DXGI_SCALING_STRETCH;
+        swapChainDesc.SwapEffect  = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        swapChainDesc.AlphaMode   = DXGI_ALPHA_MODE_IGNORE;
+        angle::ComPtr<IDXGISwapChain1> swapChain1;
+        HRESULT result = factory2->CreateSwapChainForHwnd(device, getNativeWindow(), &swapChainDesc,
+                                                          nullptr, nullptr, &swapChain1);
+        if (SUCCEEDED(result))
+        {
+            factory2->MakeWindowAssociation(getNativeWindow(), DXGI_MWA_NO_ALT_ENTER);
+            *swapChain = std::move(swapChain1);
+            return result;
+        }
+        // (otherwise the blit model, as before)
+    }
     if (factory2 != nullptr)
     {
         DXGI_SWAP_CHAIN_DESC1 swapChainDesc = {};

@@ -97,6 +97,7 @@ class SwapChain11 final : public SwapChainD3D
     NativeWindow11 *mNativeWindow;  // Handler for the Window that the surface is created for.
 
     bool mFirstSwap;
+    bool mFlipModel = false;  // Lyra: the back buffer alternates, so each present copies the whole frame
     angle::ComPtr<IDXGISwapChain> mSwapChain;
     angle::ComPtr<IDXGISwapChain1> mSwapChain1;
     angle::ComPtr<IDXGIKeyedMutex> mKeyedMutex;

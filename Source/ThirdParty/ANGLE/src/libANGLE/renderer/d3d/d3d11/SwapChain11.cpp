@@ -648,6 +648,11 @@ EGLint SwapChain11::reset(DisplayD3D *displayD3D,
 
         mSwapChain1 = angle::DynamicCastComObject<IDXGISwapChain1>(mSwapChain.Get());
 
+        DXGI_SWAP_CHAIN_DESC swapChainDesc = {};
+        mFlipModel = SUCCEEDED(mSwapChain->GetDesc(&swapChainDesc)) &&
+                     (swapChainDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL ||
+                      swapChainDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD);
+
         angle::ComPtr<ID3D11Texture2D> backbufferTexture;
         hr = mSwapChain->GetBuffer(0, IID_PPV_ARGS(&backbufferTexture));
         ASSERT(SUCCEEDED(hr));
@@ -785,7 +790,11 @@ EGLint SwapChain11::swapRect(DisplayD3D *displayD3D,
 {
     if (mNeedsOffscreenTexture)
     {
-        EGLint result = copyOffscreenToBackbuffer(displayD3D, x, y, width, height);
+        // Lyra: a flip-model back buffer holds the frame before the last one, not the last one, so
+        // copying only the changed rectangle would show old content around it. The whole frame is
+        // copied (one GPU copy); the present below still tells DWM which part changed.
+        EGLint result = mFlipModel ? copyOffscreenToBackbuffer(displayD3D, 0, 0, mWidth, mHeight)
+                                   : copyOffscreenToBackbuffer(displayD3D, x, y, width, height);
         if (result != EGL_SUCCESS)
         {
             return result;

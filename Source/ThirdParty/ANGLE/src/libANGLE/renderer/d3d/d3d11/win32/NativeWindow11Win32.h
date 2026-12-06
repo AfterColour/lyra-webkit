@@ -42,7 +42,7 @@ class NativeWindow11Win32 : public NativeWindow11
 
   private:
     bool mDirectComposition;
-    bool mHasAlpha;
+    [[maybe_unused]] bool mHasAlpha;  // (Lyra: the composition swap chain is always opaque)
     angle::ComPtr<IDCompositionDevice> mDevice;
     angle::ComPtr<IDCompositionTarget> mCompositionTarget;
     angle::ComPtr<IDCompositionVisual> mVisual;

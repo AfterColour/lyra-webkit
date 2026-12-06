@@ -29,8 +29,182 @@
 #include "GLContext.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <windows.h>
+#include <wtf/HexNumber.h>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/SHA1.h>
+#include <wtf/Vector.h>
+#include <wtf/text/StringBuilder.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebCore {
+
+// Lyra: ANGLE compiles the D3D shaders of a program at its first draw, which took 20-50 ms for
+// each program variant the compositor or Skia needed, on every start (visible as hitches while
+// scrolling a busy page). With EGL_ANDROID_blob_cache ANGLE hands each linked program to us and
+// asks for it again on the next link of the same program; it is kept as one file per key in the
+// folder named by WEBKIT_SHADER_CACHE_DIR. Processes that cannot write there just miss the cache.
+namespace ShaderBlobCache {
+
+static constexpr uint64_t maxTotalBytes = 64 * 1024 * 1024;
+
+struct State {
+    Lock lock;
+    String directory;
+    bool initialized { false };
+    uint64_t totalBytes { 0 };
+    // ANGLE asks for an entry's size first and then for its bytes: keep the last one read.
+    Vector<uint8_t> lastKey;
+    Vector<uint8_t> lastValue;
+};
+
+static State& state()
+{
+    static NeverDestroyed<State> state;
+    return state;
+}
+
+static String fileNameForKey(std::span<const uint8_t> key)
+{
+    SHA1 sha1;
+    sha1.addBytes(key);
+    SHA1::Digest digest;
+    sha1.computeHash(digest);
+    StringBuilder name;
+    for (auto byte : digest)
+        name.append(hex(byte, 2, Lowercase));
+    return name.toString();
+}
+
+// Called with the lock held.
+static bool ensureInitialized(State& state)
+{
+    if (state.initialized)
+        return !state.directory.isEmpty();
+    state.initialized = true;
+
+    wchar_t buffer[MAX_PATH];
+    DWORD length = GetEnvironmentVariableW(L"WEBKIT_SHADER_CACHE_DIR", buffer, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        return false;
+    String directory(std::span<const char16_t>(reinterpret_cast<const char16_t*>(buffer), length));
+    CreateDirectoryW(directory.wideCharacters().span().data(), nullptr);
+
+    // Count what is there; past the limit (an old engine's programs pile up), start over.
+    Vector<String> files;
+    uint64_t total = 0;
+    WIN32_FIND_DATAW data;
+    String pattern = makeString(directory, "\\*"_s);
+    HANDLE find = FindFirstFileW(pattern.wideCharacters().span().data(), &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            files.append(String(std::span<const char16_t>(reinterpret_cast<const char16_t*>(data.cFileName), wcslen(data.cFileName))));
+            total += (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+    if (total > maxTotalBytes) {
+        for (auto& file : files)
+            DeleteFileW(makeString(directory, '\\', file).wideCharacters().span().data());
+        total = 0;
+    }
+    state.totalBytes = total;
+    state.directory = WTF::move(directory);
+    return true;
+}
+
+// File layout: key size (4 bytes), key, value.
+static void setBlob(const void* keyData, EGLsizeiANDROID keySize, const void* valueData, EGLsizeiANDROID valueSize)
+{
+    if (keySize <= 0 || valueSize <= 0)
+        return;
+    auto key = std::span(static_cast<const uint8_t*>(keyData), static_cast<size_t>(keySize));
+    auto value = std::span(static_cast<const uint8_t*>(valueData), static_cast<size_t>(valueSize));
+
+    auto& state = ShaderBlobCache::state();
+    Locker locker { state.lock };
+    if (!ensureInitialized(state))
+        return;
+    uint64_t size = sizeof(uint32_t) + key.size() + value.size();
+    if (state.totalBytes + size > maxTotalBytes)
+        return;
+
+    String path = makeString(state.directory, '\\', fileNameForKey(key));
+    String temporaryPath = makeString(path, ".tmp"_s, GetCurrentProcessId());
+    HANDLE file = CreateFileW(temporaryPath.wideCharacters().span().data(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    uint32_t keyLength = key.size();
+    DWORD written = 0;
+    bool ok = WriteFile(file, &keyLength, sizeof(keyLength), &written, nullptr) && written == sizeof(keyLength)
+        && WriteFile(file, key.data(), key.size(), &written, nullptr) && written == key.size()
+        && WriteFile(file, value.data(), value.size(), &written, nullptr) && written == value.size();
+    CloseHandle(file);
+    // Another process may write the same program at the same time: whole files replace each other.
+    if (!ok || !MoveFileExW(temporaryPath.wideCharacters().span().data(), path.wideCharacters().span().data(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(temporaryPath.wideCharacters().span().data());
+        return;
+    }
+    state.totalBytes += size;
+}
+
+static EGLsizeiANDROID getBlob(const void* keyData, EGLsizeiANDROID keySize, void* valueData, EGLsizeiANDROID valueSize)
+{
+    if (keySize <= 0)
+        return 0;
+    auto key = std::span(static_cast<const uint8_t*>(keyData), static_cast<size_t>(keySize));
+
+    auto& state = ShaderBlobCache::state();
+    Locker locker { state.lock };
+    if (!ensureInitialized(state))
+        return 0;
+
+    if (!(state.lastKey.span().size() == key.size() && equalSpans(state.lastKey.span(), key))) {
+        state.lastKey.clear();
+        state.lastValue.clear();
+        String path = makeString(state.directory, '\\', fileNameForKey(key));
+        HANDLE file = CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return 0;
+        LARGE_INTEGER fileSize;
+        Vector<uint8_t> contents;
+        bool ok = GetFileSizeEx(file, &fileSize) && fileSize.QuadPart > static_cast<LONGLONG>(sizeof(uint32_t) + key.size())
+            && fileSize.QuadPart < static_cast<LONGLONG>(maxTotalBytes);
+        if (ok) {
+            contents.grow(static_cast<size_t>(fileSize.QuadPart));
+            DWORD read = 0;
+            ok = ReadFile(file, contents.mutableSpan().data(), contents.size(), &read, nullptr) && read == contents.size();
+        }
+        CloseHandle(file);
+        if (!ok)
+            return 0;
+        uint32_t storedKeySize;
+        memcpy(&storedKeySize, contents.span().data(), sizeof(storedKeySize));
+        if (storedKeySize != key.size() || !equalSpans(contents.span().subspan(sizeof(uint32_t), key.size()), key))
+            return 0;
+        state.lastKey.append(key);
+        state.lastValue.append(contents.span().subspan(sizeof(uint32_t) + key.size()));
+    }
+
+    EGLsizeiANDROID size = state.lastValue.size();
+    if (valueSize >= size && valueData)
+        memcpy(valueData, state.lastValue.span().data(), size);
+    return size;
+}
+
+static void install(EGLDisplay display)
+{
+    if (!GetEnvironmentVariableW(L"WEBKIT_SHADER_CACHE_DIR", nullptr, 0))
+        return;
+    auto setBlobCacheFuncs = reinterpret_cast<PFNEGLSETBLOBCACHEFUNCSANDROIDPROC>(eglGetProcAddress("eglSetBlobCacheFuncsANDROID"));
+    if (setBlobCacheFuncs)
+        setBlobCacheFuncs(display, setBlob, getBlob);
+}
+
+} // namespace ShaderBlobCache
 
 std::unique_ptr<PlatformDisplayWin> PlatformDisplayWin::create()
 {
@@ -47,6 +221,7 @@ std::unique_ptr<PlatformDisplayWin> PlatformDisplayWin::create()
         WTFLogAlways("Could not create EGL display: %s. Aborting...", GLContext::lastErrorString());
         CRASH();
     }
+    ShaderBlobCache::install(glDisplay->eglDisplay());
 
     return std::unique_ptr<PlatformDisplayWin>(new PlatformDisplayWin(glDisplay.releaseNonNull()));
 }

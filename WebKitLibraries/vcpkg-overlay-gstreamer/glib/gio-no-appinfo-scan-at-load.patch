@@ -1,0 +1,12 @@
+--- a/gio/giomodule.c	2026-12-06 10:31:49.984585300 +0000
++++ b/gio/giomodule.c	2026-12-06 10:31:50.245644200 +0000
+@@ -1137,7 +1137,8 @@
+   if (fdwReason == DLL_PROCESS_ATTACH)
+     {
+       gio_dll = hinstDLL;
+-      gio_win32_appinfo_init (FALSE);
++      /* Lyra/WebKit: no registry scan of every file and URL association at load. It cost
++       * every process ~2 s of CPU at start-up; the AppInfo functions initialize on demand. */
+     }
+ 
+   return TRUE;

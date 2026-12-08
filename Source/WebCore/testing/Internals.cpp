@@ -330,6 +330,7 @@
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URLHelpers.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/WeakPtr.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
@@ -451,6 +452,7 @@
 #include "FontCacheCoreText.h"
 #include "SystemBattery.h"
 #include "VP9UtilitiesCocoa.h"
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cf/CoreTextSPI.h>
 #include <wtf/darwin/DarwinExtras.h>
 #endif
@@ -838,7 +840,7 @@ void Internals::resetToConsistentState(Page& page)
     LocalDOMWindow::overrideTransientActivationDurationForTesting(std::nullopt);
 
 #if PLATFORM(IOS) || PLATFORM(VISION)
-    WebCore::setContentSizeCategory(kCTFontContentSizeCategoryL);
+    WebCore::setContentSizeCategory(PAL::kCTFontContentSizeCategoryL);
 #endif
 #if HAVE(TEXT_SCALE_FACTOR)
     WebCore::setTextScaleFactor(std::nullopt);
@@ -3949,7 +3951,7 @@ String Internals::viewTransitionOldCaptureState(Document& document, const AtomSt
     RefPtr viewTransition = document.activeViewTransition();
     if (!viewTransition)
         return "none"_s;
-    auto* capturedElement = viewTransition->namedElements().find(name);
+    auto* capturedElement = viewTransition->namedElements().get(name);
     if (!capturedElement)
         return "none"_s;
     if (capturedElement->oldDisplayOnlyImage)
@@ -3981,6 +3983,10 @@ ExceptionOr<uint64_t> Internals::layerIDForElement(Element& element, LayerType l
         return graphicsLayer->primaryLayerID() ? graphicsLayer->primaryLayerID()->object().toUInt64() : 0;
     case LayerType::Backdrop:
         return graphicsLayer->backdropLayerID() ? graphicsLayer->backdropLayerID()->object().toUInt64() : 0;
+    case LayerType::CanvasContents: {
+        auto layerID = graphicsLayer->contentsLayerIDForCanvas();
+        return layerID ? layerID->object().toUInt64() : 0;
+    }
     default:
         ASSERT_NOT_REACHED();
         return 0;
@@ -4610,7 +4616,7 @@ ExceptionOr<void> Internals::setViewExposedRect(float x, float y, float width, f
     if (!document || !document->view())
         return Exception { ExceptionCode::InvalidAccessError };
 
-    protect(document->view())->setViewExposedRect(FloatRect(x, y, width, height));
+    protect(document->view())->setViewExposedRect(inViewSpace(FloatRect(x, y, width, height)));
     return { };
 }
 
@@ -5739,6 +5745,11 @@ MockCaptionDisplaySettingsClientCallback* Internals::mockCaptionDisplaySettingsC
 RefPtr<MediaControlsHost> Internals::controlsHostForMediaElement(HTMLMediaElement& mediaElement)
 {
     return mediaElement.mediaControlsHost();
+}
+
+void Internals::setProjectionViewportSizeForVideoElement(HTMLVideoElement& videoElement, double width, double height)
+{
+    videoElement.setProjectionViewportSize({ static_cast<float>(width), static_cast<float>(height) });
 }
 #endif
 
@@ -6894,28 +6905,28 @@ ExceptionOr<String> Internals::pathStringWithShrinkWrappedRects(const Vector<dou
     for (unsigned i = 0; i < rectComponents.size(); i += 4)
         rects.append(FloatRect(rectComponents[i], rectComponents[i + 1], rectComponents[i + 2], rectComponents[i + 3]));
 
-    SVGPathStringBuilder builder;
+    auto builder = makeUniqueRef<SVGPathStringBuilder>();
     PathUtilities::pathWithShrinkWrappedRects(rects, radius).applyElements([&builder](const PathElement& element) {
         switch (element.type) {
         case PathElement::Type::MoveToPoint:
-            builder.moveTo(element.points[0], false, AbsoluteCoordinates);
+            builder->moveTo(element.points[0], false, AbsoluteCoordinates);
             return;
         case PathElement::Type::AddLineToPoint:
-            builder.lineTo(element.points[0], AbsoluteCoordinates);
+            builder->lineTo(element.points[0], AbsoluteCoordinates);
             return;
         case PathElement::Type::AddQuadCurveToPoint:
-            builder.curveToQuadratic(element.points[0], element.points[1], AbsoluteCoordinates);
+            builder->curveToQuadratic(element.points[0], element.points[1], AbsoluteCoordinates);
             return;
         case PathElement::Type::AddCurveToPoint:
-            builder.curveToCubic(element.points[0], element.points[1], element.points[2], AbsoluteCoordinates);
+            builder->curveToCubic(element.points[0], element.points[1], element.points[2], AbsoluteCoordinates);
             return;
         case PathElement::Type::CloseSubpath:
-            builder.closePath();
+            builder->closePath();
             return;
         }
         ASSERT_NOT_REACHED();
     });
-    return builder.result();
+    return builder->result();
 }
 
 void Internals::systemBeep()
@@ -7050,13 +7061,13 @@ void Internals::setTrackingPreventionEnabled(bool enable)
     DeprecatedGlobalSettings::setTrackingPreventionEnabled(enable);
 }
 
-bool Internals::isPrevalentDomainScriptOnStack() const
+bool Internals::isThirdPartyScriptOnStack() const
 {
     RefPtr document = contextDocument();
     if (!document)
         return false;
     Ref vm = document->vm();
-    return JSC::isPrevalentDomainTaintedCodeOnStack(vm, vm->topCallFrame);
+    return JSC::isThirdPartyTaintedCodeOnStack(vm, vm->topCallFrame);
 }
 
 String Internals::composedTreeAsText(Node& node)
@@ -8371,7 +8382,20 @@ void Internals::setCookie(CookieData&& cookieData)
     if (!page)
         return;
 
-    page->cookieJar().setRawCookie(*document, CookieData::toCookie(WTF::move(cookieData)), ShouldPartitionCookie::No);
+    page->cookieJar().setRawCookie(*document, document->cookieURL(), CookieData::toCookie(WTF::move(cookieData)), ShouldPartitionCookie::No);
+}
+
+void Internals::deleteCookie(const String& cookieName)
+{
+    RefPtr document = contextDocument();
+    if (!document)
+        return;
+
+    RefPtr page = document->page();
+    if (!page)
+        return;
+
+    page->cookieJar().deleteCookie(*document, document->cookieURL(), cookieName, [] { });
 }
 
 auto Internals::getCookies() const -> Vector<CookieData>
@@ -8881,7 +8905,7 @@ void Internals::setContentSizeCategory(Internals::ContentSizeCategory category)
     CFStringRef ctCategory = nil;
     switch (category) {
     case Internals::ContentSizeCategory::L:
-        ctCategory = kCTFontContentSizeCategoryL;
+        ctCategory = PAL::kCTFontContentSizeCategoryL;
         break;
     case Internals::ContentSizeCategory::XXXL:
         ctCategory = kCTFontContentSizeCategoryXXXL;
@@ -8978,7 +9002,10 @@ void Internals::loadArtworkImage(String&& url, ArtworkImagePromise&& promise)
         return;
     }
     m_artworkImagePromise = makeUnique<ArtworkImagePromise>(WTF::move(promise));
-    m_artworkLoader = ArtworkImageLoader::create(protect(*contextDocument()), url, [weakThis = WeakPtr { *this }](Image* image) {
+    Ref document = *contextDocument();
+    auto rendition = ImageRenditionOptions::forDocument(document);
+    rendition.setImageURL(document, document->parseURL(url));
+    m_artworkLoader = ArtworkImageLoader::create(document, url, [weakThis = WeakPtr { *this }, rendition = WTF::move(rendition)](Image* image) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -8988,7 +9015,7 @@ void Internals::loadArtworkImage(String&& url, ArtworkImagePromise&& promise)
             return;
 
         auto promise = std::exchange(protectedThis->m_artworkImagePromise, { });
-        RefPtr nativeImage = image ? image->nativeImage(ImageDrawDescriptor { MediaSessionArtworkSizing { }.resolve(image->naturalDimensions()) }) : nullptr;
+        RefPtr nativeImage = image ? image->nativeImage(ImageDrawDescriptor { MediaSessionArtworkSizing { }.resolve(image->naturalDimensions()), rendition }) : nullptr;
         if (!nativeImage) {
             promise->reject(Exception { ExceptionCode::InvalidAccessError, "No image retrieved."_s });
             return;
@@ -9248,11 +9275,11 @@ JSC::JSValue Internals::dumpJSNodeStatistics()
     auto* result = JSC::constructEmptyObject(globalObject);
     auto makeEntry = [&](const Entry& e) {
         auto* obj = JSC::constructEmptyObject(globalObject);
-        obj->putDirect(vm, JSC::Identifier::fromString(vm, "connected"_s), JSC::jsNumber(e.connected));
-        obj->putDirect(vm, JSC::Identifier::fromString(vm, "count"_s), JSC::jsNumber(e.count));
+        obj->putDirect(vm, JSC::Identifiers::connectedAtom(), JSC::jsNumber(e.connected));
+        obj->putDirect(vm, JSC::Identifiers::countAtom(), JSC::jsNumber(e.count));
         return obj;
     };
-    result->putDirect(vm, JSC::Identifier::fromString(vm, "nodes"_s), makeEntry(totals));
+    result->putDirect(vm, JSC::Identifiers::nodesAtom(), makeEntry(totals));
     for (auto& [key, entry] : stats)
         result->putDirect(vm, JSC::Identifier::fromString(vm, key), makeEntry(entry));
 
@@ -9660,7 +9687,7 @@ static void storeNextResults(DOMAsyncIterator& iterator, Vector<JSC::Strong<JSC:
         results.append({ vm.get(), value });
 
         auto scope = DECLARE_THROW_SCOPE(vm);
-        auto done = value.get(globalObject, vm->propertyNames->done);
+        auto done = value.get(globalObject, JSC::Identifiers::doneAtom());
         if (scope.exception()) {
             promise.reject(Exception { ExceptionCode::ExistingExceptionError });
             return;

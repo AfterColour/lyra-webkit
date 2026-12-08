@@ -35,6 +35,7 @@
 #include "EditingInlines.h"
 #include "Editor.h"
 #include "ElementAncestorIteratorInlines.h"
+#include "ElementInlines.h"
 #include "FloatQuad.h"
 #include "FrameSelection.h"
 #include "FrameView.h"
@@ -832,7 +833,7 @@ void RenderObject::collectSelectionGeometries(Vector<SelectionGeometry>& geometr
     }
 
     for (auto& quad : quads)
-        geometries.append(SelectionGeometry(quad, HTMLElement::selectionRenderingBehavior(protect(node())), isHorizontalWritingMode(), view().pageNumberForBlockProgressionOffset(quad.enclosingBoundingBox().x())));
+        geometries.append(SelectionGeometry(quad, HTMLElement::selectionRenderingBehavior(protect(node()).get(), quad), isHorizontalWritingMode(), view().pageNumberForBlockProgressionOffset(quad.enclosingBoundingBox().x())));
 }
 
 IntRect RenderObject::absoluteBoundingBoxRect(bool useTransforms, bool* wasFixed) const
@@ -1702,8 +1703,27 @@ bool RenderObject::shouldUseTransformFromContainer(const RenderElement* containe
     return false;
 }
 
+std::optional<TransformationMatrix> RenderObject::canvasTransform() const
+{
+    if (auto* element = dynamicDowncast<Element>(node()))
+        return element->canvasTransform();
+    return std::nullopt;
+}
+
+std::optional<TransformationMatrix> RenderObject::inverseCanvasTransform() const
+{
+    if (auto canvasTransform = this->canvasTransform())
+        return canvasTransform->inverse();
+    return std::nullopt;
+}
+
+bool RenderObject::hasCanvasTransform() const
+{
+    return canvasTransform().has_value();
+}
+
 // FIXME: Now that it's no longer passed a container maybe this should be renamed?
-void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer, TransformationMatrix& transform) const
+void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer, TransformationMatrix& transform, IncludePerspective includePerspective) const
 {
     transform.makeIdentity();
     transform.translate(offsetInContainer.width(), offsetInContainer.height());
@@ -1714,6 +1734,9 @@ void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer
         if (auto svgTransform = downcast<RenderLayerModelObject>(*this).nominalTransform(); !svgTransform.isIdentity())
             transform.multiply(TransformationMatrix(svgTransform));
     }
+
+    if (includePerspective == IncludePerspective::No)
+        return;
 
     CheckedPtr perspectiveObject = parent();
     if (!perspectiveObject || !perspectiveObject->hasLayer())
@@ -1738,9 +1761,41 @@ void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer
 void RenderObject::pushOntoTransformState(TransformState& transformState, OptionSet<MapCoordinatesMode> mode, const RenderLayerModelObject* repaintContainer, const RenderElement* container, const LayoutSize& offsetInContainer, bool containerSkipped) const
 {
     bool preserve3D = mode.contains(MapCoordinatesMode::UseTransforms) && participatesInPreserve3D();
-    if (mode.contains(MapCoordinatesMode::UseTransforms) && shouldUseTransformFromContainer(container)) {
+    bool useTransformFromContainer = mode.contains(MapCoordinatesMode::UseTransforms) && shouldUseTransformFromContainer(container);
+#if ENABLE(SPATIAL_PORTAL)
+    std::optional<TransformationMatrix> portalProjection;
+    auto includePerspective = IncludePerspective::Yes;
+    if (mode.contains(MapCoordinatesMode::UseTransforms) && container && hasLayer()) {
+        CheckedPtr layer = downcast<RenderLayerModelObject>(*this).layer();
+        CheckedPtr containerLayer = container->enclosingLayer();
+        if (layer) {
+            if (layer->ignoresParentPerspectiveInSpatialPortalScene())
+                includePerspective = IncludePerspective::No;
+            if (containerLayer)
+                portalProjection = layer->hostedPortalContentProjection(*containerLayer);
+        }
+    }
+    if (portalProjection)
+        preserve3D = false;
+#endif
+    if (useTransformFromContainer
+#if ENABLE(SPATIAL_PORTAL)
+        || portalProjection
+#endif
+    ) {
         TransformationMatrix matrix;
-        getTransformFromContainer(offsetInContainer, matrix);
+        if (useTransformFromContainer)
+            getTransformFromContainer(offsetInContainer, matrix
+#if ENABLE(SPATIAL_PORTAL)
+                , includePerspective
+#endif
+            );
+        else
+            matrix.translate(offsetInContainer.width(), offsetInContainer.height());
+#if ENABLE(SPATIAL_PORTAL)
+        if (portalProjection)
+            matrix = *portalProjection * matrix;
+#endif
         transformState.applyTransform(matrix, preserve3D ? TransformState::AccumulateTransform : TransformState::FlattenTransform);
     } else
         transformState.move(offsetInContainer.width(), offsetInContainer.height(), preserve3D ? TransformState::AccumulateTransform : TransformState::FlattenTransform);
@@ -2021,29 +2076,6 @@ VisiblePosition RenderObject::visiblePositionForPoint(const LayoutPoint& point, 
 bool RenderObject::isComposited() const
 {
     return hasLayer() && downcast<RenderLayerModelObject>(*this).layer()->isComposited();
-}
-
-bool RenderObject::hitTest(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestFilter hitTestFilter)
-{
-    bool inside = false;
-    if (hitTestFilter != HitTestFilter::Self) {
-        // First test the foreground layer (lines and inlines).
-        inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::Foreground);
-
-        // Test floats next.
-        if (!inside)
-            inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::Float);
-
-        // Finally test to see if the mouse is in the background (within a child block's background).
-        if (!inside)
-            inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::ChildBlockBackgrounds);
-    }
-
-    // See if the mouse is inside us but not any of our descendants
-    if (hitTestFilter != HitTestFilter::Descendants && !inside)
-        inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::BlockBackground);
-
-    return inside;
 }
 
 Node* RenderObject::nodeForHitTest() const
@@ -2819,6 +2851,23 @@ NODELETE static bool shouldRenderPreviousSelectionOnSeparateLine(RenderObject* p
 
 static std::optional<PlatformLayerIdentifier> primaryLayerID(const RenderObject& renderer)
 {
+#if ENABLE(SPATIAL_PORTAL)
+    if (CheckedPtr enclosingLayer = renderer.enclosingLayer()) {
+        if (CheckedPtr portalLayer = enclosingLayer->enclosingSpatialPortalLayerIfHosted()) {
+            auto* portalBacking = portalLayer->backing();
+            if (!portalBacking)
+                return { };
+            if (RefPtr portalSelectionLayer = portalBacking->portalSelectionLayer())
+                return portalSelectionLayer->primaryLayerID();
+            if (RefPtr foregroundLayer = portalBacking->foregroundLayer())
+                return foregroundLayer->primaryLayerID();
+            if (RefPtr graphicsLayer = portalBacking->graphicsLayer())
+                return graphicsLayer->primaryLayerID();
+            return { };
+        }
+    }
+#endif
+
     CheckedPtr layerRenderer = dynamicDowncast<RenderLayerModelObject>(renderer);
     if (!layerRenderer)
         return { };
@@ -2854,7 +2903,7 @@ auto RenderObject::collectSelectionGeometriesInternal(const SimpleRange& range) 
         if (!renderer)
             continue;
 
-        if (auto layerID = primaryLayerID(*renderer))
+        if (auto layerID = primaryLayerID(*renderer); layerID && !intersectingLayerIDs.contains(*layerID))
             intersectingLayerIDs.append(WTF::move(*layerID));
 
         if (!separateFromPreviousLine)

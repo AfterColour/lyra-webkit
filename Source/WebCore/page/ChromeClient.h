@@ -192,7 +192,6 @@ struct TextEffectData;
 struct ViewportArguments;
 struct WindowFeatures;
 
-enum class ActivityStateForCPUSampling : uint8_t;
 enum class AXLoadingEvent : uint8_t;
 enum class AXNotification : uint8_t;
 enum class AXTextChange : uint8_t;
@@ -584,6 +583,7 @@ public:
 #if ENABLE(VIDEO)
     virtual void setPlayerIdentifierForVideoElement(HTMLVideoElement&) { }
     virtual void enterVideoFullscreenForVideoElement(HTMLVideoElement&, HTMLMediaElementEnums::VideoFullscreenMode, bool standby) { UNUSED_PARAM(standby); }
+    virtual void videoProjectionLayerChanged(HTMLVideoElement&, std::optional<PlatformLayerIdentifier>, bool rendererStopped) { UNUSED_PARAM(rendererStopped); }
     virtual void setUpPlaybackControlsManager(HTMLMediaElement&) { }
     virtual void clearPlaybackControlsManager() { }
     virtual void mediaEngineChanged(HTMLMediaElement&) { }
@@ -715,7 +715,7 @@ public:
 
     virtual std::pair<URL, DidFilterLinkDecoration> applyLinkDecorationFilteringWithResult(const URL& url, LinkDecorationFilteringTrigger) const { return { url, DidFilterLinkDecoration::No }; };
     URL applyLinkDecorationFiltering(const URL& url, LinkDecorationFilteringTrigger trigger) const { return applyLinkDecorationFilteringWithResult(url, trigger).first; }
-    virtual URL allowedQueryParametersForAdvancedPrivacyProtections(const URL& url) const { return url; }
+    virtual URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url) const { return url; }
 
     virtual bool shouldDispatchFakeMouseMoveEvents() const { return true; }
     virtual void dispatchFakeMouseMoveEventInRemoteFrame(FrameIdentifier, const DoublePoint&, const DoublePoint&) { }
@@ -744,7 +744,6 @@ public:
 
     virtual void didInvalidateDocumentMarkerRects() { }
 
-    virtual void reportProcessCPUTime(Seconds, ActivityStateForCPUSampling) { }
     virtual RefPtr<Icon> createIconForFiles(const Vector<String>& /* filenames */) = 0;
 
     virtual void hasStorageAccess(RegistrableDomain&& /*subFrameDomain*/, RegistrableDomain&& /*topFrameDomain*/, LocalFrame&, CompletionHandler<void(bool)>&& completionHandler) { completionHandler(false); }

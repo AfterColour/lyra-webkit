@@ -200,6 +200,8 @@ CURL* CurlRequest::setupTransfer()
         curl_easy_setopt(m_curlHandle->handle(), CURLOPT_RANGE, makeUTF8CString(m_fileRange).legacyCStringPointer());
 
     const auto& method = m_request.httpMethod();
+    if (!isValidHTTPToken(method))
+        return nullptr;
     if (method == "GET"_s)
         m_curlHandle->enableHttpGetRequest();
     else if (method == "POST"_s)

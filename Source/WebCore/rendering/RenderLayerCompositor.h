@@ -333,6 +333,8 @@ public:
 
 #if ENABLE(SPATIAL_PORTAL)
     static bool isSpatialPortal(const RenderObject&);
+    static const RenderLayer* spatialPortalReachableFrom(const RenderLayer&);
+    static const RenderLayer* spatialPortalForPromotedChild(const RenderLayer&);
     static bool isPromotedSpatialPortalChild(const RenderLayer&);
     static RenderLayer* promotedSpatialPortalChildForLayer(RenderLayer&);
 #endif
@@ -454,6 +456,7 @@ private:
     bool updateCompositingPolicy();
     bool canUpdateCompositingPolicy() const;
     void beginWillChangeAreaEstimate();
+    void updateRootBackgroundColorOrTransparency();
     void addToWillChangeAreaEstimate(const LayerOverlapMap&, const RenderLayer&);
     bool willChangeAreaEstimateExceedsBudget();
 

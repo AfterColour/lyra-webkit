@@ -2012,6 +2012,11 @@ void NetworkProcessProxy::getPendingPushMessages(PAL::SessionID sessionID, Compl
     sendWithAsyncReply(Messages::NetworkProcess::GetPendingPushMessages { sessionID }, WTF::move(completionHandler));
 }
 
+void NetworkProcessProxy::getPendingNotificationClicks(PAL::SessionID sessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::NetworkProcess::GetPendingNotificationClicks { sessionID }, WTF::move(completionHandler));
+}
+
 void NetworkProcessProxy::processPushMessage(PAL::SessionID sessionID, const WebPushMessage& pushMessage, CompletionHandler<void(bool wasProcessed, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     bool builtInNotificationsEnabled = false;
@@ -2050,6 +2055,11 @@ void NetworkProcessProxy::processPushMessage(PAL::SessionID sessionID, const Web
         callback(wasProcessed, WTF::move(resultPayload));
     };
     sendWithAsyncReply(Messages::NetworkProcess::ProcessPushMessage { sessionID, pushMessage, permission, builtInNotificationsEnabled }, WTF::move(innerCallback));
+}
+
+void NetworkProcessProxy::showDeclarativePushNotification(PAL::SessionID sessionID, const NotificationData& notificationData, CompletionHandler<void()>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::NetworkProcess::ShowDeclarativePushNotification { sessionID, notificationData }, WTF::move(completionHandler));
 }
 
 void NetworkProcessProxy::processNotificationEvent(const NotificationData& data, NotificationEventType eventType, CompletionHandler<void(bool wasProcessed)>&& callback)

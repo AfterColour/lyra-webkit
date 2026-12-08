@@ -12,6 +12,7 @@
 
 #include <webgpu/webgpu.h>
 
+#include "common/MemoryBuffer.h"
 #include "image_util/loadimage.h"
 #include "libANGLE/renderer/ContextImpl.h"
 #include "libANGLE/renderer/wgpu/DisplayWgpu.h"
@@ -315,12 +316,34 @@ class ContextWgpu : public ContextImpl
     {
         return mDisplay->getFormat(internalFormat);
     }
+    // The render pass begins in the command encoder when it ends. Until then, its commands are kept
+    // in the command buffer, and its descriptor may still change. Everything that records into the
+    // command encoder ends the render pass first (getCurrentCommandEncoder()), so that it comes
+    // after the render pass.
     angle::Result startRenderPass(const webgpu::PackedRenderPassDescriptor &desc);
     angle::Result endRenderPass(webgpu::RenderPassClosureReason closureReason);
 
-    bool hasActiveRenderPass() { return mCurrentRenderPass != nullptr; }
+    bool hasActiveRenderPass() const { return mRenderPassDesc.has_value(); }
+    // The current render pass is the one of the draw framebuffer, which a clear started, and the
+    // next draw continues it instead of starting a new one. Ending the render pass resets this.
+    void setDrawsContinueRenderPass()
+    {
+        ASSERT(hasActiveRenderPass());
+        mDrawsContinueRenderPass = true;
+    }
+    // The descriptor of the current render pass, if a clear started it and it has no command yet,
+    // so that another clear may change its load operations instead of starting a new render pass.
+    // nullptr otherwise.
+    webgpu::PackedRenderPassDescriptor *getRenderPassDescForLoadOpClear()
+    {
+        return mDrawsContinueRenderPass && !mCommandBuffer.hasCommands() ? &mRenderPassDesc.value()
+                                                                         : nullptr;
+    }
 
     angle::Result onFramebufferChange(FramebufferWgpu *framebufferWgpu, gl::Command command);
+    // Updates the state that depends on the flip of the draw framebuffer
+    // (FramebufferWgpu::flipY()), after GL_FRAMEBUFFER_FLIP_Y_MESA changes.
+    void onDrawFramebufferFlipYChange();
 
     angle::Result flush(webgpu::RenderPassClosureReason);
 
@@ -342,12 +365,20 @@ class ContextWgpu : public ContextImpl
     angle::Result getCurrentCommandEncoder(webgpu::RenderPassClosureReason closureReason,
                                            webgpu::CommandEncoderHandle *outHandle);
 
+    // Resizes |buffer| to |size| bytes, or generates GL_OUT_OF_MEMORY. Does nothing when |buffer|
+    // has the size. The contents of the bytes that the resize adds are undefined.
+    angle::Result resizeMemoryBuffer(angle::MemoryBuffer *buffer, size_t size);
+
     // Driver uniforms are managed by ContextWgpu.
     webgpu::BindGroupLayoutHandle getDriverUniformBindGroupLayout()
     {
         ASSERT(mDriverUniformsBindGroupLayout);
         return mDriverUniformsBindGroupLayout;
     }
+
+    // Identifies the commands recorded since the last submission. Changes on each submission to a
+    // value larger than the serials of all contexts so far.
+    uint64_t getUnsubmittedCommandsSerial() const { return mUnsubmittedCommandsSerial; }
 
     webgpu::UtilsWgpu *getUtils() { return &mUtils; }
     webgpu::CommandBuffer &getCommandBuffer() { return mCommandBuffer; }
@@ -448,7 +479,11 @@ class ContextWgpu : public ContextImpl
     DisplayWgpu *mDisplay;
 
     webgpu::CommandEncoderHandle mCurrentCommandEncoder;
-    webgpu::RenderPassEncoderHandle mCurrentRenderPass;
+    // The descriptor of the current render pass, which begins in mCurrentCommandEncoder when it
+    // ends (endRenderPass()).
+    std::optional<webgpu::PackedRenderPassDescriptor> mRenderPassDesc;
+    bool mDrawsContinueRenderPass = false;
+    uint64_t mUnsubmittedCommandsSerial;
 
     webgpu::CommandBuffer mCommandBuffer;
 

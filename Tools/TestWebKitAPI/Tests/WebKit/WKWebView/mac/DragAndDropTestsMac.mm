@@ -440,6 +440,9 @@ TEST(DragAndDropTests, DraggingAttachmentWhenEditingDelegateReplacesAttachments)
     EXPECT_FALSE(NSIsEmptyRect([simulator delegateDefaultDraggingItemFrame]));
 }
 
+// Every operation that DataTransfer.effectAllowed can allow. This is what a page that sets no effectAllowed gets.
+static constexpr NSDragOperation allDragOperations = NSDragOperationCopy | NSDragOperationLink | NSDragOperationGeneric | NSDragOperationPrivate | NSDragOperationMove | NSDragOperationDelete;
+
 TEST(DragAndDropTests, SourceOperationMaskDefaultsWithinApplication)
 {
     RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400)]);
@@ -449,8 +452,40 @@ TEST(DragAndDropTests, SourceOperationMaskDefaultsWithinApplication)
     [simulator runFrom:NSMakePoint(150, 50) to:NSMakePoint(150, 200)];
 
     EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
-    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], NSDragOperationGeneric | NSDragOperationMove | NSDragOperationCopy);
+    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], allDragOperations);
     EXPECT_EQ([simulator delegateSourceOperationMask], [simulator delegateDefaultSourceOperationMask]);
+}
+
+TEST(DragAndDropTests, SourceOperationMaskFollowsEffectAllowed)
+{
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400)]);
+    RetainPtr webView = [simulator webView];
+    [webView synchronouslyLoadHTMLString:@"<body style='margin: 0'><div id='draggable' draggable='true' style='width: 300px; height: 100px'>Drag me</div><script>"
+        "draggable.addEventListener('dragstart', event => { event.dataTransfer.effectAllowed = 'copyLink'; event.dataTransfer.setData('application/x-custom', 'test-data'); });"
+        "document.body.addEventListener('dragover', event => event.preventDefault());"
+        "</script></body>"];
+
+    [simulator runFrom:NSMakePoint(150, 50) to:NSMakePoint(150, 200)];
+
+    EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
+    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], NSDragOperationCopy | NSDragOperationLink);
+    EXPECT_EQ([simulator delegateSourceOperationMask], [simulator delegateDefaultSourceOperationMask]);
+}
+
+TEST(DragAndDropTests, SourceOperationMaskForLinkDragFollowsEffectAllowed)
+{
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400)]);
+    RetainPtr webView = [simulator webView];
+    [webView synchronouslyLoadHTMLString:@"<body style='margin: 0'><a id='link' href='https://webkit.org/' style='display: block; width: 300px; height: 100px'>Drag me</a><script>"
+        "link.addEventListener('dragstart', event => { event.dataTransfer.effectAllowed = 'link'; });"
+        "document.body.addEventListener('dragover', event => event.preventDefault());"
+        "</script></body>"];
+
+    [simulator runFrom:NSMakePoint(150, 50) to:NSMakePoint(150, 200)];
+
+    // Link, image and selection drags allow a generic drop and a copy by default, but not when the page sets effectAllowed.
+    EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
+    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], NSDragOperationLink);
 }
 
 TEST(DragAndDropTests, SourceOperationMaskOutsideApplicationDefaultsToCopy)
@@ -484,7 +519,7 @@ TEST(DragAndDropTests, SourceOperationMaskDelegateOverride)
 
     EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
     EXPECT_EQ(observedContext, NSDraggingContextWithinApplication);
-    EXPECT_EQ(observedDefault, NSDragOperationGeneric | NSDragOperationMove | NSDragOperationCopy);
+    EXPECT_EQ(observedDefault, allDragOperations);
     EXPECT_EQ([simulator delegateSourceOperationMask], NSDragOperationCopy);
 }
 
@@ -886,55 +921,49 @@ TEST(DragAndDropTests, PromisedImageFileNameFromWebContentIsSanitized)
     [webView synchronouslyLoadHTMLString:@R"TESTHTML(
         <!DOCTYPE html>
         <body style="margin: 0;">
-        <img src="icon.png">
-        <script>
-        var sendResult = "not sent";
-
-        function sendPromisedImageData(pasteboardName, imageBase64)
-        {
-            try {
-                const png = Uint8Array.from(atob(imageBase64), c => c.charCodeAt(0));
-                const image = IPC.createSharedMemory(Math.max(png.length, 16384));
-                image.writeBytes(png);
-
-                IPC.sendMessage('UI', IPC.webPageProxyID, IPC.messages.WebPageProxy_SetPromisedDataForImage.name, [
-                    { type: 'String', value: pasteboardName },
-                    // A Ref<SharedBuffer> sent as shared memory, which must be at least a page.
-                    { type: 'uint8_t', value: 0 },
-                    { type: 'bool', value: 1 },
-                    { type: 'SharedMemory', value: image, protection: 'ReadOnly' },
-                    { type: 'String', value: 'public.png' },
-                    { type: 'bool', value: 0 },
-                    { type: 'String', value: '' },
-                    { type: 'String', value: 'zshrc' },
-                    { type: 'String', value: 'title' },
-                    { type: 'String', value: 'https://webkit.org/' },
-                    { type: 'String', value: 'https://webkit.org/' },
-                    { type: 'bool', value: 0 },
-                    { type: 'String', value: '' }
-                ]);
-                sendResult = "sent";
-            } catch (ex) {
-                sendResult = "" + ex;
-            }
-        }
-        </script>
+        <div draggable="true" style="width: 300px; height: 300px; background-color: yellow;">Drag me</div>
         </body>
         )TESTHTML"];
 
-    [simulator runFrom:NSMakePoint(25, 25) to:NSMakePoint(300, 300)];
-
     RetainPtr iconURL = [NSBundle.test_resourcesBundle URLForResource:@"icon" withExtension:@"png"];
     RetainPtr imageBase64 = [[NSData dataWithContentsOfURL:iconURL.get()] base64EncodedStringWithOptions:0];
-    RetainPtr script = [NSString stringWithFormat:@"sendPromisedImageData('%@', '%@'); sendResult", NSPasteboardNameDrag, imageBase64.get()];
 
-    EXPECT_WK_STREQ("sent", [webView stringByEvaluatingJavaScript:script]);
+    // The promised image data is snapshotted when the drag starts, so the message must be sent beforehand. Drag a
+    // non-image element so that the web process does not send its own SetPromisedDataForImage message.
+    // An empty filename with a "png" extension would yield the hidden file name ".png" without sanitization.
+    RetainPtr script = @R"JS(
+        const png = Uint8Array.from(atob(imageBase64), c => c.charCodeAt(0));
+        const image = IPC.createSharedMemory(Math.max(png.length, 16384));
+        image.writeBytes(png);
+        IPC.sendMessage('UI', IPC.webPageProxyID, IPC.messages.WebPageProxy_SetPromisedDataForImage.name, [
+            { type: 'String', value: pasteboardName },
+            // A Ref<SharedBuffer> sent as shared memory, which must be at least a page.
+            { type: 'uint8_t', value: 0 },
+            { type: 'bool', value: 1 },
+            { type: 'SharedMemory', value: image, protection: 'ReadOnly' },
+            { type: 'String', value: 'public.png' },
+            { type: 'bool', value: 0 },
+            { type: 'String', value: '' },
+            { type: 'String', value: 'png' },
+            { type: 'String', value: 'title' },
+            { type: 'String', value: 'https://webkit.org/' },
+            { type: 'String', value: 'https://webkit.org/' },
+            { type: 'bool', value: 0 },
+            { type: 'String', value: '' },
+        ]);
+    )JS";
+
+    NSError *error = nil;
+    [webView objectByCallingAsyncFunction:script withArguments:@{ @"pasteboardName": NSPasteboardNameDrag, @"imageBase64": imageBase64.get() } error:&error];
+    EXPECT_NULL(error);
+
+    [simulator runFrom:NSMakePoint(100, 100) to:NSMakePoint(100, 300)];
 
     RetainPtr<NSArray<NSURL *>> urls = [simulator receivePromisedFiles];
     EXPECT_EQ(1UL, [urls count]);
 
     RetainPtr fileName = [[urls firstObject] lastPathComponent];
-    EXPECT_WK_STREQ("zshrc", fileName);
+    EXPECT_WK_STREQ("png", fileName);
     EXPECT_FALSE([fileName hasPrefix:@"."]);
 
     for (NSURL *url in urls.get())

@@ -88,6 +88,7 @@
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NetworkStateNotifier.h>
 #include <WebCore/NotificationData.h>
+#include <WebCore/NotificationResources.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SQLiteDatabase.h>
@@ -3235,6 +3236,18 @@ void NetworkProcess::getPendingPushMessages(PAL::SessionID sessionID, Completion
     callback({ });
 }
 
+void NetworkProcess::getPendingNotificationClicks(PAL::SessionID sessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& callback)
+{
+    if (CheckedPtr session = networkSession(sessionID)) {
+        RELEASE_LOG(Push, "NetworkProcess getting pending notification clicks for session ID %" PRIu64, sessionID.toUInt64());
+        session->notificationManager().getPendingNotificationClicks(WTF::move(callback));
+        return;
+    }
+
+    RELEASE_LOG(Push, "NetworkProcess could not find session for ID %" PRIu64 " to get pending notification clicks", sessionID.toUInt64());
+    callback({ });
+}
+
 void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage&& pushMessage, PushPermissionState permissionState, bool builtInNotficationsEnabled, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     if (CheckedPtr session = networkSession(sessionID)) {
@@ -3291,12 +3304,31 @@ void NetworkProcess::getPendingPushMessages(PAL::SessionID, CompletionHandler<vo
     callback({ });
 }
 
+void NetworkProcess::getPendingNotificationClicks(PAL::SessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& callback)
+{
+    callback({ });
+}
+
 void NetworkProcess::processPushMessage(PAL::SessionID, WebPushMessage&&, PushPermissionState, bool, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     callback(false, std::nullopt);
 }
 
 #endif // ENABLE(WEB_PUSH_NOTIFICATIONS)
+
+void NetworkProcess::showDeclarativePushNotification(PAL::SessionID sessionID, NotificationData&& notificationData, CompletionHandler<void()>&& callback)
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    if (CheckedPtr session = networkSession(sessionID)) {
+        session->notificationManager().showNotification(notificationData, nullptr, WTF::move(callback));
+        return;
+    }
+#else
+    UNUSED_PARAM(sessionID);
+    UNUSED_PARAM(notificationData);
+#endif
+    callback();
+}
 
 void NetworkProcess::setPushAndNotificationsEnabledForOrigin(PAL::SessionID sessionID, const SecurityOriginData& origin, bool enabled, CompletionHandler<void()>&& callback)
 {
@@ -3711,9 +3743,10 @@ void NetworkProcess::setCORSDisablingPatternsForPage(WebCore::ProcessIdentifier 
     m_extensionCORSDisablingPatterns.set(pageIdentifier, WTF::move(parsedPatterns));
 }
 
-void NetworkProcess::recordMessagePortTransferDestinationsForSiteIsolation(Vector<WebCore::MessagePortIdentifier>&& ports, WebCore::ProcessIdentifier destination, CompletionHandler<void()>&& completionHandler)
+void NetworkProcess::recordMessagePortTransferDestinationsForSiteIsolation(Vector<WebCore::MessagePortIdentifier>&& portsMoveIn, WebCore::ProcessIdentifier destination, CompletionHandler<void()>&& completionHandler)
 {
-    for (auto& port : borrow(ports))
+    const auto ports = WTF::move(portsMoveIn);
+    for (auto& port : ports)
         m_messagePortChannelRegistry.recordPendingTransferDestination(port, destination);
     completionHandler();
 }

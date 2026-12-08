@@ -84,6 +84,9 @@ public:
     // a WebFrameProxy is destroyed only when the frame is truly removed. See webkit.org/b/308896.
     void frameDestroyed(WebCore::FrameIdentifier);
 
+    void frameCreated(WebKit::WebFrameProxy&);
+    void provisionalFrameCreated(WebKit::WebFrameProxy&, WebCore::ProcessIdentifier);
+
     // Retires the protocol ID the frame had in the process it left (the hosting process is part of the ID).
     void frameSwappedOutOfProcess(WebCore::FrameIdentifier, WebCore::ProcessIdentifier oldProcessID);
 
@@ -127,6 +130,7 @@ private:
     void domContentEventFired(double timestamp, WebCore::FrameIdentifier);
     void loadEventFired(double timestamp, WebCore::FrameIdentifier);
     void frameDetached(WebCore::FrameIdentifier);
+    void navigatedWithinDocument(IPC::Connection&, WebCore::FrameIdentifier, IPC::Untrusted<URL>&&, IPC::Untrusted<URL>&& baseURL);
 
     void removeAllRegisteredReceivers();
 

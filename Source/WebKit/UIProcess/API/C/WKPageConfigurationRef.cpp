@@ -70,7 +70,7 @@ private:
         auto request = task.request();
         WKURLRef url = toCopiedURLAPI(request.url());
         WKStringRef method = toCopiedAPI(request.httpMethod());
-        WKURLRef frameURL = toCopiedURLAPI(task.frameInfo().request().url());
+        WKURLRef frameURL = toCopiedURLAPI(task.frameInfo().url());
         if (m_start)
             m_start(taskRef(task), url, method, frameURL, m_context);
         WKRelease(frameURL);

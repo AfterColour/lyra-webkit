@@ -606,9 +606,11 @@ void DataTransfer::setDragImage(Ref<Element>&& element, int x, int y)
 
     CachedResourceHandle<CachedImage> image;
     float density = 1;
+    ImageRenditionOptions rendition;
     if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element); imageElement && !imageElement->isConnected()) {
         image = imageElement->cachedImage();
         density = imageElement->currentPixelDensity();
+        rendition = imageElement->renditionOptionsForSourceImage();
     }
 
     m_dragLocation = IntPoint(x, y);
@@ -618,6 +620,7 @@ void DataTransfer::setDragImage(Ref<Element>&& element, int x, int y)
         dragImageLoader->stopLoading(m_dragImage);
     m_dragImage = image;
     m_dragImageDensity = density;
+    m_dragImageRendition = WTF::move(rendition);
     if (m_dragImage) {
         if (!m_dragImageLoader)
             m_dragImageLoader = DragImageLoader::create(*this, document);
@@ -657,7 +660,7 @@ std::pair<DragImage, IntPoint> DataTransfer::createDragImage(const Document* doc
         // FIXME; Sizing images for DataTransfer is not fully specified. See https://github.com/whatwg/html/issues/13099.
 
         Ref image = *protect(m_dragImage)->image();
-        RefPtr nativeImage = image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { std::nullopt, m_dragImageDensity }.resolve(image->naturalDimensions()) });
+        RefPtr nativeImage = image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { std::nullopt, m_dragImageDensity }.resolve(image->naturalDimensions()), m_dragImageRendition });
         if (!nativeImage)
             return { };
 
@@ -836,6 +839,7 @@ void DataTransfer::moveDragState(Ref<DataTransfer>&& other)
     m_effectAllowed = other->m_effectAllowed;
     m_dragLocation = other->m_dragLocation;
     m_dragImage = other->m_dragImage;
+    m_dragImageRendition = WTF::move(other->m_dragImageRendition);
     m_dragImageElement = WTF::move(other->m_dragImageElement);
     m_dragImageLoader = WTF::move(other->m_dragImageLoader);
     if (auto* dragImageLoader = m_dragImageLoader.get())

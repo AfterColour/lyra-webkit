@@ -69,6 +69,7 @@
 #import "ViewGestureController.h"
 #import "WKAlternatePDFHUDView.h"
 #import "WKAppKitGestureController.h"
+#import "WKAppKitGestureControllerCxxSupport.h"
 #import "WKDefaultPDFHUDView.h"
 #if ENABLE(DOCUMENT_PIP)
 #import "WKDocumentPictureInPictureWindowController.h"
@@ -160,6 +161,7 @@
 #import <WebKit/WKWebViewPrivate.h>
 #import <WebKit/WebBackForwardList.h>
 #import <pal/HysteresisActivity.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/AVKitSPI.h>
 #import <pal/spi/cocoa/NSAccessibilitySPI.h>
@@ -2934,7 +2936,7 @@ void WebViewImpl::setFontForWebView(NSFont *font, id sender)
     changes.setBold(fontTraits & NSBoldFontMask);
     changes.setItalic(fontTraits & NSItalicFontMask);
 
-    if (RetainPtr textStyleAttribute = dynamic_objc_cast<NSString>([protect(font.fontDescriptor) objectForKey:(__bridge NSString *)kCTFontDescriptorTextStyleAttribute]))
+    if (RetainPtr textStyleAttribute = dynamic_objc_cast<NSString>([protect(font.fontDescriptor) objectForKey:(__bridge NSString *)PAL::kCTFontDescriptorTextStyleAttribute]))
         changes.setFontFamily(textStyleAttribute.get());
 
     m_page->changeFont(WTF::move(changes));
@@ -4744,6 +4746,11 @@ NODELETE static NSDragOperation kit(std::optional<WebCore::DragOperation> dragOp
     return NSDragOperationNone;
 }
 
+NSDragOperation WebViewImpl::currentDragOperation() const
+{
+    return kit(m_page->currentDragOperation());
+}
+
 NSDragOperation WebViewImpl::draggingUpdated(id<NSDraggingInfo> draggingInfo)
 {
     RetainPtr view = m_view.get();
@@ -4769,7 +4776,7 @@ NSDragOperation WebViewImpl::draggingUpdated(id<NSDraggingInfo> draggingInfo)
     if (draggingInfo.draggingFormation != draggingFormation)
         [draggingInfo setDraggingFormation:draggingFormation];
 
-    return kit(m_page->currentDragOperation());
+    return currentDragOperation();
 }
 
 void WebViewImpl::draggingExited(id<NSDraggingInfo> draggingInfo)
@@ -5002,7 +5009,7 @@ void WebViewImpl::writeToURLForFilePromiseProvider(NSFilePromiseProvider *provid
 
 NSDragOperation WebViewImpl::dragSourceOperationMask(NSDraggingSession *, NSDraggingContext context)
 {
-    NSDragOperation defaultOperationMask = (context == NSDraggingContextOutsideApplication || m_page->currentDragIsOverFileInput()) ? NSDragOperationCopy : (NSDragOperationGeneric | NSDragOperationMove | NSDragOperationCopy);
+    NSDragOperation defaultOperationMask = (context == NSDraggingContextOutsideApplication || m_page->currentDragIsOverFileInput()) ? NSDragOperationCopy : kitDragOperationMask(m_page->dragSourceOperationMask());
 #if ENABLE(DRAG_SOURCE_CUSTOMIZATION)
     if (RetainPtr view = this->view())
         return [view _web_dragSourceOperationMaskForDraggingContext:context defaultMask:defaultOperationMask];
@@ -5232,6 +5239,7 @@ void WebViewImpl::setPromisedDataForImage(Ref<WebCore::FragmentedSharedBuffer>&&
     String filenameWithExtension = filename;
     if (!matchesExtensionOrEquivalent(filename, extension))
         filenameWithExtension = makeString(filename, '.', extension);
+    filenameWithExtension = filenameByFixingIllegalCharacters(filenameWithExtension.createNSString());
 
     m_promisedImageDragData = {
         .imageData = WTF::move(imageData),
@@ -5644,7 +5652,7 @@ void WebViewImpl::removeTextEffectForID(NSUUID *uuid)
 
 #endif // ENABLE(WRITING_TOOLS)
 
-ViewGestureController& WebViewImpl::ensureGestureController() LIFETIME_BOUND
+ViewGestureController& WebViewImpl::ensureGestureController() LIFETIME_BOUND_EXCEPT_FOR_SWIFT
 {
     if (!m_gestureController)
         m_gestureController = ViewGestureController::create(m_page);
@@ -7651,7 +7659,7 @@ void WebViewImpl::updateMediaPlaybackControlsManager()
         [m_playbackControlsManager setCanTogglePictureInPicture:NO];
     }
 
-    if (RefPtr interface = playbackSessionInterface()) {
+    if (RefPtr interface = dynamicDowncast<PlaybackSessionInterfaceMac>(playbackSessionInterface())) {
         [m_playbackControlsManager setPlaybackSessionInterfaceMac:interface.get()];
         interface->updatePlaybackControlsManagerCanTogglePictureInPicture();
     }
@@ -8512,7 +8520,7 @@ void WebViewImpl::invalidateCachedPositionInformation()
 
 void WebViewImpl::positionInformationDidChange(const InteractionInformationAtPosition& info)
 {
-    [m_appKitGestureController positionInformationDidChange:info];
+    [protect([m_appKitGestureController cxxSupport]) positionInformationDidChange:info];
 }
 
 void WebViewImpl::installClickHighlightView(NSView *highlightView)

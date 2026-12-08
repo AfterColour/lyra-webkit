@@ -709,6 +709,31 @@
                 "url": "https://drafts.csswg.org/css-display-4/#propdef-display"
             }
         },
+        "display-visibility": {
+            "animation-type": "discrete",
+            "initial": "normal",
+            "values": [
+                "normal",
+                "none"
+            ],
+            "codegen-properties": {
+                "settings-flag": "cssDisplayVisibilityEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "enum",
+                        "type": "DisplayVisibility"
+                    }
+                },
+                "parser": {
+                    "grammar": "<<values>>"
+                }
+            },
+            "specification": {
+                "category": "css-display",
+                "url": "https://drafts.csswg.org/css-display-4/#display-visibility"
+            }
+        },
         "field-sizing": {
             "animation-type": "discrete",
             "initial": "fixed",
@@ -5098,7 +5123,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -7101,6 +7127,30 @@
                 "url": "https://www.w3.org/TR/css-logical/#inset-properties"
             }
         },
+        "inset-back": {
+            "animation-type": "by computed value",
+            "initial": "auto",
+            "values": [
+                "auto"
+            ],
+            "codegen-properties": {
+                "comment": "Z-axis inset from the back of a spatial container's containing volume.",
+                "enable-if": "ENABLE_SPATIAL_PORTAL",
+                "settings-flag": "spatialPortalEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "reference",
+                        "type": "Style::InsetEdge"
+                    }
+                },
+                "parser": "auto | <length-percentage>"
+            },
+            "specification": {
+                "url": "https://webkit.github.io/explainers/css-spatial/Overview.html#propdef-inset-back"
+            },
+            "status": "in development"
+        },
         "inset-block": {
             "longhands": [
                 "inset-block-start",
@@ -7151,6 +7201,30 @@
                 "category": "css-logical-props",
                 "url": "https://www.w3.org/TR/css-logical/#inset-properties"
             }
+        },
+        "inset-front": {
+            "animation-type": "by computed value",
+            "initial": "auto",
+            "values": [
+                "auto"
+            ],
+            "codegen-properties": {
+                "comment": "Z-axis inset from the front of a spatial container's containing volume.",
+                "enable-if": "ENABLE_SPATIAL_PORTAL",
+                "settings-flag": "spatialPortalEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "reference",
+                        "type": "Style::InsetEdge"
+                    }
+                },
+                "parser": "auto | <length-percentage>"
+            },
+            "specification": {
+                "url": "https://webkit.github.io/explainers/css-spatial/Overview.html#propdef-inset-front"
+            },
+            "status": "in development"
         },
         "inset-inline": {
             "longhands": [
@@ -7253,7 +7327,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -7710,7 +7785,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -7808,7 +7886,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -7841,7 +7922,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -7874,7 +7958,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -10491,7 +10578,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -11433,7 +11521,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -17273,14 +17362,15 @@
         },
         "timeline-trigger-active-range-start": {
             "animation-type": "not animatable",
-            "initial": "normal",
+            "initial": "auto",
             "values": [
+                "auto",
                 "normal"
             ],
             "codegen-properties": {
                 "coordinated-value-list": {
                     "name-for-methods": "ActiveRangeStart",
-                    "item-type": "Style::SingleAnimationRangeStart"
+                    "item-type": "Style::TimelineTriggerActiveRangeStart"
                 },
                 "computed": {
                     "value": {
@@ -17288,7 +17378,7 @@
                         "path": ["m_nonInheritedData", "rareData", "timelineTriggers"]
                     }
                 },
-                "parser": "<single-animation-range-start>#",
+                "parser": "<single-timeline-trigger-active-range-start>#",
                 "settings-flag": "animationTriggersEnabled"
             },
             "specification": {
@@ -17318,14 +17408,15 @@
         },
         "timeline-trigger-active-range-end": {
             "animation-type": "not animatable",
-            "initial": "normal",
+            "initial": "auto",
             "values": [
+                "auto",
                 "normal"
             ],
             "codegen-properties": {
                 "coordinated-value-list": {
                     "name-for-methods": "ActiveRangeEnd",
-                    "item-type": "Style::SingleAnimationRangeEnd"
+                    "item-type": "Style::TimelineTriggerActiveRangeEnd"
                 },
                 "computed": {
                     "value": {
@@ -17333,7 +17424,7 @@
                         "path": ["m_nonInheritedData", "rareData", "timelineTriggers"]
                     }
                 },
-                "parser": "<single-animation-range-end>#",
+                "parser": "<single-timeline-trigger-active-range-end>#",
                 "settings-flag": "animationTriggersEnabled"
             },
             "specification": {
@@ -19829,6 +19920,22 @@
             "specification": {
                 "category": "animation-triggers",
                 "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-animation-trigger"
+            }
+        },
+        "<single-timeline-trigger-active-range-start>": {
+            "grammar": "auto | <single-animation-range-start>",
+            "exported": true,
+            "specification": {
+                "category": "animation-triggers",
+                "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range-start"
+            }
+        },
+        "<single-timeline-trigger-active-range-end>": {
+            "grammar": "auto | <single-animation-range-end>",
+            "exported": true,
+            "specification": {
+                "category": "animation-triggers",
+                "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range-end"
             }
         },
         "<single-timeline-trigger-name>": {

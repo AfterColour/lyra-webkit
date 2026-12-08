@@ -80,6 +80,7 @@
 #import <WebCore/UTIUtilities.h>
 #import <objc/runtime.h>
 #import <pal/Logging.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <pal/spi/cf/CFNotificationCenterSPI.h>
 #import <pal/spi/cocoa/LaunchServicesSPI.h>
@@ -156,6 +157,7 @@
 #endif
 
 #import <pal/cf/CoreMediaSoftLink.h>
+#import <pal/cocoa/AccessibilitySoftLink.h>
 #import <pal/cocoa/MediaToolboxSoftLink.h>
 #import <pal/spi/cocoa/AccessibilitySupportSoftLink.h>
 
@@ -188,11 +190,6 @@ static NSString * const WebKitResourceMonitorURLsForTestingIdentifier = @"com.ap
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
 SOFT_LINK_PRIVATE_FRAMEWORK(BackBoardServices)
 SOFT_LINK(BackBoardServices, BKSDisplayBrightnessGetCurrent, float, (), ());
-#endif
-
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-SOFT_LINK_LIBRARY_OPTIONAL(libAccessibility)
-SOFT_LINK_CONSTANT_MAY_FAIL(libAccessibility, kAXSReduceMotionAutoplayAnimatedImagesChangedNotification, CFStringRef)
 #endif
 
 #if PLATFORM(MAC)
@@ -320,18 +317,37 @@ void WebProcessPool::setMediaAccessibilityPreferences(WebProcessProxy& process)
 #endif
 
 #if HAVE(TEXT_SCALE_FACTOR)
-static std::optional<float> preferredTextScaleFactor()
+static String preferredContentSizeCategory()
 {
 #if PLATFORM(MAC)
     if (!islibAccessibilityLibraryAvailable() || !canLoad_libAccessibility__AXSCopyPreferredContentSizeCategoryName())
-        return std::nullopt;
-    RetainPtr contentSizeCategory = adoptCF(softLink_libAccessibility__AXSCopyPreferredContentSizeCategoryName());
+        return { };
+    return adoptCF(softLink_libAccessibility__AXSCopyPreferredContentSizeCategoryName()).get();
 #else
-    RetainPtr contentSizeCategory = WebCore::contentSizeCategory();
+    return WebCore::contentSizeCategory();
 #endif
-    if (!contentSizeCategory)
-        return std::nullopt;
-    return WebCore::textScaleFactorForContentSizeCategory(contentSizeCategory);
+}
+
+// The factor needs a font lookup, which is slow during app launch, so it runs on a background queue. Only the category
+// is read on the main thread. The queue is serial and the results go back through the main run loop, so they stay in order.
+void WebProcessPool::updateTextScaleFactor()
+{
+    static NeverDestroyed<OSObjectPtr<dispatch_queue_t>> textScaleFactorQueue = adoptOSObject(dispatch_queue_create("Text scale factor queue", serialQueueWithAutoreleasePoolAttrSingleton()));
+
+    dispatch_async(textScaleFactorQueue.get().get(), [weakThis = WeakPtr { *this }, contentSizeCategory = preferredContentSizeCategory().isolatedCopy()] mutable {
+        std::optional<float> textScaleFactor;
+        if (!contentSizeCategory.isNull())
+            textScaleFactor = WebCore::textScaleFactorForContentSizeCategory(contentSizeCategory.createCFString().get());
+        callOnMainRunLoop([weakThis = WTF::move(weakThis), textScaleFactor] {
+            RefPtr protectedThis = weakThis;
+            if (!protectedThis)
+                return;
+            auto oldTextScaleFactor = std::exchange(protectedThis->m_textScaleFactor, textScaleFactor);
+            // Web processes use a factor of 1 until they get one, so they need no message if the factor stays 1.
+            if (textScaleFactor.value_or(1) != oldTextScaleFactor.value_or(1))
+                protectedThis->sendToAllProcesses(Messages::WebProcess::SetTextScaleFactor(textScaleFactor));
+        });
+    });
 }
 #endif
 
@@ -524,7 +540,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
 #if HAVE(TEXT_SCALE_FACTOR)
-    parameters.textScaleFactor = preferredTextScaleFactor();
+    parameters.textScaleFactor = m_textScaleFactor;
 #endif
 
 #if (PLATFORM(MAC) || PLATFORM(MACCATALYST)) && !ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
@@ -732,7 +748,7 @@ void WebProcessPool::preferredContentSizeCategoryDidChangeCallback(CFNotificatio
     auto pool = extractWebProcessPool(observer);
     if (!pool)
         return;
-    pool->sendToAllProcesses(Messages::WebProcess::SetTextScaleFactor(preferredTextScaleFactor()));
+    pool->updateTextScaleFactor();
 }
 #endif
 
@@ -992,7 +1008,7 @@ void WebProcessPool::registerNotificationObservers()
 #elif !PLATFORM(MACCATALYST)
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     // FIXME: <https://webkit.org/b/255833> Adopt UIScreenBrightnessDidChangeNotification.
-    addCFNotificationObserver(backlightLevelDidChangeCallback, (__bridge CFStringRef)UIBacklightLevelChangedNotification);
+    addCFNotificationObserver(backlightLevelDidChangeCallback, (__bridge CFStringRef)PAL::UIBacklightLevelChangedNotification);
 ALLOW_DEPRECATED_DECLARATIONS_END
 #if PLATFORM(IOS) || PLATFORM(VISION)
 #if ENABLE(REMOTE_INSPECTOR)
@@ -1002,10 +1018,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif // !PLATFORM(IOS_FAMILY)
 
 #if PLATFORM(IOS_FAMILY)
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     addCFNotificationObserver(hardwareKeyboardAvailabilityChangedCallback, (__bridge CFStringRef)notificationName.get(), CFNotificationCenterGetDarwinNotifyCenterSingleton());
 
-    lazyInitialize(m_accessibilityEnabledObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:(__bridge NSString *)kAXSApplicationAccessibilityEnabledNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *) {
+    lazyInitialize(m_accessibilityEnabledObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:(__bridge NSString *)PAL::kAXSApplicationAccessibilityEnabledNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *) {
         if (!_AXSApplicationAccessibilityEnabled())
             return;
         for (auto& process : borrow(m_processes))
@@ -1013,7 +1029,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     }] });
 #if PLATFORM(IOS) || PLATFORM(VISION)
     lazyInitialize(m_contentSizeCategoryObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:UIContentSizeCategoryDidChangeNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *) {
-        sendToAllProcesses(Messages::WebProcess::SetTextScaleFactor(preferredTextScaleFactor()));
+        updateTextScaleFactor();
     }] });
 #endif
 #if ENABLE(CFPREFS_DIRECT_MODE)
@@ -1025,6 +1041,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         lazyInitialize(m_applicationLaunchObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *notification) {
             if (PAL::updateCurrentUserInterfaceIdiom())
                 sendToAllProcesses(Messages::WebProcess::UserInterfaceIdiomDidChange(PAL::currentUserInterfaceIdiom()));
+#if HAVE(TEXT_SCALE_FACTOR)
+            // Before the app finishes launching, there is no UIApplication to read the content size category from.
+            updateTextScaleFactor();
+#endif
         }] });
     }
 
@@ -1072,28 +1092,32 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
 #if HAVE(PER_APP_ACCESSIBILITY_PREFERENCES)
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSReduceMotionChangedNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSIncreaseButtonLegibilityNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSEnhanceTextLegibilityChangedNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSDarkenSystemColorsEnabledNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSInvertColorsEnabledNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSReduceMotionChangedNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSIncreaseButtonLegibilityNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSEnhanceTextLegibilityChangedNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSDarkenSystemColorsEnabledNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSInvertColorsEnabledNotification);
 #endif
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-    if (canLoadkAXSReduceMotionAutoplayAnimatedImagesChangedNotification())
-        addCFNotificationObserver(accessibilityPreferencesChangedCallback, getkAXSReduceMotionAutoplayAnimatedImagesChangedNotificationSingleton());
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::get_Accessibility_AXAnimatedImagesEnabledDidChangeNotificationSingleton());
 #endif
 #if ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL)
     addCFNotificationObserver(accessibilityPreferencesChangedCallback, (__bridge CFStringRef)UIAccessibilityVideoAutoplayStatusDidChangeNotification, CFNotificationCenterGetLocalCenterSingleton());
 #endif
 #if ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSPrefersNonBlinkingCursorIndicatorDidChangeNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::get_Accessibility_AXPrefersNonBlinkingTextInsertionIndicatorDidChangeNotificationSingleton());
 #endif
 #if HAVE(MEDIA_ACCESSIBILITY_FRAMEWORK)
-    addCFNotificationObserver(mediaAccessibilityPreferencesChangedCallback, kMAXCaptionAppearanceSettingsChangedNotification);
+    addCFNotificationObserver(mediaAccessibilityPreferencesChangedCallback, kMACaptionAppearanceSettingsChangedNotification);
 #endif
 #if HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
     addCFNotificationObserver(powerLogTaskModeStartedCallback, (__bridge CFStringRef)kPLTaskingStartNotificationGlobal);
 #endif // HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
+#if HAVE(TEXT_SCALE_FACTOR)
+    // Compute the factor now, and again when the content size category changes. Web processes that launch
+    // before the result arrives use a factor of 1 until the result arrives. The others get it at launch.
+    updateTextScaleFactor();
+#endif
 }
 
 void WebProcessPool::unregisterNotificationObservers()
@@ -1128,7 +1152,7 @@ void WebProcessPool::unregisterNotificationObservers()
 #elif !PLATFORM(MACCATALYST)
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     // FIXME: <https://webkit.org/b/255833> Adopt UIScreenBrightnessDidChangeNotification.
-    removeCFNotificationObserver((__bridge CFStringRef)UIBacklightLevelChangedNotification);
+    removeCFNotificationObserver((__bridge CFStringRef)PAL::UIBacklightLevelChangedNotification);
 ALLOW_DEPRECATED_DECLARATIONS_END
 #if PLATFORM(IOS) || PLATFORM(VISION)
 #if ENABLE(REMOTE_INSPECTOR)
@@ -1145,7 +1169,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     [[NSNotificationCenter defaultCenter] removeObserver:m_applicationLaunchObserver.get()];
     [[NSNotificationCenter defaultCenter] removeObserver:m_screenDidConnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:m_screenDidDisconnectObserver];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     removeCFNotificationObserver((__bridge CFStringRef)notificationName.get());
 #endif
 
@@ -1160,21 +1184,20 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
 #if HAVE(PER_APP_ACCESSIBILITY_PREFERENCES)
-    removeCFNotificationObserver(kAXSReduceMotionChangedNotification);
-    removeCFNotificationObserver(kAXSIncreaseButtonLegibilityNotification);
-    removeCFNotificationObserver(kAXSEnhanceTextLegibilityChangedNotification);
-    removeCFNotificationObserver(kAXSDarkenSystemColorsEnabledNotification);
-    removeCFNotificationObserver(kAXSInvertColorsEnabledNotification);
+    removeCFNotificationObserver(PAL::kAXSReduceMotionChangedNotification);
+    removeCFNotificationObserver(PAL::kAXSIncreaseButtonLegibilityNotification);
+    removeCFNotificationObserver(PAL::kAXSEnhanceTextLegibilityChangedNotification);
+    removeCFNotificationObserver(PAL::kAXSDarkenSystemColorsEnabledNotification);
+    removeCFNotificationObserver(PAL::kAXSInvertColorsEnabledNotification);
 #endif
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-    if (canLoadkAXSReduceMotionAutoplayAnimatedImagesChangedNotification())
-        removeCFNotificationObserver(getkAXSReduceMotionAutoplayAnimatedImagesChangedNotificationSingleton());
+    removeCFNotificationObserver(PAL::get_Accessibility_AXAnimatedImagesEnabledDidChangeNotificationSingleton());
 #endif
 #if ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
-    removeCFNotificationObserver(kAXSPrefersNonBlinkingCursorIndicatorDidChangeNotification);
+    removeCFNotificationObserver(PAL::get_Accessibility_AXPrefersNonBlinkingTextInsertionIndicatorDidChangeNotificationSingleton());
 #endif
 #if HAVE(MEDIA_ACCESSIBILITY_FRAMEWORK)
-    removeCFNotificationObserver(kMAXCaptionAppearanceSettingsChangedNotification);
+    removeCFNotificationObserver(kMACaptionAppearanceSettingsChangedNotification);
 #endif
 #if HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
     removeCFNotificationObserver((__bridge CFStringRef)kPLTaskingStartNotificationGlobal);
@@ -1380,14 +1403,21 @@ void WebProcessPool::setProcessesShouldSuspend(bool shouldSuspend)
         return;
 
     m_processesShouldSuspend = shouldSuspend;
-    for (auto& process : borrow(m_processes)) {
+    for (auto& process : borrow(m_processes))
         protect(process->throttler())->setAllowsActivities(!m_processesShouldSuspend);
 
+    if (m_processesShouldSuspend)
+        return;
+
+    // Do this in a second loop after we allow activities on all processes, so that acquiring an
+    // activity that spans multiple processes works.
+    for (auto& process : borrow(m_processes)) {
+        for (Ref page : process->mainPages())
+            page->processesDidAllowActivitiesAgain();
+
 #if ENABLE(WEBXR) && !USE(OPENXR)
-        if (!m_processesShouldSuspend) {
-            for (Ref page : process->pages())
-                page->restartXRSessionActivityOnProcessResumeIfNeeded();
-        }
+        for (Ref page : process->pages())
+            page->restartXRSessionActivityOnProcessResumeIfNeeded();
 #endif
     }
 }
@@ -1543,11 +1573,10 @@ void WebProcessPool::registerHighDynamicRangeChangeCallback()
         [] {
         if (!PAL::isMediaToolboxFrameworkAvailable()
             || !PAL::canLoad_MediaToolbox_MTShouldPlayHDRVideo()
-            || !PAL::canLoad_MediaToolbox_MT_GetShouldPlayHDRVideoNotificationSingleton()
-            || !PAL::canLoad_MediaToolbox_kMTSupportNotification_ShouldPlayHDRVideoChanged())
+            || !PAL::canLoad_MediaToolbox_MT_GetShouldPlayHDRVideoNotificationSingleton())
             return;
 
-        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), nullptr, webProcessPoolHighDynamicRangeDidChangeCallback, kMTSupportNotification_ShouldPlayHDRVideoChanged, MT_GetShouldPlayHDRVideoNotificationSingleton(), static_cast<CFNotificationSuspensionBehavior>(0));
+        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), nullptr, webProcessPoolHighDynamicRangeDidChangeCallback, PAL::kMTSupportNotification_ShouldPlayHDRVideoChanged, MT_GetShouldPlayHDRVideoNotificationSingleton(), static_cast<CFNotificationSuspensionBehavior>(0));
     });
 }
 

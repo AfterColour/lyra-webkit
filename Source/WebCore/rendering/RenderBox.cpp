@@ -65,6 +65,7 @@
 #include "Page.h"
 #include "PaintInfo.h"
 #include "PositionedLayoutConstraints.h"
+#include "RenderAncestorIterator.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderBlockInlines.h"
 #include "RenderBoxFragmentInfo.h"
@@ -77,6 +78,7 @@
 #include "RenderFragmentContainer.h"
 #include "RenderGeometryMap.h"
 #include "RenderGrid.h"
+#include "RenderHTMLCanvas.h"
 #include "RenderImage.h"
 #include "RenderIterator.h"
 #include "RenderLayerCompositor.h"
@@ -324,9 +326,15 @@ void RenderBox::styleWillChange(Style::Difference diff, const Style::ComputedSty
             
             if (oldStyle->position() != PositionType::Static && newStyle.hasOutOfFlowPosition())
                 protect(parent())->setChildNeedsLayout();
-            if (isFloating() && !isOutOfFlowPositioned() && newStyle.hasOutOfFlowPosition())
-                removeFloatingOrOutOfFlowChildFromBlockLists();
         }
+
+        auto shouldRemoveFromBlockLists = [&] {
+            if (isFloating())
+                return oldStyle->floating() != newStyle.floating() || newStyle.hasOutOfFlowPosition();
+            return isOutOfFlowPositioned() && oldStyle->position() != newStyle.position();
+        };
+        if (shouldRemoveFromBlockLists())
+            removeFloatingOrOutOfFlowChildFromBlockLists();
     } else if (isBody())
         view->repaintRootContents();
 
@@ -456,6 +464,8 @@ void RenderBox::styleDidChange(Style::Difference diff, const Style::ComputedStyl
 {
     RenderBoxModelObject::styleDidChange(diff, oldStyle);
 
+    updateControlPartAfterStyleChange();
+
     CheckedRef newStyle = style();
     if (needsLayout() && oldStyle) {
         RenderBlock::removePercentHeightDescendant(*this);
@@ -543,14 +553,19 @@ void RenderBox::styleDidChange(Style::Difference diff, const Style::ComputedStyl
         updateShapeOutsideInfoAfterStyleChange(newStyle, oldStyle, diff);
     updateGridPositionAfterStyleChange(newStyle, oldStyle);
 
-    // Changing the position from/to absolute can potentially create/remove flex/grid items, as absolutely positioned
-    // children of a flex/grid box are out-of-flow, and thus, not flex/grid items. This means that we need to clear
-    // any override content size set by our container, because it would likely be incorrect after the style change.
-    if (isOutOfFlowPositioned() && parent() && parent()->style().display().isFlexibleBoxIncludingDeprecatedOrGridFormattingContextBox())
-        clearOverridingSize();
+    if (isOutOfFlowPositioned() && oldStyle && oldStyle->originalDisplay().isBlockType() != style().originalDisplay().isBlockType()) {
+        if (CheckedPtr ancestor = RenderObject::containingBlockForPositionType(PositionType::Static, *this)) {
+            ancestor->setNeedsLayout();
+            ancestor->setOutOfFlowChildNeedsStaticPositionLayout();
+        }
+    }
 
     if (oldStyle && oldStyle->hasOutOfFlowPosition() != style().hasOutOfFlowPosition()) {
         clearGridAreaContentSize();
+        // Absolutely positioned children of a flex/grid box are out-of-flow, and thus, not flex/grid items. This means that we need to clear
+        // any override content size set by our container, because it would likely be incorrect after the style change.
+        if (isOutOfFlowPositioned() && parent() && parent()->style().display().isFlexibleBoxIncludingDeprecatedOrGridFormattingContextBox())
+            clearOverridingSize();
         if (CheckedPtr containingBlock = this->containingBlock(); containingBlock && oldStyle->hasOutOfFlowPosition()) {
             // When going from out-of-flow to inflow, the containing block gains new descendant content and its preferred width becomes invalid.
             containingBlock->setNeedsLayoutAndInvalidateContentLogicalWidths();
@@ -657,6 +672,14 @@ bool RenderBox::computeHasTransformRelatedProperty(const RenderBox& box, const S
     if (styleToUse.hasTransformRelatedProperty())
         return true;
 
+    if (box.hasCanvasTransform())
+        return true;
+
+    return needsTransformForHiddenBackface(box, styleToUse);
+}
+
+bool RenderBox::needsTransformForHiddenBackface(const RenderBox& box, const Style::ComputedStyle& styleToUse)
+{
     if (!box.settings().css3DTransformBackfaceVisibilityInteroperabilityEnabled())
         return false;
 
@@ -829,6 +852,12 @@ void RenderBox::absoluteQuads(Vector<FloatQuad>& quads, bool* wasFixed) const
     RenderBoxModelObject::absoluteQuads(quads, wasFixed);
 }
 
+RenderHTMLCanvas* RenderBox::drawableCanvas() const
+{
+    auto* canvasRenderer = ancestorsOfType<RenderHTMLCanvas>(*this).first();
+    return canvasRenderer && canvasRenderer->hasDrawableContent() ? const_cast<RenderHTMLCanvas*>(canvasRenderer) : nullptr;
+}
+
 void RenderBox::applyTransform(TransformationMatrix& t, const Style::ComputedStyle& style, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption> options) const
 {
     Style::TransformResolver::applyTransform(t, style, TransformOperationData(boundingBox, this), options);
@@ -949,7 +978,9 @@ LayoutUnit RenderBox::constrainLogicalHeightByMinMax(LayoutUnit logicalHeight, s
         if (effectiveOverflowBlockDirection() != Overflow::Visible)
             return false;
         // Stretch only overrides the automatic minimum when the container has a definite cross size.
-        if (hasStretchedLogicalHeight() && containingBlock()->hasDefiniteLogicalHeight())
+        // For grid items, align-self: normal: "If the grid item has no preferred aspect ratio, [...] the grid item is sized as for align-self: stretch. Otherwise, the grid item is sized consistent with the size calculation rules for block-level elements for the corresponding axis." https://drafts.csswg.org/css-grid-1/#grid-item-sizing
+        auto stretchingMode = isGridItem() ? StretchingMode::Explicit : StretchingMode::Normal;
+        if (hasStretchedLogicalHeight(stretchingMode) && containingBlock()->hasDefiniteLogicalHeight())
             return false;
         return true;
     };
@@ -1827,89 +1858,42 @@ template LayoutUnit RenderBox::adjustContentBoxLogicalHeightForBoxSizing<Style::
 template LayoutUnit RenderBox::adjustContentBoxLogicalHeightForBoxSizing<Style::MinimumSize>(const Style::MinimumSize&, LayoutUnit, std::optional<LayoutUnit>) const;
 template LayoutUnit RenderBox::adjustContentBoxLogicalHeightForBoxSizing<Style::MaximumSize>(const Style::MaximumSize&, LayoutUnit, std::optional<LayoutUnit>) const;
 
-// Hit Testing
-bool RenderBox::hitTestVisualOverflow(const HitTestLocation& hitTestLocation, const LayoutPoint& accumulatedOffset) const
+void RenderBox::updateControlPartAfterStyleChange()
 {
-    if (isRenderView())
-        return true;
+    auto& theme = this->theme();
+    bool needsControlPart = style().hasUsedAppearance()
+        && (theme.canCreateControlPartForRenderer(*this) || theme.canCreateControlPartForBorderOnly(*this) || theme.canCreateControlPartForDecorations(*this));
+    if (!needsControlPart) {
+        if (hasRareData())
+            ensureRareData().controlPart = nullptr;
+        return;
+    }
 
-    LayoutPoint adjustedLocation = accumulatedOffset + location();
-    LayoutRect overflowBox = visualOverflowRect();
-    blockStartRelativeToPhysical(overflowBox);
-    overflowBox.moveBy(adjustedLocation);
-    return hitTestLocation.intersects(overflowBox);
-}
-
-bool RenderBox::hitTestClipPath(const HitTestLocation& hitTestLocation, const LayoutPoint& accumulatedOffset) const
-{
-    auto offsetFromHitTestRoot = toLayoutSize(accumulatedOffset + location());
-    auto hitTestLocationInLocalCoordinates = hitTestLocation.point() - offsetFromHitTestRoot;
-
-    auto hitsClipContent = [&](Element& element) -> bool {
-        if (CheckedPtr clipper = dynamicDowncast<RenderSVGResourceClipper>(element.renderer()))
-            return clipper->hitTestClipContent( FloatRect { borderBoxRect() }, hitTestLocationInLocalCoordinates);
-        CheckedRef clipper = downcast<LegacyRenderSVGResourceClipper>(*element.renderer());
-        return clipper->hitTestClipContent( FloatRect { borderBoxRect() }, FloatPoint { hitTestLocationInLocalCoordinates });
-    };
-
-    return WTF::switchOn(style().clipPath(),
-        [&](const Style::BasicShapePath& clipPath) {
-            return Style::path(clipPath.shape(), referenceBoxRect(clipPath.referenceBox()), style().usedZoomForLength()).contains(hitTestLocationInLocalCoordinates, Style::windRule(clipPath.shape()));
-        },
-        [&](const Style::ReferencePath& clipPath) {
-            RefPtr element = protect(document())->getElementById(clipPath.fragment());
-            return !is<SVGClipPathElement>(element) || !element->renderer() || hitsClipContent(*element);
-        },
-        [&](const Style::BoxPath&) {
-            return true;
-        },
-        [&](const CSS::Keyword::None&) {
-            return true;
-        }
-    );
-}
-
-bool RenderBox::hitTestBorderRadius(const HitTestLocation& hitTestLocation, const LayoutPoint& accumulatedOffset) const
-{
-    if (isRenderView() || !usedStyle().hasBorderRadius())
-        return true;
-
-    LayoutPoint adjustedLocation = accumulatedOffset + location();
-    LayoutRect borderRect = borderBoxRect();
-    borderRect.moveBy(adjustedLocation);
-
-    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(usedStyle(), borderRect);
-    return borderShape.shapeIntersectsHitTestLocation(hitTestLocation, document().deviceScaleFactor());
-}
-
-// --------------------- painting stuff -------------------------------
-
-ControlPart* RenderBox::ensureControlPart()
-{
     auto& rareData = ensureRareData();
-    auto type = style().usedAppearance();
-
     // Some form-controls may change because of zooming without recreating
     // a new renderer (e.g Menulist <-> MenulistButton).
-    if (!rareData.controlPart || type != rareData.controlPart->type())
-        rareData.controlPart = theme().createControlPart(*this);
-
-    return rareData.controlPart.get();
+    if (!rareData.controlPart || style().usedAppearance() != rareData.controlPart->type())
+        rareData.controlPart = theme.createControlPart(*this);
 }
 
-ControlPart* RenderBox::ensureControlPartForRenderer()
+ControlPart* RenderBox::controlPart() const
 {
-    return theme().canCreateControlPartForRenderer(*this) ? ensureControlPart() : nullptr;
+    return hasRareData() ? rareData().controlPart.get() : nullptr;
 }
 
-ControlPart* RenderBox::ensureControlPartForBorderOnly()
+ControlPart* RenderBox::controlPartForRenderer() const
 {
-    return theme().canCreateControlPartForBorderOnly(*this) ? ensureControlPart() : nullptr;
+    return theme().canCreateControlPartForRenderer(*this) ? controlPart() : nullptr;
 }
 
-ControlPart* RenderBox::ensureControlPartForDecorations()
+ControlPart* RenderBox::controlPartForBorderOnly() const
 {
-    return theme().canCreateControlPartForDecorations(*this) ? ensureControlPart() : nullptr;
+    return theme().canCreateControlPartForBorderOnly(*this) ? controlPart() : nullptr;
+}
+
+ControlPart* RenderBox::controlPartForDecorations() const
+{
+    return theme().canCreateControlPartForDecorations(*this) ? controlPart() : nullptr;
 }
 
 bool RenderBox::getBackgroundPaintedExtent(const LayoutPoint& paintOffset, LayoutRect& paintedExtent) const
@@ -1955,7 +1939,7 @@ bool RenderBox::backgroundIsKnownToBeOpaqueInRect(const LayoutRect& localRect) c
         return false;
 
     // FIXME: Use rounded rect if border radius is present.
-    if (usedStyle().hasBorderRadius())
+    if (usedStyle().hasBorderRadiusOrBorderShape())
         return false;
     
     // FIXME: The background color clip is defined by the last layer.
@@ -2222,12 +2206,6 @@ bool RenderBox::repaintLayerRectsForImage(const Style::Image& image, const Layer
         }
     }
     return false;
-}
-
-void RenderBox::clipToContentBoxShape(GraphicsContext& context, const LayoutPoint& accumulatedOffset, float deviceScaleFactor) const
-{
-    auto borderShape = borderShapeForContentClipping(LayoutRect { accumulatedOffset, borderBoxSize() });
-    borderShape.clipToInnerShape(context, deviceScaleFactor);
 }
 
 LayoutRect RenderBox::overflowClipRect(const LayoutPoint& location, OverlayScrollbarSizeRelevancy relevancy, PaintPhase) const
@@ -2567,8 +2545,8 @@ void RenderBox::computeLogicalWidth(LogicalExtentComputedValues& computedValues)
     auto containerLogicalWidth = std::max(0_lu, containingBlockLogicalWidthForContent());
     if (isInline() && is<RenderReplaced>(*this)) {
         // just calculate margins
-        computedValues.margins.start = usedStyle().marginStart(containerLogicalWidth).value_or(0_lu);
-        computedValues.margins.end = usedStyle().marginEnd(containerLogicalWidth).value_or(0_lu);
+        computedValues.margins.start = usedStyle().marginStart(containerLogicalWidth).valueOrZero();
+        computedValues.margins.end = usedStyle().marginEnd(containerLogicalWidth).valueOrZero();
         if (treatAsReplaced) {
             auto evaluatedWidth = downcast<RenderReplaced>(*this).computeReplacedLogicalWidth();
             auto totalWidth = evaluatedWidth + borderAndPaddingLogicalWidth();
@@ -2605,8 +2583,8 @@ void RenderBox::computeLogicalWidth(LogicalExtentComputedValues& computedValues)
 
     // Margin calculations.
     if (hasPerpendicularContainingBlock || isFloating() || isInline()) {
-        computedValues.margins.start = usedStyle().marginStart(containerLogicalWidth).value_or(0_lu);
-        computedValues.margins.end = usedStyle().marginEnd(containerLogicalWidth).value_or(0_lu);
+        computedValues.margins.start = usedStyle().marginStart(containerLogicalWidth).valueOrZero();
+        computedValues.margins.end = usedStyle().marginEnd(containerLogicalWidth).valueOrZero();
         if (auto* blockFlow = dynamicDowncast<RenderBlockFlow>(containingBlock); hasPerpendicularContainingBlock && blockFlow) {
             if (blockFlow->shouldTrimChildMargin(Style::MarginTrimSide::BlockStart, *this))
                 computedValues.margins.start = 0_lu;
@@ -3148,8 +3126,11 @@ NODELETE static bool shouldFlipBeforeAfterMargins(WritingMode containingBlockWri
     return shouldFlip;
 }
 
-void RenderBox::overrideLogicalHeightForSizeContainment()
+std::optional<LayoutUnit> RenderBox::logicalHeightForSizeContainment() const
 {
+    if (!shouldApplySizeContainment() || isRenderGrid())
+        return { };
+
     LayoutUnit intrinsicHeight;
     if (auto height = explicitIntrinsicInnerLogicalHeight())
         intrinsicHeight = height.value();
@@ -3157,20 +3138,20 @@ void RenderBox::overrideLogicalHeightForSizeContainment()
         // RenderMenuList has its own theme, if there isn't explicitIntrinsicInnerLogicalHeight,
         // as a size containment, it should be treated as if there is no content, and the height
         // should the original logical height for theme.
-        return;
+        return { };
     }
 
     // We need the exact width of border and padding here, yet we can't use borderAndPadding* interfaces.
     // Because these interfaces evetually call borderAfter/Before, and RenderBlock::borderBefore
     // adds extra border to fieldset by adding intrinsicBorderForFieldset which is not needed here.
     auto borderAndPadding = RenderBox::borderBefore() + RenderBox::paddingBefore() + RenderBox::borderAfter() + RenderBox::paddingAfter();
-    setLogicalHeight(intrinsicHeight + borderAndPadding + scrollbarLogicalHeight());
+    return intrinsicHeight + borderAndPadding + scrollbarLogicalHeight();
 }
 
 void RenderBox::updateLogicalHeight()
 {
-    if (shouldApplySizeContainment() && !isRenderGrid())
-        overrideLogicalHeightForSizeContainment();
+    if (auto logicalHeight = logicalHeightForSizeContainment())
+        setLogicalHeight(*logicalHeight);
 
     if (CheckedPtr flexContainer = dynamicDowncast<RenderFlexibleBox>(parent()))
         flexContainer->setFlexItemContentLogicalHeightFromLayout(*this, contentBoxLogicalHeight());
@@ -3490,8 +3471,8 @@ LayoutUnit RenderBox::blockAxisMarginForStretch() const
     ASSERT(containingBlock());
     CheckedRef containingBlock = *this->containingBlock();
 
-    auto marginLogicalBefore = usedStyle().marginBefore(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto marginLogicalAfter = usedStyle().marginAfter(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    auto marginLogicalBefore = usedStyle().marginBefore(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto marginLogicalAfter = usedStyle().marginAfter(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 
     // When the child is non-orthogonal, its block axis maps to the parent's block axis.
     // Adjust margins per CSS Sizing 4 §6.1.
@@ -4095,8 +4076,8 @@ void RenderBox::computeBlockDirectionMargins(const RenderBoxModelObject& contain
 
     // Margins are calculated with respect to the logical width of the containing block (8.3)
     auto availableSpace = containingBlockLogicalWidthForContent();
-    marginBefore = usedStyle().marginBefore(containingBlock.writingMode(), availableSpace).value_or(0_lu);
-    marginAfter = usedStyle().marginAfter(containingBlock.writingMode(), availableSpace).value_or(0_lu);
+    marginBefore = usedStyle().marginBefore(containingBlock.writingMode(), availableSpace).valueOrZero();
+    marginAfter = usedStyle().marginAfter(containingBlock.writingMode(), availableSpace).valueOrZero();
 }
 
 void RenderBox::computeAndSetBlockDirectionMargins(const RenderBlock& containingBlock)
@@ -4592,16 +4573,21 @@ bool RenderBox::shrinkToAvoidFloats() const
 
 bool RenderBox::avoidsFloats() const
 {
-    if (is<RenderReplaced>(*this) || isLegend() || (element() && element()->isFormControlElement()))
+    return avoidsFloats(*this, style());
+}
+
+bool RenderBox::avoidsFloats(const RenderBox& box, const Style::ComputedStyle& style)
+{
+    if (is<RenderReplaced>(box) || box.isLegend() || (box.element() && box.element()->isFormControlElement()))
         return true;
 
 #if ENABLE(MATHML)
-    if (is<RenderMathMLBlock>(*this))
+    if (is<RenderMathMLBlock>(box))
         return true;
 #endif
 
-    if (CheckedPtr renderBlock = dynamicDowncast<RenderBlock>(*this))
-        return renderBlock->createsNewFormattingContext();
+    if (CheckedPtr renderBlock = dynamicDowncast<RenderBlock>(box))
+        return RenderBlock::createsNewFormattingContext(*renderBlock, style);
 
     return false;
 }

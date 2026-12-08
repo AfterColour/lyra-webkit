@@ -425,6 +425,9 @@ void WebFrameProxy::didCommitLoad(const String& contentType, bool containsPlugin
 
     m_frameGeometry = { };
     m_frameViewportInfo = { };
+#if PLATFORM(MAC)
+    clearFindOverlayData();
+#endif
 
     RefPtr webPage = page();
     if (webPage && protect(webPage->preferences())->siteIsolationEnabled())
@@ -780,10 +783,6 @@ void WebFrameProxy::getFrameInfo(CompletionHandler<void(std::optional<FrameInfoD
             RELEASE_LOG_ERROR(IPC, "WebFrameProxy::getFrameInfo: frameID mismatch");
             frameInfo->frameID = frameID();
         }
-        if (frameInfo->request.url() != url()) {
-            RELEASE_LOG_ERROR(IPC, "WebFrameProxy::getFrameInfo: URL mismatch");
-            frameInfo->request = ResourceRequest { URL { url() } };
-        }
         completionHandler(WTF::move(*frameInfo));
     });
 }
@@ -862,6 +861,30 @@ void WebFrameProxy::setProcess(FrameProcess& process)
         m_page->inspectorController().frameDidChangeProcess(m_frameID, process.process().coreProcessIdentifier());
 }
 
+#if PLATFORM(MAC)
+void WebFrameProxy::setFindOverlayData(WebCore::PlatformLayerIdentifier rootContentsLayerID, Vector<WebCore::FloatRect>&& matchRects)
+{
+    ++m_receivedFindOverlayDataCount;
+    if (matchRects.isEmpty()) {
+        clearFindOverlayData();
+        return;
+    }
+    FindOverlayData data { rootContentsLayerID, WTF::move(matchRects) };
+    if (m_findOverlayData == data)
+        return;
+    m_findOverlayData = WTF::move(data);
+    m_findOverlayDataGeneration.increment();
+}
+
+void WebFrameProxy::clearFindOverlayData()
+{
+    if (!m_findOverlayData)
+        return;
+    m_findOverlayData = std::nullopt;
+    m_findOverlayDataGeneration.increment();
+}
+#endif
+
 void WebFrameProxy::removeChildFrames()
 {
     for (Ref childFrame : std::exchange(m_childFrames, { }))
@@ -907,6 +930,10 @@ void WebFrameProxy::remoteProcessDidTerminate(WebProcessProxy& process)
         for (Ref child : copyToVector(m_childFrames))
             page->frameWasRemoved(child->frameID(), child.ptr(), nullptr);
     }
+
+#if PLATFORM(MAC)
+    clearFindOverlayData();
+#endif
 
     if (m_frameLoadState.state() == FrameLoadState::State::Finished)
         return;
@@ -1083,42 +1110,35 @@ WebFrameProxy* WebFrameProxy::lastChild() const
 
 WebFrameProxy* WebFrameProxy::nextSibling() const
 {
-    if (!m_parentFrame || m_parentFrame->m_childFrames.isEmpty())
+    if (!m_parentFrame)
         return nullptr;
 
-    if (m_parentFrame->m_childFrames.last().ptr() == this)
+    auto& siblings = m_parentFrame->m_childFrames;
+    auto it = siblings.find(this);
+    ASSERT(it != siblings.end());
+    if (it == siblings.end() || ++it == siblings.end())
         return nullptr;
-
-    auto it = m_parentFrame->m_childFrames.find(this);
-    if (it == m_parentFrame->m_childFrames.end()) {
-        ASSERT_NOT_REACHED();
-        return nullptr;
-    }
-    return (++it)->ptr();
+    return it->ptr();
 }
 
 WebFrameProxy* WebFrameProxy::previousSibling() const
 {
-    if (!m_parentFrame || m_parentFrame->m_childFrames.isEmpty())
+    if (!m_parentFrame)
         return nullptr;
 
-    if (m_parentFrame->m_childFrames.first().ptr() == this)
+    auto& siblings = m_parentFrame->m_childFrames;
+    auto it = siblings.find(this);
+    ASSERT(it != siblings.end());
+    if (it == siblings.end() || it == siblings.begin())
         return nullptr;
-
-    auto it = m_parentFrame->m_childFrames.find(this);
-    if (it == m_parentFrame->m_childFrames.end()) {
-        ASSERT_NOT_REACHED();
-        return nullptr;
-    }
     return (--it)->ptr();
 }
 
 RefPtr<WebFrameProxy> WebFrameProxy::childFrame(uint64_t index) const
 {
-    auto* child = firstChild();
-    for (uint64_t i = 0; i < index && child; i++)
-        child = child->nextSibling();
-    return child;
+    if (index >= m_childFrames.size())
+        return nullptr;
+    return std::next(m_childFrames.begin(), static_cast<ptrdiff_t>(index))->ptr();
 }
 
 std::optional<uint64_t> WebFrameProxy::indexInFrameTreeSiblings() const

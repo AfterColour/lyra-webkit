@@ -1236,7 +1236,7 @@ void MediaPlayerPrivateGStreamer::sourceSetup(GstElement* sourceElement)
             // "source", which doesn't ease debugging involving multiple players.
             static Atomic<unsigned> id = 0;
             auto newName = makeString("http-src-"_s, id.exchangeAdd(1));
-            gst_object_set_name(GST_OBJECT_CAST(m_source.get()), makeLossyASCIICString(newName).data());
+            gst_object_set_name(GST_OBJECT_CAST(m_source.get()), makeUTF8CString(newName).legacyCStringPointer());
         }
 
         auto* source = WEBKIT_WEB_SRC_CAST(m_source.get());
@@ -1399,7 +1399,7 @@ void MediaPlayerPrivateGStreamer::notifyPlayerOfTrack()
 
     unsigned numberOfTracks = 0;
     auto numberOfTracksProperty = makeString("n-"_s, typeName);
-    g_object_get(m_pipeline.get(), makeLossyASCIICString(numberOfTracksProperty).data(), &numberOfTracks, nullptr);
+    g_object_get(m_pipeline.get(), makeUTF8CString(numberOfTracksProperty).legacyCStringPointer(), &numberOfTracks, nullptr);
 
     GST_INFO_OBJECT(pipeline(), "Media has %d %s tracks", numberOfTracks, typeName.characters());
 
@@ -1419,7 +1419,7 @@ void MediaPlayerPrivateGStreamer::notifyPlayerOfTrack()
     bool changed = false;
     for (unsigned i = 0; i < numberOfTracks; ++i) {
         GRefPtr<GstPad> pad;
-        g_signal_emit_by_name(m_pipeline.get(), makeLossyASCIICString(getPadProperty).data(), i, &pad.outPtr(), nullptr);
+        g_signal_emit_by_name(m_pipeline.get(), makeUTF8CString(getPadProperty).legacyCStringPointer(), i, &pad.outPtr(), nullptr);
         ASSERT(pad);
         if (!pad)
             continue;
@@ -1804,13 +1804,13 @@ MediaTime MediaPlayerPrivateGStreamer::playbackPosition() const
 #endif
 
     if (m_isSeeking) {
-        GST_TRACE_OBJECT(pipeline(), "Seek in progress, returning target time %s", makeLossyASCIICString(m_seekTarget.toString()).data());
+        GST_TRACE_OBJECT(pipeline(), "Seek in progress, returning target time %s", makeUTF8CString(m_seekTarget.toString()));
         return m_seekTarget.time;
     }
 
     if (m_isEndReached) {
         auto position = m_playbackRate > 0 ? this->duration() : MediaTime::zeroTime();
-        GST_TRACE_OBJECT(pipeline(), "End reached at rate %f, returning %s", m_playbackRate, makeLossyASCIICString(position.toString()).data());
+        GST_TRACE_OBJECT(pipeline(), "End reached at rate %f, returning %s", m_playbackRate, makeUTF8CString(position.toString()));
         return position;
     }
 
@@ -2127,7 +2127,7 @@ bool MediaPlayerPrivateGStreamer::handleNeedContextMessage(GstMessage* message)
         if (isCDMAttached && !isPlayerShuttingDown() && !m_cdmInstance->keySystem().isEmpty()) {
             ASCIILiteral preferredKeySystemUuid = GStreamerEMEUtilities::keySystemToUuid(m_cdmInstance->keySystem());
             GST_INFO_OBJECT(pipeline(), "working with key system %s, continuing with key system %s on %s",
-                makeLossyASCIICString(m_cdmInstance->keySystem()).data(), preferredKeySystemUuid.characters(), GST_MESSAGE_SRC_NAME(message));
+                makeUTF8CString(m_cdmInstance->keySystem()), preferredKeySystemUuid.characters(), GST_MESSAGE_SRC_NAME(message));
 
             GRefPtr<GstContext> context = adoptGRef(gst_context_new("drm-preferred-decryption-system-id", FALSE));
             GstStructure* contextStructure = gst_context_writable_structure(context.get());
@@ -3617,29 +3617,29 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamer::supportsType(const MediaE
 #endif
     }
 
-    if (parameters.type.isEmpty())
+    if (!parameters.type)
         return result;
 
     // This player doesn't support pictures rendering.
-    if (parameters.type.raw().startsWith("image"_s))
+    if (parameters.type->essence().startsWith("image"_s))
         return result;
 
 #if USE(EXTERNAL_HOLEPUNCH)
     HashSet<String> externalHolePunchTypes;
     MediaPlayerPrivateHolePunch::getSupportedTypes(externalHolePunchTypes);
-    if (externalHolePunchTypes.contains(parameters.type.containerType()))
+    if (externalHolePunchTypes.contains(parameters.type->essence()))
         return result;
 #endif
 
     if (!ensureGStreamerInitialized())
         return result;
 
-    GST_DEBUG("Checking mime-type \"%s\"", makeUTF8CString(parameters.type.raw()));
+    GST_DEBUG("Checking mime-type \"%s\"", makeUTF8CString(parameters.type->serialize()));
 
     registerWebKitGStreamerElements();
 
     auto& gstRegistryScanner = GStreamerRegistryScanner::singleton();
-    result = gstRegistryScanner.isContentTypeSupported(GStreamerRegistryScanner::Configuration::Decoding, parameters.type, parameters.contentTypesRequiringHardwareSupport);
+    result = gstRegistryScanner.isMIMETypeSupported(GStreamerRegistryScanner::Configuration::Decoding, *parameters.type, parameters.contentTypesRequiringHardwareSupport);
 
     GST_DEBUG("Supported: %s", makeUTF8CString(convertEnumerationToString(result)));
     return result;
@@ -3811,7 +3811,7 @@ void MediaPlayerPrivateGStreamer::createGSTPlayBin(const URL& url)
 
 #if !RELEASE_LOG_DISABLED && !defined(GST_DISABLE_GST_DEBUG)
     auto identifier = makeString(LOGIDENTIFIER.objectIdentifier);
-    GST_INFO_OBJECT(m_pipeline.get(), "WebCore logs identifier for this pipeline is: %s", makeLossyASCIICString(identifier.convertToASCIIUppercase()).data());
+    GST_INFO_OBJECT(m_pipeline.get(), "WebCore logs identifier for this pipeline is: %s", makeUTF8CString(identifier.convertToASCIIUppercase()));
 #endif
     registerActivePipeline(m_pipeline, m_originalPipelineName);
 

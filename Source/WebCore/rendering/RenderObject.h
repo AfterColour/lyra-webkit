@@ -664,7 +664,7 @@ public:
     // rest of the rendering tree will move to a similar model.
     virtual bool nodeAtFloatPoint(const HitTestRequest&, HitTestResult&, const FloatPoint& pointInParent, HitTestAction);
 
-    bool isAnonymous() const { return m_typeFlags.contains(TypeFlag::IsAnonymous); }
+    NODELETE bool isAnonymous() const { return m_typeFlags.contains(TypeFlag::IsAnonymous); }
 
     bool isFloating() const { return m_stateBitfields.hasFlag(StateFlag::Floating); }
 
@@ -691,6 +691,9 @@ public:
     bool isRenderFragmentedFlow() const { return isRenderBlockFlow() && m_typeSpecificFlags.blockFlowFlags().contains(BlockFlowFlag::IsFragmentedFlow); }
     bool hasOutlineAutoAncestor() const { return hasRareData() && rareData().hasOutlineAutoAncestor; }
     bool paintContainmentApplies() const { return m_stateBitfields.hasFlag(StateFlag::PaintContainmentApplies); }
+    NODELETE std::optional<TransformationMatrix> canvasTransform() const;
+    std::optional<TransformationMatrix> inverseCanvasTransform() const;
+    NODELETE WEBCORE_EXPORT bool hasCanvasTransform() const;
     bool hasSVGTransform() const { return m_stateBitfields.hasFlag(StateFlag::HasSVGTransform); }
 
     bool isExcludedFromNormalLayout() const { return m_stateBitfields.hasFlag(StateFlag::IsExcludedFromNormalLayout); }
@@ -747,7 +750,7 @@ public:
     // Returns true if this renderer is rooted.
     NODELETE bool isRooted() const;
 
-    inline Node* node() const; // Defined in RenderObjectNode.h
+    NODELETE inline Node* node() const; // Defined in RenderObjectNode.h
 
     inline Node* nonPseudoNode() const; // Defined in RenderObjectNode.h
 
@@ -807,7 +810,6 @@ public:
 
     NODELETE bool isComposited() const;
 
-    bool hitTest(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestFilter = HitTestFilter::All);
     virtual Node* nodeForHitTest() const;
     virtual void updateHitTestResult(HitTestResult&, const LayoutPoint&) const;
 
@@ -825,7 +827,7 @@ public:
     // Convert the given local point to absolute coordinates. If OptionSet<MapCoordinatesMode> includes UseTransforms, take transforms into account.
     WEBCORE_EXPORT FloatPoint localToAbsolute(const FloatPoint& localPoint = FloatPoint(), OptionSet<MapCoordinatesMode> = { }, bool* wasFixed = nullptr) const;
     TransformState viewTransitionTransform() const;
-    FloatPoint absoluteToLocal(const DoublePoint&, OptionSet<MapCoordinatesMode> = { }) const;
+    WEBCORE_EXPORT FloatPoint absoluteToLocal(const DoublePoint&, OptionSet<MapCoordinatesMode> = { }) const;
 
     // Convert a local quad to absolute coordinates, taking transforms into account.
     inline FloatQuad localToAbsoluteQuad(const FloatQuad&, OptionSet<MapCoordinatesMode> = MapCoordinatesMode::UseTransforms, bool* wasFixed = nullptr) const; // Defined in RenderObjectInlines.h
@@ -1121,7 +1123,8 @@ public:
     virtual void mapAbsoluteToLocalPoint(OptionSet<MapCoordinatesMode>, TransformState&) const;
 
     NODELETE bool shouldUseTransformFromContainer(const RenderElement* container) const;
-    void getTransformFromContainer(const LayoutSize& offsetInContainer, TransformationMatrix&) const;
+    enum class IncludePerspective : bool { No, Yes };
+    void getTransformFromContainer(const LayoutSize& offsetInContainer, TransformationMatrix&, IncludePerspective = IncludePerspective::Yes) const;
     
     void pushOntoTransformState(TransformState&, OptionSet<MapCoordinatesMode>, const RenderLayerModelObject* repaintContainer, const RenderElement* container, const LayoutSize& offsetInContainer, bool containerSkipped) const;
 

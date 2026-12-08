@@ -1460,6 +1460,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     html/Allowlist.h
     html/AnchorElementFunctions.h
     html/AttachmentAssociatedElement.h
+    html/AttachmentIcon.h
     html/Autocapitalize.h
     html/AutocapitalizeTypes.h
     html/Autofill.h
@@ -1687,6 +1688,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     layout/formattingContexts/grid/AxisConstraint.h
     layout/formattingContexts/grid/GridAreaLines.h
+    layout/formattingContexts/grid/GridContainerBaselines.h
     layout/formattingContexts/grid/GridFormattingContext.h
     layout/formattingContexts/grid/GridLayoutConstraints.h
     layout/formattingContexts/grid/GridTypeAliases.h
@@ -1875,6 +1877,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     loader/cache/TrustedFonts.h
     loader/cache/VisibleInViewportState.h
 
+    loader/images/DrawableImage.h
     loader/images/Image.h
     loader/images/ImageAdapter.h
     loader/images/ImageAnimationTimeline.h
@@ -1883,7 +1886,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     loader/images/ImageDrawDescriptorTypes.h
     loader/images/ImageObserver.h
     loader/images/ImageRenditionOptions.h
-    loader/images/SizedImage.h
 
     loader/images/bitmap/BitmapImage.h
     loader/images/bitmap/ImageSource.h
@@ -1969,6 +1971,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     page/IntersectionObserverMarginBox.h
     page/IsLoggedIn.h
     page/LayoutMilestone.h
+    page/LinkComponentHidingData.h
     page/LinkDecorationFilteringData.h
     page/LocalDOMWindow.h
     page/LocalDOMWindowProperty.h
@@ -2150,7 +2153,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/ColorChooserClient.h
     platform/CommonAtomStrings.h
     platform/ContentFilterUnblockHandler.h
-    platform/ContentType.h
     platform/ContextMenu.h
     platform/ContextMenuItem.h
     platform/Cookie.h
@@ -2443,7 +2445,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/ColorUtilities.h
     platform/graphics/ColorWhitePoint.h
     platform/graphics/ComplexTextController.h
-    platform/graphics/ContentTypeUtilities.h
     platform/graphics/ContentsFormat.h
     platform/graphics/CopyImageOptions.h
     platform/graphics/CornerRadii.h
@@ -2579,6 +2580,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/LegacyCDMSession.h
     platform/graphics/MIMESniffer.h
     platform/graphics/MIMETypeCache.h
+    platform/graphics/MIMETypeUtilities.h
     platform/graphics/MediaPlaybackTarget.h
     platform/graphics/MediaPlaybackTargetClient.h
     platform/graphics/MediaPlaybackTargetPicker.h
@@ -2918,13 +2920,13 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/network/HTTPSByDefaultMode.h
     platform/network/HTTPStatusCodes.h
     platform/network/IncludesCredentials.h
+    platform/network/MIMEType.h
     platform/network/NetworkLoadInformation.h
     platform/network/NetworkLoadMetrics.h
     platform/network/NetworkStateNotifier.h
     platform/network/NetworkingContext.h
     platform/network/OrganizationStorageAccessPromptQuirk.h
     platform/network/ParsedContentRange.h
-    platform/network/ParsedContentType.h
     platform/network/PendingStreamIdentifier.h
     platform/network/PendingStreamState.h
     platform/network/ProtectionSpace.h
@@ -3024,6 +3026,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     rendering/RenderFlexibleBox.h
     rendering/RenderFrame.h
     rendering/RenderFrameBase.h
+    rendering/RenderHTMLCanvas.h
     rendering/RenderHighlight.h
     rendering/RenderIFrame.h
     rendering/RenderImage.h
@@ -3091,6 +3094,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     rendering/style/RenderStyleConstants.h
     rendering/style/StyleContentAlignmentData.h
     rendering/style/StyleSelfAlignmentData.h
+    rendering/style/UsedInsetEdge.h
+    rendering/style/UsedMarginEdge.h
     rendering/style/UsedStyle.h
     rendering/style/UsedStyleReferenceSize.h
 

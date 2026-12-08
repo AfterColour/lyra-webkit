@@ -187,7 +187,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
         }
     } else {
         // https://tc39.es/ecma262/#sec-getprototypefromconstructor
-        JSValue proto = constructorAsObject->get(globalObject, vm.propertyNames->prototype);
+        JSValue proto = constructorAsObject->get(globalObject, Identifiers::prototypeAtom());
         CHECK_EXCEPTION();
         if (proto.isObject())
             result = constructEmptyObject(globalObject, asObject(proto));
@@ -789,6 +789,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     if (iterationMode != IterationMode::Generic && !canUseFastIterationMode(metadata.m_iterationMetadata.seenModes, iterationMode)) [[unlikely]]
         iterationMode = IterationMode::Generic;
 
+    // For-of and spread run no user code between opening the iterator and its first step, so an empty collection's
+    // iterator is never observed. Destructuring evaluates targets in between, and so can a debugger pause.
+    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes();
+
     switch (iterationMode) {
     case IterationMode::FastArray: {
         // We should be good to go.
@@ -823,7 +827,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastMap;
         GET(bytecode.m_next) = vm.fastMapEntriesSentinel();
         auto* map = uncheckedDowncast<JSMap>(iterable);
-        iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
+        if (canShareExhaustedIterator && !map->storage())
+            iterator = globalObject->exhaustedMapIterator();
+        else
+            iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastMap)));
     }
@@ -850,7 +857,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastSet;
         GET(bytecode.m_next) = vm.fastSetValuesSentinel();
         auto* set = uncheckedDowncast<JSSet>(iterable);
-        iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
+        if (canShareExhaustedIterator && !set->storage())
+            iterator = globalObject->exhaustedSetIterator();
+        else
+            iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastSet)));
     }
@@ -952,10 +962,10 @@ ALWAYS_INLINE UGPRPair asyncIteratorOpenTryFastImpl(VM& vm, JSGlobalObject* glob
         && symbolIterator == globalObject->linkTimeConstant(LinkTimeConstant::asyncIteratorPrototypeSymbolAsyncIterator)) {
         JSObject* iterableObject = asObject(iterable);
         PropertySlot slot(iterableObject, PropertySlot::InternalMethodType::VMInquiry, &vm);
-        bool found = iterableObject->getPropertySlot(globalObject, vm.propertyNames->next, slot);
+        bool found = iterableObject->getPropertySlot(globalObject, Identifiers::nextAtom(), slot);
         RETURN_IF_EXCEPTION(throwScope, encodeResult(nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::Generic))));
 
-        if (found && slot.isValue() && slot.getValue(globalObject, vm.propertyNames->next) == globalObject->linkTimeConstant(LinkTimeConstant::asyncGeneratorPrototypeNext))
+        if (found && slot.isValue() && slot.getValue(globalObject, Identifiers::nextAtom()) == globalObject->linkTimeConstant(LinkTimeConstant::asyncGeneratorPrototypeNext))
             iterationMode = IterationMode::FastAsyncGenerator;
         RETURN_IF_EXCEPTION(throwScope, encodeResult(nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::Generic))));
     }

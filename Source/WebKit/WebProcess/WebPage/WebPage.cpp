@@ -225,6 +225,7 @@
 #include <WebCore/DragController.h>
 #include <WebCore/DragData.h>
 #include <WebCore/DragEventTargetData.h>
+#include <WebCore/DrawableImage.h>
 #include <WebCore/Editing.h>
 #include <WebCore/Editor.h>
 #include <WebCore/ElementAncestorIteratorInlines.h>
@@ -275,7 +276,6 @@
 #include <WebCore/ImageBuffer.h>
 #include <WebCore/ImageBufferParameters.h>
 #include <WebCore/ImageOverlay.h>
-#include <WebCore/ImageUtilities.h>
 #include <WebCore/InteractiveModelElementHitTestResult.h>
 #include <WebCore/JSDOMExceptionHandling.h>
 #include <WebCore/JSNode.h>
@@ -379,7 +379,6 @@
 #include <ranges>
 #include <wtf/Borrow.h>
 #include <wtf/CoroutineUtilities.h>
-#include <wtf/FileSystem.h>
 #include <wtf/ProcessID.h>
 #include <wtf/RunLoop.h>
 #include <wtf/SaturatingArithmetic.h>
@@ -972,8 +971,8 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
 
     WebStorageNamespaceProvider::incrementUseCount(sessionStorageNamespaceIdentifier());
 
-    if (parameters.shouldForceSiteIsolationAlwaysOnForTesting)
-        WebPreferences::forceSiteIsolationAlwaysOnForTesting();
+    if (parameters.defaultSiteIsolationEnabledOverrideForTesting)
+        WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(*parameters.defaultSiteIsolationEnabledOverrideForTesting);
 
 #if ENABLE(GPU_PROCESS)
     WebProcess::singleton().setUseGPUProcessFromPreferences(parameters.store);
@@ -1313,6 +1312,7 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     setLinkDecorationFilteringData(WTF::move(parameters.linkDecorationFilteringData));
     setAllowedQueryParametersForAdvancedPrivacyProtections(WTF::move(parameters.allowedQueryParametersForAdvancedPrivacyProtections));
+    setLinkComponentHidingData(WTF::move(parameters.linkComponentHidingData));
 #endif
     if (parameters.windowFeatures) {
 #if ENABLE(DOCUMENT_PIP)
@@ -2848,6 +2848,7 @@ void WebPage::loadRequest(LoadParameters&& loadParameters)
     SendStopResponsivenessTimer stopper;
 
     m_pendingNavigationID = loadParameters.navigationID;
+    m_pendingRedirectResponseForInspector = WTF::move(loadParameters.redirectResponseForInspector);
     m_internals->pendingWebsitePolicies = WTF::move(loadParameters.websitePolicies);
     m_pendingUnpartitionedStorageSite = WTF::move(loadParameters.unpartitionedStorageSite);
     m_pendingAgentClusterAssignment = loadParameters.agentClusterAssignment;
@@ -2906,6 +2907,7 @@ void WebPage::loadRequest(LoadParameters&& loadParameters)
         userGestureIndicator.emplace(IsProcessingUserGesture::Yes);
 
     localFrame->loader().load(WTF::move(frameLoadRequest), WTF::move(loadParameters.requester));
+    m_pendingRedirectResponseForInspector = { };
     m_pendingUnpartitionedStorageSite = std::nullopt;
 
     ASSERT(!m_pendingNavigationID);
@@ -2997,7 +2999,15 @@ void WebPage::loadAlternateHTML(LoadParameters&& loadParameters)
         ASSERT_NOT_REACHED();
         return;
     }
-    protect(m_mainFrame->coreLocalFrame()->loader())->setProvisionalLoadErrorBeingHandledURL(provisionalLoadErrorURL);
+    RefPtr localFrame = m_mainFrame->coreLocalFrame() ? m_mainFrame->coreLocalFrame() : m_mainFrame->provisionalFrame();
+    if (!localFrame) {
+        ASSERT_NOT_REACHED();
+        return;
+    }
+    Ref frameLoader = localFrame->loader();
+    frameLoader->setProvisionalLoadErrorBeingHandledURL(provisionalLoadErrorURL);
+    if (RefPtr historyItemState = WTF::move(loadParameters.provisionalLoadErrorHistoryItem); historyItemState && loadParameters.provisionalLoadErrorLoadType)
+        frameLoader->setProvisionalLoadErrorBeingHandledHistoryItem(toHistoryItem(m_historyItemClient, *historyItemState), *loadParameters.provisionalLoadErrorLoadType);
 
     auto response = ResourceResponse::responseForMIMEType(URL(), loadParameters.MIMEType, sharedBuffer->size(), loadParameters.encodingName);
     m_pendingAgentClusterAssignment = loadParameters.agentClusterAssignment;
@@ -3005,7 +3015,7 @@ void WebPage::loadAlternateHTML(LoadParameters&& loadParameters)
         m_pendingAgentClusterAssignment = std::nullopt;
     });
     loadDataImpl(loadParameters.navigationID, loadParameters.shouldTreatAsContinuingLoad, WTF::move(loadParameters.websitePolicies), sharedBuffer.releaseNonNull(), ResourceRequest(WTF::move(baseURL)), WTF::move(response), WTF::move(unreachableURL), loadParameters.userData, loadParameters.isNavigatingToAppBoundDomain, WebCore::SubstituteData::SessionHistoryVisibility::Hidden);
-    protect(m_mainFrame->coreLocalFrame()->loader())->setProvisionalLoadErrorBeingHandledURL({ });
+    frameLoader->setProvisionalLoadErrorBeingHandledURL({ });
 }
 
 void WebPage::loadSimulatedRequestAndResponse(LoadParameters&& loadParameters, ResourceResponse&& simulatedResponse)
@@ -3137,10 +3147,12 @@ void WebPage::goToBackForwardItem(GoToBackForwardItemParameters&& parameters, Co
 #endif
 
     m_pendingNavigationID = parameters.navigationID;
+    m_pendingRedirectResponseForInspector = WTF::move(parameters.redirectResponseForInspector);
     m_internals->pendingWebsitePolicies = WTF::move(parameters.websitePolicies);
     m_pendingAgentClusterAssignment = parameters.agentClusterAssignment;
     auto pendingAgentClusterAssignmentScope = makeScopeExit([this] {
         m_pendingAgentClusterAssignment = std::nullopt;
+        m_pendingRedirectResponseForInspector = { };
     });
 
     Ref targetFrame = m_mainFrame;
@@ -3856,11 +3868,9 @@ RefPtr<ShareableBitmap> WebPage::shareableBitmapForNodeIncludingOffscreen(Node& 
         }
 
         if (imageElement) {
-            if (RefPtr cachedImage = imageElement->cachedImage()) {
-                if (RefPtr image = cachedImage->image()) {
-                    if (RefPtr nativeImage = image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { }.resolve(image->naturalDimensions()) }))
-                        bitmap = ShareableBitmap::createFromImageDraw(*nativeImage, ColorSpace::SRGB());
-                }
+            if (auto drawableImage = imageElement->drawableImageForSourceImage(DefaultSizing { })) {
+                if (RefPtr nativeImage = protect(drawableImage->image)->currentNativeImage(drawableImage->descriptor))
+                    bitmap = ShareableBitmap::createFromImageDraw(*nativeImage, ColorSpace::SRGB());
             }
         } else if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(node)) {
             if (RefPtr imageBuffer = canvasElement->makeRenderingResultsAvailable()) {
@@ -5747,7 +5757,6 @@ void WebPage::adjustSettingsForLockdownMode(Settings& settings, const WebPrefere
 {
     bool originalSiteIsolationEnabled = settings.siteIsolationEnabled();
     bool originalUseUIProcessForBackForwardItemLoading = settings.useUIProcessForBackForwardItemLoading();
-    bool originalDocumentIsolationPolicyEnabled = settings.documentIsolationPolicyEnabled();
     // Disable unstable Experimental settings, even if the user enabled them for local use.
     settings.disableUnstableFeaturesForModernWebKit();
     Settings::disableGlobalUnstableFeaturesForModernWebKit();
@@ -5758,8 +5767,6 @@ void WebPage::adjustSettingsForLockdownMode(Settings& settings, const WebPrefere
         settings.setSiteIsolationEnabled(true);
     if (originalUseUIProcessForBackForwardItemLoading)
         settings.setUseUIProcessForBackForwardItemLoading(true);
-    if (originalDocumentIsolationPolicyEnabled)
-        settings.setDocumentIsolationPolicyEnabled(true);
 
 #if PLATFORM(COCOA)
     if (settings.downloadableBinaryFontTrustedTypes() != DownloadableBinaryFontTrustedTypes::None) {
@@ -5971,6 +5978,10 @@ void WebPage::layoutIfNeeded()
 void WebPage::updateRendering()
 {
     protect(corePage())->updateRendering();
+
+#if PLATFORM(MAC)
+    findController().updateMatchRectsIfNeeded();
+#endif
 
 #if PLATFORM(IOS_FAMILY)
     if (auto pendingUpdate = std::exchange(m_pendingFocusedElementUpdate, { }))
@@ -9480,6 +9491,7 @@ Ref<DocumentLoader> WebPage::createDocumentLoader(LocalFrame& frame, ResourceReq
         if (m_pendingNavigationID) {
             documentLoader->setNavigationID(*m_pendingNavigationID);
             m_pendingNavigationID = std::nullopt;
+            documentLoader->setRedirectResponseFromPreviousProcessForInspector(std::exchange(m_pendingRedirectResponseForInspector, { }));
         }
 
         if (m_internals->pendingWebsitePolicies) {
@@ -9832,6 +9844,7 @@ void WebPage::suspendWithFrameItem(BackForwardFrameItemIdentifier identifier, Co
 
     unfreezeLayerTree(LayerTreeFreezeReason::BackgroundApplication);
     flushDeferredDidReceiveMouseEvent();
+    findController().hideFindUI();
 
     if (!BackForwardCache::singleton().addIfCacheable(identifier, *page, LoadWillContinueInAnotherProcess::Yes)) {
         WEBPAGE_RELEASE_LOG_ERROR(ProcessSwapping, "suspendWithFrameItem: addIfCacheable failed");
@@ -10170,43 +10183,6 @@ void WebPage::updateAttachmentAttributes(const String& identifier, std::optional
         attachment->updateAssociatedElementWithData(contentType, associatedElementData.isNull() ? WebCore::SharedBuffer::create() : associatedElementData.unsafeBuffer().releaseNonNull());
     }
     callback();
-}
-
-void WebPage::updateAttachmentIcon(const String& identifier, std::optional<ShareableBitmap::Handle>&& iconHandle, const WebCore::FloatSize& size)
-{
-    if (RefPtr attachment = attachmentElementWithIdentifier(identifier)) {
-        if (auto icon = iconHandle ? ShareableBitmap::create(WTF::move(*iconHandle)) : nullptr) {
-            if (attachment->isWideLayout()) {
-                if (auto imageBuffer = ImageBuffer::create(icon->size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1.0, ColorSpace::SRGB(), PixelFormat::BGRA8)) {
-                    icon->paint(imageBuffer->context(), IntPoint::zero(), IntRect(IntPoint::zero(), icon->size()));
-                    attachment->updateIconForWideLayout(encodeData(WTF::move(imageBuffer), "image/png"_s));
-                    return;
-                }
-            } else {
-                attachment->updateIconForNarrowLayout(icon->createNativeImage(), size);
-                return;
-            }
-        }
-
-        if (attachment->isWideLayout())
-            attachment->updateIconForWideLayout({ });
-        else
-            attachment->updateIconForNarrowLayout({ }, size);
-    }
-}
-
-void WebPage::requestAttachmentIcon(const String& identifier, const WebCore::FloatSize& size)
-{
-    if (RefPtr attachment = attachmentElementWithIdentifier(identifier)) {
-        String type = attachment->attachmentType();
-        String fileExtension;
-        if (RefPtr file = attachment->file()) {
-            fileExtension = FileSystem::pathExtension(file->name()).toString();
-            if (type.isEmpty() && file->isDirectory())
-                type = "public.folder"_s;
-        }
-        send(Messages::WebPageProxy::RequestAttachmentIcon(identifier, type, fileExtension, attachment->attachmentTitle(), size));
-    }
 }
 
 RefPtr<HTMLAttachmentElement> WebPage::attachmentElementWithIdentifier(const String& identifier) const
@@ -11309,11 +11285,12 @@ bool WebPage::isUsingUISideCompositing() const
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
 
-void WebPage::setLinkDecorationFilteringData(Vector<WebCore::LinkDecorationFilteringData>&& strings)
+void WebPage::setLinkDecorationFilteringData(Vector<WebCore::LinkDecorationFilteringData>&& stringsMoveIn)
 {
+    const auto strings = WTF::move(stringsMoveIn);
     m_internals->linkDecorationFilteringData.clear();
 
-    for (auto& data : borrow(strings)) {
+    for (auto& data : strings) {
         if (data.linkDecoration.isNull()) {
             WEBPAGE_RELEASE_LOG_ERROR(ResourceLoadStatistics, "Unable to set link decoration filtering data (invalid key)");
             ASSERT_NOT_REACHED();
@@ -11333,10 +11310,11 @@ void WebPage::setLinkDecorationFilteringData(Vector<WebCore::LinkDecorationFilte
     }
 }
 
-void WebPage::setAllowedQueryParametersForAdvancedPrivacyProtections(Vector<LinkDecorationFilteringData>&& allowStrings)
+void WebPage::setAllowedQueryParametersForAdvancedPrivacyProtections(Vector<LinkDecorationFilteringData>&& allowStringsMoveIn)
 {
+    const auto allowStrings = WTF::move(allowStringsMoveIn);
     m_internals->allowedQueryParametersForAdvancedPrivacyProtections.clear();
-    for (auto& data : borrow(allowStrings)) {
+    for (auto& data : allowStrings) {
         if (data.domain.string().isNull())
             continue;
 
@@ -11344,6 +11322,12 @@ void WebPage::setAllowedQueryParametersForAdvancedPrivacyProtections(Vector<Link
             return HashSet<String> { };
         }).iterator->value.add(data.linkDecoration);
     }
+}
+
+void WebPage::setLinkComponentHidingData(Vector<WebCore::LinkComponentHidingData>&& rules)
+{
+    m_internals->linkComponentHidingData = WTF::move(rules);
+    WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "setLinkComponentHidingData: %zu rules", m_internals->linkComponentHidingData.size());
 }
 
 #endif // ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
@@ -11357,7 +11341,7 @@ bool WebPage::shouldSkipDecidePolicyForResponse(const WebCore::ResourceResponse&
     if (statusCode == httpStatus204NoContent || statusCode >= httpStatus400BadRequest)
         return false;
 
-    if (!equalIgnoringASCIICase(response.mimeType(), "text/html"_s))
+    if (response.mimeType() != "text/html"_s)
         return false;
 
     if (response.url().protocolIsFile())
@@ -11368,7 +11352,7 @@ bool WebPage::shouldSkipDecidePolicyForResponse(const WebCore::ResourceResponse&
         return false;
 
     // The UI process checks that a document in a process for documents with a Document-Isolation-Policy has one.
-    if (ScriptExecutionContext::crossOriginMode() == CrossOriginMode::Isolated && m_page->settings().documentIsolationPolicyEnabled())
+    if (ScriptExecutionContext::crossOriginMode() == CrossOriginMode::Isolated && m_page->settings().documentIsolationPolicyEnabled() && m_page->settings().siteIsolationEnabled())
         return false;
 
     if (const Vector components = response.httpHeaderField(HTTPHeaderName::ContentDisposition).split(';'); !components.isEmpty() && equalIgnoringASCIICase(components[0].trim(isASCIIWhitespaceWithoutFF<char16_t>), "attachment"_s))
@@ -11593,14 +11577,15 @@ void WebPage::requestTargetedElementsForText(TargetedElementRequest&& request, C
     completion(protect(page->elementTargetingController())->searchTextInLocalFrames(WTF::move(request)));
 }
 
-void WebPage::requestTargetedFrameContent(Vector<WebCore::FrameIdentifier>&& frameIDs, CompletionHandler<void(HashMap<WebCore::FrameIdentifier, WebCore::TargetedFrameContent>&&)>&& completion)
+void WebPage::requestTargetedFrameContent(Vector<WebCore::FrameIdentifier>&& frameIDsMoveIn, CompletionHandler<void(HashMap<WebCore::FrameIdentifier, WebCore::TargetedFrameContent>&&)>&& completion)
 {
+    const auto frameIDs = WTF::move(frameIDsMoveIn);
     RefPtr page = corePage();
     if (!page)
         return completion({ });
 
     HashMap<WebCore::FrameIdentifier, WebCore::TargetedFrameContent> contentByFrame;
-    for (auto frameID : borrow(frameIDs)) {
+    for (auto frameID : frameIDs) {
         RefPtr webFrame = WebFrame::webFrame(frameID);
         RefPtr localFrame = webFrame ? webFrame->coreLocalFrame() : nullptr;
         if (!localFrame || localFrame->page() != page.get())

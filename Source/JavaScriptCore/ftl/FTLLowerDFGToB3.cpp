@@ -110,6 +110,7 @@
 #include "MicrotaskCall.h"
 #include "OperandsInlines.h"
 #include "PCToCodeOriginMap.h"
+#include "ParseInt.h"
 #include "ProbeContext.h"
 #include "PropertyInlineCache.h"
 #include "ProxyObject.h"
@@ -320,6 +321,7 @@ public:
         m_callFrame = m_out.framePointer();
         m_vmValue = m_out.constIntPtr(vm);
         m_numberTag = m_out.constInt64(JSValue::NumberTag);
+        m_numberTagAsDouble = m_out.bitCast(m_numberTag, Double);
         m_notCellMask = m_out.constInt64(JSValue::NotCellMask);
 
         if (m_graph.m_codeBlock->couldBeTainted())
@@ -2364,10 +2366,13 @@ private:
     {
         PatchpointValue* result = m_out.patchpoint(Double);
         result->append(value, ValueRep::SomeRegister);
-        result->append(m_out.doubleEncodeOffsetAsDouble, ValueRep::SomeRegister);
+        result->append(m_numberTagAsDouble, ValueRep::SomeRegister);
+        if (isX86_64() && !isX86_64_AVX())
+            result->clobber(RegisterSet::macroClobberedFPRs());
         result->setGenerator(
             [](CCallHelpers& jit, const StackmapGenerationParams& params) {
-                jit.add64(params[1].fpr(), params[2].fpr(), params[0].fpr());
+                AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isX86_64() && !isX86_64_AVX());
+                jit.sub64(params[1].fpr(), params[2].fpr(), params[0].fpr());
             });
         result->effects = Effects::none();
         return result;
@@ -2377,13 +2382,10 @@ private:
     {
         PatchpointValue* result = m_out.patchpoint(Double);
         result->append(value, ValueRep::SomeRegister);
-        result->append(m_out.doubleEncodeOffsetAsDouble, ValueRep::SomeRegister);
-        if (isX86_64() && !isX86_64_AVX())
-            result->clobber(RegisterSet::macroClobberedFPRs());
+        result->append(m_numberTagAsDouble, ValueRep::SomeRegister);
         result->setGenerator(
             [](CCallHelpers& jit, const StackmapGenerationParams& params) {
-                AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isX86_64() && !isX86_64_AVX());
-                jit.sub64(params[1].fpr(), params[2].fpr(), params[0].fpr());
+                jit.add64(params[1].fpr(), params[2].fpr(), params[0].fpr());
             });
         result->effects = Effects::none();
         return result;
@@ -2431,6 +2433,7 @@ private:
     {
         LBasicBlock nanCase = m_out.newBlock();
         LBasicBlock intCase = m_out.newBlock();
+        LBasicBlock nonIntCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(nanCase);
@@ -2441,17 +2444,20 @@ private:
 
         m_out.appendTo(nanCase, intCase);
         LValue boxedJSValue = m_out.bitCast(boxed, Int64);
+        m_out.branch(isInt32(boxedJSValue), unsure(intCase), unsure(nonIntCase));
+
+        m_out.appendTo(intCase, nonIntCase);
+        ValueFromBlock intResult = m_out.anchor(m_out.intToDouble(unboxInt32(boxedJSValue)));
+        m_out.jump(continuation);
+
+        m_out.appendTo(nonIntCase, continuation);
         speculate(BadType, noValue(), node, isNotNumber(boxedJSValue));
         ValueFromBlock nanResult = m_out.anchor(doubleValue);
-        m_out.branch(isInt32(boxedJSValue), unsure(intCase), unsure(continuation));
-
-        m_out.appendTo(intCase, continuation);
-        ValueFromBlock intResult = m_out.anchor(m_out.intToDouble(unboxInt32(boxedJSValue)));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
 
-        return m_out.phi(Double, fastResult, nanResult, intResult);
+        return m_out.phi(Double, fastResult, intResult, nanResult);
     }
 
     void compileValueRep()
@@ -5765,12 +5771,18 @@ private:
         Edge edge = m_node->child1();
         LValue cell = lowCell(edge);
 
-        if (m_node->arrayMode().alreadyChecked(m_graph, m_node, abstractValue(edge)))
-            return;
+        if (!m_node->arrayMode().alreadyChecked(m_graph, m_node, abstractValue(edge))) {
+            speculate(
+                BadIndexingType, jsValueValue(cell), nullptr,
+                m_out.logicalNot(isArrayTypeForCheckArray(cell, m_node->arrayMode())));
+        }
 
-        speculate(
-            BadIndexingType, jsValueValue(cell), nullptr,
-            m_out.logicalNot(isArrayTypeForCheckArray(cell, m_node->arrayMode())));
+        // A fixed view cannot be out of bounds. The array mode records that assumption, but the type check does not.
+        if (m_node->arrayMode().isSomeTypedArrayView() && !m_node->arrayMode().mayBeResizableOrGrowableSharedTypedArray()
+            && !m_graph.isNeverResizableOrGrowableSharedTypedArrayIncludingDataView(m_state.forNode(edge))) {
+            speculate(UnexpectedResizableArrayBufferView, jsValueValue(cell), m_node,
+                m_out.testNonZero32(m_out.load8ZeroExt32(cell, m_heaps.JSArrayBufferView_mode), m_out.constInt32(isResizableOrGrowableSharedMode)));
+        }
     }
 
     void compileCheckArrayOrEmpty()
@@ -11349,14 +11361,74 @@ IGNORE_CLANG_WARNINGS_END
         nukeStructureAndSetButterfly(lowStorage(m_node->child2()), lowCell(m_node->child1()));
     }
 
+    void compileToNumberString()
+    {
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        LValue string = lowString(m_node->child1());
+
+        LBasicBlock notRope = m_out.newBlock();
+        LBasicBlock isShort = m_out.newBlock();
+        LBasicBlock is8Bit = m_out.newBlock();
+        LBasicBlock loop = m_out.newBlock();
+        LBasicBlock isDigit = m_out.newBlock();
+        LBasicBlock isInteger = m_out.newBlock();
+        LBasicBlock notInteger = m_out.newBlock();
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        m_out.branch(isRopeString(string, m_node->child1()), rarely(slowPath), usually(notRope));
+
+        LBasicBlock lastNext = m_out.appendTo(notRope, isShort);
+        LValue stringImpl = m_out.loadPtr(string, m_heaps.JSString_value);
+        LValue length = m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length);
+        m_out.branch(m_out.aboveOrEqual(m_out.sub(length, m_out.int32One), m_out.constInt32(numberOfDigitsForSafeInt32)), unsure(slowPath), unsure(isShort));
+
+        m_out.appendTo(isShort, is8Bit);
+        m_out.branch(isNot8BitStringImpl(stringImpl), rarely(slowPath), usually(is8Bit));
+
+        m_out.appendTo(is8Bit, loop);
+        LValue data = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
+        LValue end = m_out.zeroExtPtr(length);
+        ValueFromBlock initialIndex = m_out.anchor(m_out.intPtrZero);
+        ValueFromBlock initialNumber = m_out.anchor(m_out.int32Zero);
+        m_out.jump(loop);
+
+        m_out.appendTo(loop, isDigit);
+        LValue index = m_out.phi(pointerType(), initialIndex);
+        LValue number = m_out.phi(Int32, initialNumber);
+        LValue digit = m_out.sub(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, data, index)), m_out.constInt32('0'));
+        m_out.branch(m_out.above(digit, m_out.constInt32(9)), unsure(notInteger), usually(isDigit));
+
+        m_out.appendTo(isDigit, isInteger);
+        LValue nextNumber = m_out.add(m_out.mul(number, m_out.constInt32(10)), digit);
+        LValue nextIndex = m_out.add(index, m_out.intPtrOne);
+        m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
+        m_out.addIncomingToPhi(number, m_out.anchor(nextNumber));
+        m_out.branch(m_out.below(nextIndex, end), unsure(loop), unsure(isInteger));
+
+        m_out.appendTo(isInteger, notInteger);
+        ValueFromBlock fastResult = m_out.anchor(boxInt32(nextNumber));
+        m_out.jump(continuation);
+
+        m_out.appendTo(notInteger, slowPath);
+        ValueFromBlock notIntegerResult = m_out.anchor(vmCall(Int64, operationToNumberStringAfterInteger, weakPointer(globalObject), string, m_out.castToInt32(index), number));
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowPath, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(Int64, operationToNumberString, weakPointer(globalObject), string));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        setJSValue(m_out.phi(Int64, fastResult, notIntegerResult, slowResult));
+    }
+
     void compileToNumber()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
         switch (m_node->child1().useKind()) {
         case StringUse: {
-            LValue value = lowString(m_node->child1());
-            setJSValue(vmCall(Int64, operationToNumberString, weakPointer(globalObject), value));
+            compileToNumberString();
             break;
         }
         case UntypedUse: {
@@ -18806,6 +18878,44 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         LValue base = lowJSValue(baseEdge);
+        if (m_node->enumeratorMetadata().contains(JSPropertyNameEnumerator::OwnStructureMode)) {
+            LBasicBlock checkIsCellBlock = m_out.newBlock();
+            LBasicBlock checkStructureBlock = m_out.newBlock();
+            LBasicBlock checkGenericModeBlock = m_out.newBlock();
+            LBasicBlock checkIndexBlock = m_out.newBlock();
+            LBasicBlock operationBlock = m_out.newBlock();
+            LBasicBlock continuation = m_out.newBlock();
+
+            LValue flags = m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_flags);
+            m_out.branch(m_out.equal(m_out.bitAnd(flags, m_out.constInt32(JSPropertyNameEnumerator::IndexedMode | JSPropertyNameEnumerator::OwnStructureMode)), m_out.constInt32(JSPropertyNameEnumerator::OwnStructureMode)), unsure(checkIsCellBlock), unsure(operationBlock));
+
+            m_out.appendTo(checkIsCellBlock);
+            m_out.branch(isCell(base, provenType(baseEdge)), usually(checkStructureBlock), rarely(operationBlock));
+
+            m_out.appendTo(checkStructureBlock);
+            m_out.branch(m_out.equal(m_out.load32(base, m_heaps.JSCell_structureID), m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureIDForNames)), unsure(checkGenericModeBlock), unsure(operationBlock));
+
+            m_out.appendTo(checkGenericModeBlock);
+            LValue newIndex = m_out.select(m_out.isZero32(mode), index, m_out.add(index, m_out.int32One));
+            ValueFromBlock ownStructureIndex = m_out.anchor(newIndex);
+            ValueFromBlock ownStructureMode = m_out.anchor(m_out.constInt32(JSPropertyNameEnumerator::OwnStructureMode));
+            m_out.branch(m_out.testIsZero32(flags, m_out.constInt32(JSPropertyNameEnumerator::GenericMode)), unsure(continuation), unsure(checkIndexBlock));
+
+            m_out.appendTo(checkIndexBlock);
+            m_out.branch(m_out.below(newIndex, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_endStructurePropertyIndex)), unsure(continuation), unsure(operationBlock));
+
+            m_out.appendTo(operationBlock);
+            LValue tuple = vmCall(toOperationType(pointerType()), operationEnumeratorNextUpdateIndexAndMode, weakPointer(globalObject), base, index, mode, enumerator);
+            ValueFromBlock operationIndex = m_out.anchor(m_out.castToInt32(m_out.extract(tuple, 0)));
+            ValueFromBlock operationMode = m_out.anchor(m_out.castToInt32(m_out.extract(tuple, 1)));
+            m_out.jump(continuation);
+
+            m_out.appendTo(continuation);
+            setTuple(0, m_out.phi(Int32, ownStructureIndex, operationIndex));
+            setTuple(1, m_out.phi(Int32, ownStructureMode, operationMode));
+            return;
+        }
+
         LValue tuple = vmCall(toOperationType(pointerType()), operationEnumeratorNextUpdateIndexAndMode, weakPointer(globalObject), base, index, mode, enumerator);
 
         setTuple(0, m_out.castToInt32(m_out.extract(tuple, 0)));
@@ -28492,6 +28602,7 @@ IGNORE_CLANG_WARNINGS_END
     LValue m_vmValue;
     LValue m_captured;
     LValue m_numberTag;
+    LValue m_numberTagAsDouble;
     LValue m_notCellMask;
 
     HashMap<Node*, LoweredNodeValue> m_int32Values;

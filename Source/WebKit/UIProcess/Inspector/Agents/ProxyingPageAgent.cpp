@@ -166,6 +166,45 @@ void ProxyingPageAgent::frameDetached(FrameIdentifier)
     // frameDestroyed(). Reporting here would remove live frames on every swap. See webkit.org/b/308896.
 }
 
+void ProxyingPageAgent::frameCreated(WebFrameProxy& frame)
+{
+    if (!m_enabled)
+        return;
+
+    String parentFrameId;
+    if (RefPtr parentFrame = frame.parentFrame())
+        parentFrameId = protocolFrameIdForFrameID(parentFrame->frameID());
+
+    m_frontendDispatcher->frameAttached(protocolFrameIdForFrameID(frame.frameID()), parentFrameId);
+}
+
+void ProxyingPageAgent::provisionalFrameCreated(WebFrameProxy& frame, ProcessIdentifier processID)
+{
+    if (!m_enabled)
+        return;
+
+    RefPtr parentFrame = frame.parentFrame();
+    if (!parentFrame)
+        return;
+
+    m_frontendDispatcher->frameAttached(IdentifierRegistry::protocolFrameId(frame.frameID(), processID), protocolFrameIdForFrameID(parentFrame->frameID()));
+}
+
+void ProxyingPageAgent::navigatedWithinDocument(IPC::Connection& connection, FrameIdentifier frameID, IPC::Untrusted<URL>&& untrustedURL, IPC::Untrusted<URL>&& untrustedBaseURL)
+{
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!frame || !protect(frame->process())->hasConnection(connection))
+        return;
+
+    auto url = WTF::move(untrustedURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+    auto baseURL = WTF::move(untrustedBaseURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
+    if (auto it = m_cachedFrameDocumentInfo.find(frameID); it != m_cachedFrameDocumentInfo.end())
+        it->value.url = url;
+
+    m_frontendDispatcher->navigatedWithinDocument(protocolFrameIdForFrameID(frameID), url.string(), baseURL.string());
+}
+
 void ProxyingPageAgent::frameDestroyed(FrameIdentifier frameID)
 {
     // Called from WebFrameProxy's destruction path (via WebPageInspectorController::willDestroyFrame).
@@ -666,13 +705,14 @@ void ProxyingPageAgent::searchInResource(const Protocol::Network::FrameId& frame
 
     // The frontend may send an empty string when there is no requestId; treat that as the
     // frame+URL branch, matching the legacy InspectorPageAgent::searchInResource shape.
-    auto convertMatchesAndForward = [callback = callback.copyRef()](Vector<Inspector::SearchMatch>&& matches, const String& errorString) mutable {
+    auto convertMatchesAndForward = [callback = callback.copyRef()](Vector<Inspector::SearchMatch>&& matchesMoveIn, const String& errorString) mutable {
+        const auto matches = WTF::move(matchesMoveIn);
         if (!errorString.isEmpty()) {
             callback->sendFailure(errorString);
             return;
         }
         auto array = JSON::ArrayOf<Protocol::GenericTypes::SearchMatch>::create();
-        for (auto& match : borrow(matches)) {
+        for (auto& match : matches) {
             array->addItem(Protocol::GenericTypes::SearchMatch::create()
                 .setLineNumber(match.lineNumber)
                 .setLineContent(match.lineContent)

@@ -100,8 +100,6 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderBlockFlow);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderBlockFlowRareData);
 
-bool RenderBlock::s_canPropagateFloatIntoSibling = false;
-
 struct SameSizeAsMarginInfo {
     uint32_t bitfields : 16;
     LayoutUnit margins[2];
@@ -647,21 +645,34 @@ void RenderBlockFlow::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit 
     LayoutUnit oldHeight = logicalHeight();
     auto afterPaddingEdge = paddingBoxLogicalBottom();
 
+    // Size containment lays the box out "as if it had no contents".
+    auto autoHeight = logicalHeightForSizeContainment().value_or(oldHeight);
     updateLogicalHeight();
     LayoutUnit newHeight = logicalHeight();
 
-    auto undoBottomMarginCollapsingIfMinHeightApplied = [&] {
-        // When min-height increases the block's height beyond the auto height, the last
-        // child's bottom margin can no longer collapse through the parent (CSS2 8.3.1).
-        // Reset the propagated after-margin to just the parent's own margin.
-        if (newHeight <= oldHeight || !style().logicalHeight().isAuto())
+    auto undoBottomMarginCollapsingIfNeeded = [&] {
+        auto positiveMarginAfter = std::max(0_lu, marginAfter(writingMode()));
+        auto negativeMarginAfter = std::max(0_lu, -marginAfter(writingMode()));
+        auto marginAfterHasQuirk = style().marginAfter().hasQuirk();
+        // The after-margin of this block is still its own margin: either no child margin was propagated into it, or the propagated one changed nothing.
+        if (maxPositiveMarginAfter() == positiveMarginAfter && maxNegativeMarginAfter() == negativeMarginAfter && hasMarginAfterQuirk() == marginAfterHasQuirk)
             return;
-        auto& logicalMinHeight = style().logicalMinHeight();
-        if (logicalMinHeight.isAuto() || logicalMinHeight.isPossiblyZero())
+        auto lastChildMarginCollapsesThrough = [&] {
+            // "For the purpose of margin collapsing (CSS 2 § 8.3.1 Collapsing margins), if the block axis is the ratio-dependent axis,
+            // it is not considered to have a computed block-size of auto." https://drafts.csswg.org/css-sizing-4/#aspect-ratio-margin-collapse
+            if (shouldComputeLogicalHeightFromAspectRatio())
+                return false;
+            // The last child's bottom margin does not collapse through the block when min-height or max-height makes
+            // the block's height differ from its auto height.
+            return constrainLogicalHeightByMinMax(autoHeight, autoHeight - borderAndPaddingLogicalHeight()) == autoHeight;
+        };
+        if (lastChildMarginCollapsesThrough())
             return;
-        setMaxMarginAfterValues(std::max(0_lu, marginAfter(writingMode())), std::max(0_lu, -marginAfter(writingMode())));
+        // Reset the propagated after-margin to the block's own margin.
+        setMaxMarginAfterValues(positiveMarginAfter, negativeMarginAfter);
+        setHasMarginAfterQuirk(marginAfterHasQuirk);
     };
-    undoBottomMarginCollapsingIfMinHeightApplied();
+    undoBottomMarginCollapsingIfNeeded();
 
     LayoutUnit alignContentShift;
     auto shouldApplyAlignContent = [&] {
@@ -1300,7 +1311,7 @@ void RenderBlockFlow::performBlockStepSizing(RenderBox& child, LayoutUnit blockS
 void RenderBlockFlow::layoutBlockChild(RenderBox& child, MarginInfo& marginInfo, LayoutUnit& previousFloatLogicalBottom, LayoutUnit& maxFloatLogicalBottom)
 {
     // This happens before the child's own layout, so its descendants are already up to date by the time it lays them out.
-    LineClampUpdater::setIsForcedHidden(child, LineClampUpdater::isAfterClampPoint(child));
+    LineClampUpdater::setIsForcedHidden(child, LineClampUpdater::isAfterClampPoint(child) || (multiColumnFlow() && multiColumnFlow()->isAfterDiscardedOverflowColumns(child)));
     if (child.isForceHiddenByLineClamp())
         return LineClampUpdater::skipLayoutForForcedHidden(child);
 
@@ -2739,8 +2750,9 @@ void RenderBlockFlow::styleDidChange(Style::Difference diff, const Style::Comput
     // blocks, then we need to find the top most parent containing that overhanging float and
     // then mark its descendants with floats for layout and clear all floats from its next
     // sibling blocks that exist in our float list. See bug 56299 and 62875.
+    bool couldPropagateFloatIntoSibling = oldStyle && oldStyle->floating() == Float::None && !oldStyle->hasOutOfFlowPosition() && !avoidsFloats(*this, *oldStyle);
     bool canPropagateFloatIntoSibling = !isFloatingOrOutOfFlowPositioned() && !avoidsFloats();
-    if (diff == Style::DifferenceResult::Layout && s_canPropagateFloatIntoSibling && !canPropagateFloatIntoSibling && hasOverhangingFloats()) {
+    if (diff == Style::DifferenceResult::Layout && couldPropagateFloatIntoSibling && !canPropagateFloatIntoSibling && hasOverhangingFloats()) {
         RenderBlockFlow* parentBlock = this;
         for (CheckedRef ancestor : ancestorsOfType<RenderBlockFlow>(*this)) {
             if (ancestor->isRenderView())
@@ -2770,7 +2782,7 @@ void RenderBlockFlow::styleDidChange(Style::Difference diff, const Style::Comput
 
 void RenderBlockFlow::updateStylesForColumnChildren(const Style::ComputedStyle* oldStyle)
 {
-    auto columnsNeedLayout = oldStyle && (oldStyle->columnCount() != style().columnCount() || oldStyle->columnWidth() != style().columnWidth()); 
+    auto columnsNeedLayout = oldStyle && (oldStyle->columnCount() != style().columnCount() || oldStyle->columnWidth() != style().columnWidth() || oldStyle->overflowContinue() != style().overflowContinue());
     for (CheckedPtr child = firstChildBox(); child && (child->isRenderFragmentedFlow() || child->isRenderMultiColumnSet()); child = child->nextSiblingBox()) {
         child->setStyle(Style::ComputedStyle::createAnonymousStyleWithDisplay(protect(style()), Style::DisplayType::BlockFlow));
         if (columnsNeedLayout)
@@ -2781,9 +2793,15 @@ void RenderBlockFlow::updateStylesForColumnChildren(const Style::ComputedStyle* 
 void RenderBlockFlow::styleWillChange(Style::Difference diff, const Style::ComputedStyle& newStyle)
 {
     CheckedPtr oldStyle = hasInitializedStyle() ? &style() : nullptr;
-    s_canPropagateFloatIntoSibling = oldStyle && !isFloatingOrOutOfFlowPositioned() && !avoidsFloats();
 
     if (oldStyle) {
+        // FIXME: It is highly unlikely that a style mutation has effect on both the formatting context the box lives in
+        // and the one it establishes but calling only one would require to come up with a list of properties that only affects one or the other.
+        if (diff >= Style::DifferenceResult::Repaint) {
+            if (CheckedPtr inlineLayout = this->inlineLayout())
+                inlineLayout->rootStyleWillChange(*this, newStyle);
+        }
+
         auto oldPosition = oldStyle->position();
         auto newPosition = newStyle.position();
 
@@ -4147,6 +4165,8 @@ bool RenderBlockFlow::relayoutForPagination()
     bool needsRelayout;
     bool neededRelayout = false;
     bool firstPass = true;
+    // Laying out again for the discarded content may change what precedes the overflow columns, so it's done once.
+    bool didUpdateDiscardedContent = false;
     do {
         // Column heights may change here because of balancing. We may have to do multiple layout
         // passes, depending on how the contents is fitted to the changed column heights. In most
@@ -4164,6 +4184,11 @@ bool RenderBlockFlow::relayoutForPagination()
                 // height is constrained.
                 multicolSet->setChildNeedsLayout(MarkingBehavior::OnlyThis);
             }
+        }
+        // The final column heights decide which overflow columns are discarded, with the content in and after them.
+        if (!needsRelayout && !didUpdateDiscardedContent) {
+            didUpdateDiscardedContent = true;
+            needsRelayout = protect(multiColumnFlow())->updateDiscardedContent();
         }
         if (needsRelayout) {
             // Layout again. Column balancing resulted in a new height.
@@ -4551,8 +4576,14 @@ void RenderBlockFlow::layoutInlineContent(RelayoutChildren relayoutChildren, Lay
     auto oldContentTopAndBottomIncludingInkOverflow = inlineContentTopAndBottomIncludingInkOverflow();
     m_previousInlineLayoutContentTopAndBottomIncludingInkOverflow = { };
 
-    auto mayRunSimpleBlockContentInInlineLayout = inlineContentStatus.onlyBlockContentNeedsLayout && *inlineContentStatus.onlyBlockContentNeedsLayout;
-    if (mayRunSimpleBlockContentInInlineLayout) {
+    auto mayRunSimpleBlockContentInInlineLayout = [&] {
+        if (!inlineContentStatus.onlyBlockContentNeedsLayout || !*inlineContentStatus.onlyBlockContentNeedsLayout)
+            return false;
+        // layoutSimpleBlockContentInInline() keeps the previous used height, which layoutBlock() would take for the content height under min-height or max-height.
+        auto& logicalMinHeight = style().logicalMinHeight();
+        return style().logicalMaxHeight().isNone() && (logicalMinHeight.isAuto() || logicalMinHeight.isKnownZero());
+    };
+    if (mayRunSimpleBlockContentInInlineLayout()) {
         auto marginInfo = MarginInfo { *this, MarginInfo::IgnoreScrollbarForAfterMargin::No };
         if (layoutSimpleBlockContentInInline(marginInfo)) {
             setLogicalHeight(previousHeight);

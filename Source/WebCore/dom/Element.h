@@ -464,6 +464,9 @@ public:
     virtual bool rendererIsNeeded(const Style::ComputedStyle&);
     virtual bool isReplaced(const Style::ComputedStyle* = nullptr) const { return false; }
 
+    // Call when state that the renderer depends on changes. RenderTreeUpdater transfers it in the next render tree update.
+    void invalidateRendererState();
+
     inline ShadowRoot* shadowRoot() const;
     RefPtr<ShadowRoot> shadowRootForBindings(JSC::JSGlobalObject&) const;
     RefPtr<ShadowRoot> openOrClosedShadowRoot() const;
@@ -784,6 +787,7 @@ public:
 
     inline bool hasID() const;
     inline bool hasClass() const;
+    NODELETE bool idOrClassMayNeedCaseFoldingUpdate() const;
     inline bool hasName() const;
     inline const SpaceSplitString& classNames() const;
     inline bool hasClassName(const AtomString& className) const;
@@ -904,6 +908,9 @@ public:
     NODELETE void clearLastRememberedLogicalWidth();
     void setLastRememberedLogicalHeight(LayoutUnit);
     NODELETE void clearLastRememberedLogicalHeight();
+
+    NODELETE std::optional<TransformationMatrix> canvasTransform() const;
+    void setCanvasTransform(const std::optional<TransformationMatrix>&);
 
     RefPtr<Element> findAnchorElementForLink(String& outAnchorName);
 

@@ -613,7 +613,7 @@ public:
     };
     ExceptionOr<String> layerTreeAsText(Document&, unsigned short flags) const;
     String viewTransitionOldCaptureState(Document&, const AtomString& name) const;
-    enum class LayerType { Primary, Backdrop };
+    enum class LayerType { Primary, Backdrop, CanvasContents };
     ExceptionOr<uint64_t> layerIDForElement(Element&, LayerType);
     ExceptionOr<String> repaintRectsAsText() const;
 
@@ -971,6 +971,7 @@ public:
     void setMockCaptionDisplaySettingsClientCallback(RefPtr<MockCaptionDisplaySettingsClientCallback>&&);
     NODELETE MockCaptionDisplaySettingsClientCallback* mockCaptionDisplaySettingsClientCallback() const;
     NODELETE RefPtr<MediaControlsHost> controlsHostForMediaElement(HTMLMediaElement&);
+    void setProjectionViewportSizeForVideoElement(HTMLVideoElement&, double width, double height);
 #endif
 
     ExceptionOr<Ref<DOMRect>> selectionBounds();
@@ -1094,7 +1095,7 @@ public:
 
     String resourceLoadStatisticsForURL(const DOMURL&);
     NODELETE void setTrackingPreventionEnabled(bool);
-    bool isPrevalentDomainScriptOnStack() const;
+    bool isThirdPartyScriptOnStack() const;
 
     bool isReadableStreamDisturbed(ReadableStream&);
     void observeReadableStreamLifetime(ReadableStream&);
@@ -1527,6 +1528,7 @@ public:
     };
 
     void setCookie(CookieData&&);
+    void deleteCookie(const String& cookieName);
     Vector<CookieData> getCookies() const;
 
     // In combination with createWebDriverCookieData() this attempts to implement

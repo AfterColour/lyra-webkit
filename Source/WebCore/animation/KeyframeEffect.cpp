@@ -1008,7 +1008,7 @@ auto KeyframeEffect::getKeyframes() -> Vector<ComputedKeyframe>
     if (m_animationType == WebAnimationType::CSSAnimation && m_target->isConnected()) {
         auto matchingRules = protect(target->styleResolver())->pseudoStyleRulesForElement(target.get(), m_pseudoElementIdentifier, Style::Resolver::AllCSSRules);
         for (auto& matchedRule : matchingRules)
-            styleProperties->mergeAndOverrideOnConflict(protect(matchedRule->properties()));
+            styleProperties->mergeAndOverrideOnConflict(protect(matchedRule.rule->properties()));
         if (RefPtr target = dynamicDowncast<StyledElement>(*m_target); target && !m_pseudoElementIdentifier) {
             if (RefPtr inlineProperties = target->inlineStyle())
                 styleProperties->mergeAndOverrideOnConflict(*inlineProperties);
@@ -1159,7 +1159,7 @@ ExceptionOr<void> KeyframeEffect::processKeyframes(JSGlobalObject& lexicalGlobal
     Vector<ParsedKeyframe> parsedKeyframes;
 
     // 3. Let method be the result of GetMethod(object, @@iterator).
-    auto method = keyframesInput.get()->get(&lexicalGlobalObject, vm.propertyNames->iteratorSymbol);
+    auto method = keyframesInput.get()->get(&lexicalGlobalObject, JSC::Identifiers::iteratorSymbol());
 
     // 4. Check the completion record of method.
     RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::TypeError });

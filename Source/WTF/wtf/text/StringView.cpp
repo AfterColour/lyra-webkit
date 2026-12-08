@@ -106,23 +106,30 @@ bool StringView::endsWithIgnoringASCIICase(StringView suffix) const
     return ::WTF::endsWithIgnoringASCIICase(*this, suffix);
 }
 
-template<typename CharacterType> ASCIICString makeLossyASCIICString(std::span<const CharacterType> characters)
+ASCIICString makeASCIICString(StringView string)
 {
-    std::span<char> characterBuffer;
-    auto result = ASCIICString::newUninitialized(characters.size(), characterBuffer);
-
-    size_t characterBufferIndex = 0;
-    for (auto character : characters)
-        characterBuffer[characterBufferIndex++] = isASCIIPrintable(character) ? static_cast<char>(character) : '?';
-
+    ASSERT(string.containsOnlyASCII());
+    std::span<char> characters;
+    auto result = ASCIICString::newUninitialized(string.length(), characters);
+    if (string.is8Bit())
+        memcpySpan(characters, byteCast<char>(string.span8()));
+    else
+        StringImpl::copyCharacters(byteCast<Latin1Character>(characters), string.span16());
     return result;
 }
 
-ASCIICString makeLossyASCIICString(StringView string)
+Latin1CString makeLatin1CString(StringView string)
 {
+    if (string.isEmpty())
+        return Latin1CString { ""_span8 };
+
     if (string.is8Bit())
-        return makeLossyASCIICString(string.span8());
-    return makeLossyASCIICString(string.span16());
+        return Latin1CString { string.span8() };
+
+    std::span<Latin1Character> characterBuffer;
+    auto result = Latin1CString::newUninitialized(string.length(), characterBuffer);
+    StringImpl::copyCharacters(characterBuffer, string.span16());
+    return result;
 }
 
 std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView string, ConversionMode mode)
@@ -516,6 +523,14 @@ String normalizedNFC(const String& string)
     if (result.underlyingString.isNull())
         return string;
     return result.underlyingString;
+}
+
+RefPtr<StringImpl> Detail::normalizedNFC(StringImpl* string)
+{
+    auto result = normalizedNFC(StringView { string });
+    if (result.underlyingString.isNull())
+        return string;
+    return result.underlyingString.releaseImpl();
 }
 
 size_t utf8Length(StringView string)

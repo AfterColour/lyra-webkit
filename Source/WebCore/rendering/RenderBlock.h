@@ -127,7 +127,9 @@ public:
     NODELETE LayoutRect logicalRectToPhysicalRect(const LayoutPoint& physicalPosition, const LayoutRect& logicalRect) const;
 
     bool establishesIndependentFormattingContext() const;
+    static bool establishesIndependentFormattingContext(const RenderBlock&, const Style::ComputedStyle&);
     bool createsNewFormattingContext() const;
+    static bool createsNewFormattingContext(const RenderBlock&, const Style::ComputedStyle&);
 
     static TextRun constructTextRun(StringView, const Style::ComputedStyle&,
         ExpansionBehavior = ExpansionBehavior::defaultBehavior(), TextRunFlags = DefaultTextRunFlags);
@@ -247,7 +249,6 @@ public:
     virtual std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthsForFieldsetLegend() const;
 
     void adjustBorderBoxRectForPainting(LayoutRect&) override;
-    LayoutRect paintRectToClipOutFromBorder(const LayoutRect&) override;
 
     Node* nodeForHitTest() const override;
 
@@ -264,7 +265,7 @@ public:
 
 protected:
     RenderFragmentedFlow* locateEnclosingFragmentedFlow() const override;
-    bool establishesIndependentFormattingContextIgnoringDisplayType(const Style::ComputedStyle&) const;
+    static bool establishesIndependentFormattingContextIgnoringDisplayType(const RenderBlock&, const Style::ComputedStyle&);
 
     void layout() override;
 
@@ -290,8 +291,8 @@ protected:
 
     std::optional<ScrollbarUpdateScope> updateScrollInfoAfterLayout();
 
-    void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
+    void updateFromStyle() override;
 
     bool simplifiedLayout();
     virtual void simplifiedNormalFlowLayout();
@@ -299,8 +300,6 @@ protected:
     bool childBoxIsUnsplittableForFragmentation(const RenderBox& child) const;
 
     static LayoutUnit layoutOverflowLogicalBottom(const RenderBlock&);
-
-    virtual bool isPointInOverflowControl(HitTestResult&, const LayoutPoint& locationInContainer, const LayoutPoint& accumulatedOffset);
 
     virtual void computeInFlowOverflow(LayoutRect contentArea, OptionSet<ComputeOverflowOptions> = { });
     void addOverflowFromOutOfFlowBoxes();
@@ -368,10 +367,6 @@ private:
     bool contentBoxLogicalWidthChanged(const Style::ComputedStyle&, const Style::ComputedStyle&);
     bool paddingBoxLogicalHeightChanged(const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle);
     bool scrollbarWidthDidChange(const Style::ComputedStyle&, const Style::ComputedStyle&, ScrollbarOrientation);
-
-private:
-    // Used to store state between styleWillChange and styleDidChange
-    static bool s_canPropagateFloatIntoSibling;
 };
 
 NODELETE LayoutUnit blockDirectionOffset(RenderBlock& rootBlock, const LayoutSize& offsetFromRootBlock);

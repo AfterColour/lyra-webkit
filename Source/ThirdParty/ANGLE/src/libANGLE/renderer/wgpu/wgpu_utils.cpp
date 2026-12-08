@@ -138,23 +138,6 @@ bool IsWgpuError(WGPUMapAsyncStatus mapAsyncStatus)
     return mapAsyncStatus != WGPUMapAsyncStatus_Success;
 }
 
-ClearValuesArray::ClearValuesArray() : mValues{}, mEnabled{} {}
-ClearValuesArray::~ClearValuesArray() = default;
-
-ClearValuesArray::ClearValuesArray(const ClearValuesArray &other)          = default;
-ClearValuesArray &ClearValuesArray::operator=(const ClearValuesArray &rhs) = default;
-
-void ClearValuesArray::store(uint32_t index, const ClearValues &clearValues)
-{
-    mValues[index] = clearValues;
-    mEnabled.set(index);
-}
-
-gl::DrawBufferMask ClearValuesArray::getColorMask() const
-{
-    return gl::DrawBufferMask(mEnabled.bits() & kUnpackedColorBuffersMask);
-}
-
 bool operator==(const PackedRenderPassColorAttachment &a, const PackedRenderPassColorAttachment &b)
 {
     return std::tie(a.view, a.depthSlice, a.loadOp, a.storeOp, a.clearValue) ==
@@ -179,6 +162,56 @@ bool operator==(const PackedRenderPassDescriptor &a, const PackedRenderPassDescr
 bool operator!=(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b)
 {
     return !(a == b);
+}
+
+bool HaveSameAttachments(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b)
+{
+    if (a.colorAttachments.size() != b.colorAttachments.size() ||
+        a.depthStencilAttachment.has_value() != b.depthStencilAttachment.has_value())
+    {
+        return false;
+    }
+    for (size_t i = 0; i < a.colorAttachments.size(); ++i)
+    {
+        const PackedRenderPassColorAttachment &colorA = a.colorAttachments[i];
+        const PackedRenderPassColorAttachment &colorB = b.colorAttachments[i];
+        if (std::tie(colorA.view, colorA.depthSlice, colorA.storeOp) !=
+            std::tie(colorB.view, colorB.depthSlice, colorB.storeOp))
+        {
+            return false;
+        }
+    }
+    if (!a.depthStencilAttachment.has_value())
+    {
+        return true;
+    }
+    const PackedRenderPassDepthStencilAttachment &dsA = a.depthStencilAttachment.value();
+    const PackedRenderPassDepthStencilAttachment &dsB = b.depthStencilAttachment.value();
+    return std::tie(dsA.view, dsA.depthStoreOp, dsA.depthReadOnly, dsA.stencilStoreOp,
+                    dsA.stencilReadOnly) == std::tie(dsB.view, dsB.depthStoreOp, dsB.depthReadOnly,
+                                                     dsB.stencilStoreOp, dsB.stencilReadOnly);
+}
+
+bool IsLoadStoreOnlyRenderPass(const PackedRenderPassDescriptor &desc)
+{
+    for (const PackedRenderPassColorAttachment &colorAttachment : desc.colorAttachments)
+    {
+        if (colorAttachment.loadOp != WGPULoadOp_Load ||
+            colorAttachment.storeOp != WGPUStoreOp_Store)
+        {
+            return false;
+        }
+    }
+    if (!desc.depthStencilAttachment.has_value())
+    {
+        return true;
+    }
+    const PackedRenderPassDepthStencilAttachment &ds = desc.depthStencilAttachment.value();
+    const bool depthLoadStore   = ds.depthReadOnly || (ds.depthLoadOp == WGPULoadOp_Load &&
+                                                       ds.depthStoreOp == WGPUStoreOp_Store);
+    const bool stencilLoadStore = ds.stencilReadOnly || (ds.stencilLoadOp == WGPULoadOp_Load &&
+                                                         ds.stencilStoreOp == WGPUStoreOp_Store);
+    return depthLoadStore && stencilLoadStore;
 }
 
 RenderPassEncoderHandle CreateRenderPass(const DawnProcTable *wgpu,
@@ -270,6 +303,10 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     // Blit extensions
     glExtensions->framebufferBlitANGLE = true;
     glExtensions->framebufferBlitNV    = true;
+
+    // Framebuffers are flipped with the viewport, the scissor and the driver uniforms, as window
+    // surfaces are (FramebufferWgpu::flipY()).
+    glExtensions->framebufferFlipYMESA = true;
 
     // Occlusion queries use WebGPU occlusion query sets.
     glExtensions->occlusionQueryBooleanEXT = true;
@@ -478,6 +515,16 @@ bool IsStripPrimitiveTopology(WGPUPrimitiveTopology topology)
         default:
             return false;
     }
+}
+
+void CopyBufferToBuffer(const DawnProcTable *wgpu,
+                        const CommandEncoderHandle &encoder,
+                        const BufferSlice &src,
+                        const BufferSlice &dst)
+{
+    RELEASE_ASSERT(src.size() == dst.size());
+    wgpu->commandEncoderCopyBufferToBuffer(encoder.get(), src.buffer().get(), src.offset(),
+                                           dst.buffer().get(), dst.offset(), src.size());
 }
 
 ErrorScope::ErrorScope(const DawnProcTable *procTable,

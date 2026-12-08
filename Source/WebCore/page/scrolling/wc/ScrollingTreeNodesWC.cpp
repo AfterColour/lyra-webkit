@@ -154,12 +154,13 @@ void ScrollingTreeFrameScrollingNodeWC::repositionRelatedLayers()
     if (m_counterScrollingLayer)
         tree.addLayerUpdate(m_counterScrollingLayer.asOptional(), layoutViewport.location());
 
+    auto scale = delegatedPageScaleFactor();
     auto contentInsets = obscuredContentInsets();
     if (m_insetClipLayer && m_rootContentsLayer) {
-        auto insetClipPosition = LocalFrameView::insetClipLayerRect(scrollPosition, totalContentsSize(), contentInsets, sizeForVisibleContent()).location();
+        auto insetClipPosition = LocalFrameView::insetClipLayerRect(scrollPosition, totalContentsSize(), contentInsets, sizeForVisibleContent(), scale).location();
         tree.addLayerUpdate(m_insetClipLayer.asOptional(), insetClipPosition);
 
-        auto rootContentsPosition = LocalFrameView::positionForRootContentLayer(scrollPosition, scrollOrigin(), contentInsets, headerHeight());
+        auto rootContentsPosition = LocalFrameView::positionForRootContentLayer(scrollPosition, scrollOrigin(), contentInsets, headerHeight(), scale);
         tree.addLayerUpdate(m_rootContentsLayer.asOptional(), rootContentsPosition);
         if (m_contentShadowLayer)
             tree.addLayerUpdate(m_contentShadowLayer.asOptional(), rootContentsPosition);

@@ -130,6 +130,7 @@
 #endif
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+#include <WebCore/LinkComponentHidingData.h>
 #include <WebCore/LinkDecorationFilteringData.h>
 #endif
 
@@ -1949,8 +1950,6 @@ public:
 #if ENABLE(ATTACHMENT_ELEMENT)
     void insertAttachment(const String& identifier, std::optional<uint64_t>&& fileSize, const String& fileName, const String& contentType, CompletionHandler<void()>&&);
     void updateAttachmentAttributes(const String& identifier, std::optional<uint64_t>&& fileSize, const String& contentType, const String& fileName, const IPC::SharedBufferReference& associatedElementData, CompletionHandler<void()>&&);
-    void updateAttachmentIcon(const String& identifier, std::optional<WebCore::ShareableBitmap::Handle>&& icon, const WebCore::FloatSize&);
-    void requestAttachmentIcon(const String& identifier, const WebCore::FloatSize&);
 #endif
 
 #if ENABLE(APPLICATION_MANIFEST)
@@ -2092,7 +2091,7 @@ public:
 
     std::pair<URL, WebCore::DidFilterLinkDecoration> applyLinkDecorationFilteringWithResult(const URL&, WebCore::LinkDecorationFilteringTrigger);
     URL applyLinkDecorationFiltering(const URL& url, WebCore::LinkDecorationFilteringTrigger trigger) { return applyLinkDecorationFilteringWithResult(url, trigger).first; }
-    URL allowedQueryParametersForAdvancedPrivacyProtections(const URL&);
+    URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL&);
 
 #if ENABLE(IMAGE_ANALYSIS)
     void requestTextRecognition(WebCore::Element&, WebCore::TextRecognitionOptions&&, CompletionHandler<void(RefPtr<WebCore::Element>&&)>&& = { });
@@ -2445,6 +2444,7 @@ private:
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     void setLinkDecorationFilteringData(Vector<WebCore::LinkDecorationFilteringData>&&);
     void setAllowedQueryParametersForAdvancedPrivacyProtections(Vector<WebCore::LinkDecorationFilteringData>&&);
+    void setLinkComponentHidingData(Vector<WebCore::LinkComponentHidingData>&&);
 #endif
 
 #if ENABLE(META_VIEWPORT)
@@ -3464,6 +3464,7 @@ private:
     bool m_isAppNapEnabled { true };
 
     Markable<WebCore::NavigationIdentifier> m_pendingNavigationID;
+    WebCore::ResourceResponse m_pendingRedirectResponseForInspector;
     std::optional<WebCore::RegistrableDomain> m_pendingUnpartitionedStorageSite;
     std::optional<WebCore::AgentClusterAssignment> m_pendingAgentClusterAssignment;
 
@@ -3669,7 +3670,7 @@ inline bool WebPage::shouldAvoidComputingPostLayoutDataForEditorState() const { 
 #endif
 
 #if !PLATFORM(COCOA)
-inline URL WebPage::allowedQueryParametersForAdvancedPrivacyProtections(const URL& url) { return url; }
+inline URL WebPage::adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url) { return url; }
 #endif
 
 } // namespace WebKit

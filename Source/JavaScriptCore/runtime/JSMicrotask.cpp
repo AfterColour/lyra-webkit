@@ -369,7 +369,7 @@ static void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM
         if (!done && closeSyncIteratorOnRejection) {
             JSObject* syncIterator = iterator->syncIterator();
             auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-            JSValue returnMethod = syncIterator->get(globalObject, vm.propertyNames->returnKeyword);
+            JSValue returnMethod = syncIterator->get(globalObject, Identifiers::returnAtom());
             if (!catchScope.exception() && returnMethod.isCallable())
                 callMicrotask(globalObject, returnMethod, syncIterator, dynamicCastToCell(returnMethod), "return is not a function"_s, microtaskCallCache);
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
@@ -971,7 +971,7 @@ static void runPromiseFinallyReactionJob(JSGlobalObject*, VM& vm, InternalMicrot
     JSValue then;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        then = resolutionObject->get(globalObject, vm.propertyNames->then);
+        then = resolutionObject->get(globalObject, Identifiers::thenAtom());
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
@@ -1660,7 +1660,7 @@ static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* glo
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (status == JSPromise::Status::Rejected) {
-        JSValue reject = capability.get(globalObject, vm.propertyNames->reject);
+        JSValue reject = capability.get(globalObject, Identifiers::rejectAtom());
         RETURN_IF_EXCEPTION(scope, void());
 
         auto arguments = WTF::toArray<EncodedJSValue>({
@@ -1671,7 +1671,7 @@ static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* glo
         return;
     }
 
-    JSValue resolve = capability.get(globalObject, vm.propertyNames->resolve);
+    JSValue resolve = capability.get(globalObject, Identifiers::resolveAtom());
     RETURN_IF_EXCEPTION(scope, void());
 
     auto arguments = WTF::toArray<EncodedJSValue>({
@@ -1686,6 +1686,7 @@ static void runPromiseResolveWithoutHandlerJob(JSGlobalObject* globalObject, VM&
     JSValue promiseOrCapability = argument0;
     JSValue resolution = argument1;
     auto status = static_cast<JSPromise::Status>(payload);
+    globalObject->microtaskQueue().prefetchUpcomingJobs();
 
     if (auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability)) [[likely]] {
         switch (status) {
@@ -1868,6 +1869,7 @@ static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& v
 {
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
     auto* promiseToResolve = uncheckedDowncast<JSPromise>(argument1);
+    globalObject->microtaskQueue().prefetchUpcomingJobs();
 
     if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), jsUndefined());
@@ -1930,6 +1932,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue promiseOrCapability = argument0;
     JSValue handler = argument1;
+    globalObject->microtaskQueue().prefetchUpcomingJobs();
 
     JSCell* exceptionContext = dynamicDowncast<JSPromise>(promiseOrCapability);
     if (!exceptionContext)
@@ -1964,7 +1967,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
         if (auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability))
             RELEASE_AND_RETURN(scope, promise->rejectPromise(vm, error));
 
-        JSValue reject = promiseOrCapability.get(globalObject, vm.propertyNames->reject);
+        JSValue reject = promiseOrCapability.get(globalObject, Identifiers::rejectAtom());
         RETURN_IF_EXCEPTION(scope, void());
 
         auto arguments = WTF::toArray<EncodedJSValue>({
@@ -1989,7 +1992,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
         return;
     }
 
-    JSValue resolve = promiseOrCapability.get(globalObject, vm.propertyNames->resolve);
+    JSValue resolve = promiseOrCapability.get(globalObject, Identifiers::resolveAtom());
     RETURN_IF_EXCEPTION(scope, void());
 
     auto arguments = WTF::toArray<EncodedJSValue>({

@@ -269,7 +269,7 @@ public:
 
     void receivedFirstData();
 
-    void dispatchOnloadEvents();
+    void dispatchOnloadEvents(DocumentWasOpenedByScript);
     String userAgent(const URL&) const;
     String navigatorPlatform() const;
 
@@ -362,6 +362,7 @@ public:
 
     const URL& provisionalLoadErrorBeingHandledURL() const LIFETIME_BOUND { return m_provisionalLoadErrorBeingHandledURL; }
     void setProvisionalLoadErrorBeingHandledURL(const URL& url) { m_provisionalLoadErrorBeingHandledURL = url; }
+    WEBCORE_EXPORT void setProvisionalLoadErrorBeingHandledHistoryItem(Ref<HistoryItem>&&, FrameLoadType);
 
     NODELETE bool shouldSuppressTextInputFromEditing() const;
     bool isReloadingFromOrigin() const { return m_loadType == FrameLoadType::ReloadFromOrigin; }

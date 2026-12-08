@@ -58,7 +58,6 @@
 #include "NetworkStorageSession.h"
 #include "OverrideLanguages.h"
 #include "PageLoadState.h"
-#include "PerActivityStateCPUUsageSampler.h"
 #include "ProcessTerminationReason.h"
 #include "RemotePageProxy.h"
 #include "RemoteWorkerType.h"
@@ -245,7 +244,6 @@ WebProcessPool::WebProcessPool(API::ProcessPoolConfiguration& configuration)
     , m_visitedLinkStore(VisitedLinkStore::create())
 #if PLATFORM(MAC)
     , m_smartListsEnabled(TextChecker::state().contains(TextCheckerState::SmartListsEnabled))
-    , m_perActivityStateCPUUsageSampler(makeUniqueRefWithoutRefCountedCheck<PerActivityStateCPUUsageSampler>(*this))
 #endif
     , m_alwaysRunsAtBackgroundPriority(m_configuration->alwaysRunsAtBackgroundPriority())
     , m_shouldTakeUIBackgroundAssertion(m_configuration->shouldTakeUIBackgroundAssertion())
@@ -542,9 +540,11 @@ void WebProcessPool::networkProcessDidTerminate(NetworkProcessProxy& networkProc
     terminateServiceWorkers();
 }
 
-void WebProcessPool::serviceWorkerProcessCrashed(WebProcessProxy& proxy, ProcessTerminationReason reason)
+void WebProcessPool::serviceWorkerProcessCrashed(ProcessID processIdentifier, ProcessTerminationReason reason)
 {
-    m_client.serviceWorkerProcessDidCrash(this, proxy.processID(), reason);
+    if (reason == ProcessTerminationReason::IdleExit)
+        return;
+    m_client.serviceWorkerProcessDidCrash(this, processIdentifier, reason);
 }
 
 #if ENABLE(GPU_PROCESS)
@@ -1157,8 +1157,10 @@ void WebProcessPool::initializeNewWebProcess(WebProcessProxy& process, WebsiteDa
     setMediaAccessibilityPreferences(process);
 #endif
 
-    if (m_automationSession)
-        process.send(Messages::WebProcess::EnsureAutomationSessionProxy(m_automationSession->sessionIdentifier()), 0);
+    if (RefPtr automationSession = m_automationSession) {
+        process.send(Messages::WebProcess::EnsureAutomationSessionProxy(automationSession->sessionIdentifier()), 0);
+        automationSession->didEnsureAutomationSessionProxy(process);
+    }
 
     ASSERT(m_messagesToInjectedBundlePostedToEmptyContext.isEmpty());
 
@@ -1529,9 +1531,15 @@ PrintProcessUseCounter::Token WebProcessPool::ensurePrintProcess(WebProcessProxy
 void WebProcessPool::printProcessUseCountDidChange(WebProcessProxy::LockdownMode lockdownMode)
 {
     auto& state = printProcessState(lockdownMode);
-    if (state.useCounter.value())
+    if (state.useCounter.value()) {
         state.idleTimer.stop();
-    else if (state.process)
+        if (RefPtr process = state.process; process && !state.inUseActivity)
+            state.inUseActivity = protect(process->throttler())->foregroundActivity("Print process in use"_s);
+        return;
+    }
+
+    state.inUseActivity = nullptr;
+    if (state.process)
         state.idleTimer.startOneShot(m_printProcessIdleTimeout);
 }
 
@@ -1573,6 +1581,7 @@ void WebProcessPool::printProcessDidDisconnect(WebProcessProxy& process)
     state.process = nullptr;
     state.dataStore = nullptr;
     state.activity = nullptr;
+    state.inUseActivity = nullptr;
     state.shutdownPreventingScope = nullptr;
     state.isReady = false;
     for (auto& callback : std::exchange(state.readyCallbacks, { }))
@@ -1913,6 +1922,14 @@ void WebProcessPool::setAlwaysUsesComplexTextCodePath(bool alwaysUseComplexText)
     m_alwaysUsesComplexTextCodePath = alwaysUseComplexText;
     sendToAllProcesses(Messages::WebProcess::SetAlwaysUsesComplexTextCodePath(alwaysUseComplexText));
 }
+
+#if PLATFORM(COCOA)
+void WebProcessPool::sendMemoryPressureEventToWebProcessesForTesting(bool isCritical)
+{
+    // Rely on m_processes to include cached, prewarmed, and suspended-page processes until they terminate.
+    sendToAllProcesses(Messages::WebProcess::SimulateMemoryPressureForTesting(isCritical));
+}
+#endif
 
 void WebProcessPool::setDisableFontSubpixelAntialiasingForTesting(bool disable)
 {
@@ -2393,16 +2410,6 @@ void WebProcessPool::updateHiddenPageThrottlingAutoIncreaseLimit()
     sendToAllProcesses(Messages::WebProcess::SetHiddenPageDOMTimerThrottlingIncreaseLimit(m_hiddenPageDOMTimerThrottlingIncreaseLimit));
 }
 
-void WebProcessPool::reportWebContentCPUTime(Seconds cpuTime, WebCore::ActivityStateForCPUSampling activityState)
-{
-#if PLATFORM(MAC)
-    m_perActivityStateCPUUsageSampler->reportWebContentCPUTime(cpuTime, activityState);
-#else
-    UNUSED_PARAM(cpuTime);
-    UNUSED_PARAM(activityState);
-#endif
-}
-
 WeakHashSet<WebProcessProxy>& WebProcessPool::remoteWorkerProcesses()
 {
     static NeverDestroyed<WeakHashSet<WebProcessProxy>> processes;
@@ -2507,7 +2514,7 @@ unsigned WebProcessPool::prewarmedProcessCountLimit() const
     return m_hasUsedSiteIsolation ? 2 : 1;
 }
 
-void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& sourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, LoadedWebArchive loadedWebArchive, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<InheritedSite>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&& completionHandler)
+void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, WebProcessProxy& processInitiatingNavigation, const URL& sourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, LoadedWebArchive loadedWebArchive, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<InheritedSite>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&& completionHandler)
 {
     Site site { navigation.currentRequest().url() };
 
@@ -2586,7 +2593,7 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
     }
 
     ASSERT(isolatedProcessType != WebProcessProxy::IsolatedProcessType::Shared);
-    auto [process, suspendedPage, reason] = processForNavigationInternal(page, frame, navigation, sourceURL, browsingContextGroup, isolatedProcessType, mainFrameSite, processSwapRequestedByClient, lockdownMode, enhancedSecurity, frameInfo, dataStore.copyRef(), backForwardInheritedSite);
+    auto [process, suspendedPage, reason] = processForNavigationInternal(page, frame, navigation, processInitiatingNavigation, sourceURL, browsingContextGroup, isolatedProcessType, mainFrameSite, processSwapRequestedByClient, lockdownMode, enhancedSecurity, frameInfo, dataStore.copyRef(), backForwardInheritedSite);
 
     // We are process-swapping so automatic process prewarming would be beneficial if the client has not explicitly enabled / disabled it.
     bool doingAnAutomaticProcessSwap = processSwapRequestedByClient == ProcessSwapRequestedByClient::No && process.ptr() != sourceProcess.ptr();
@@ -2653,7 +2660,7 @@ void WebProcessPool::prepareProcessForNavigation(Ref<WebProcessProxy>&& process,
     });
 }
 
-std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebProcessPool::processForNavigationInternal(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& pageSourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<InheritedSite>& backForwardInheritedSite)
+std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebProcessPool::processForNavigationInternal(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, WebProcessProxy& processInitiatingNavigation, const URL& pageSourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<InheritedSite>& backForwardInheritedSite)
 {
     auto& targetURL = navigation.currentRequest().url();
     auto targetSite = Site { targetURL };
@@ -2773,17 +2780,18 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
     }
 
     // A data: URL document inherits the Document-Isolation-Policy of the document that started the navigation.
-    // FIXME: On back/forward navigations it inherits the policy of the history entry instead, which the UI process does not know.
+    // That document can be gone by now, but it ran in the process that asked for the navigation.
     if (siteIsolationEnabled && targetURL.protocolIsData() && !navigation.targetItem()) {
-        RefPtr navigationOriginatorFrame = navigation.originatingFrameInfo() ? WebFrameProxy::webFrame(navigation.originatingFrameInfo()->frameID) : nullptr;
-        RefPtr originatorProcess = navigationOriginatorFrame ? &navigationOriginatorFrame->process() : nullptr;
         bool targetProcessWillBeDocumentIsolationPolicy = sourceProcess->isDocumentIsolationPolicyProcess() && (frame.isMainFrame() || !sourceProcess->wasTerminated());
-        if (originatorProcess && !originatorProcess->wasTerminated() && originatorProcess->isDocumentIsolationPolicyProcess() != targetProcessWillBeDocumentIsolationPolicy) {
-            if (!frame.isMainFrame())
-                return { originatorProcess.releaseNonNull(), nullptr, "Frame is navigating to a data: URL with the Document-Isolation-Policy of another process. Switching to process that originated navigation."_s };
-            // The originator's process belongs to its own site, which a main frame can't join.
-            auto crossOriginIsolation = originatorProcess->isDocumentIsolationPolicyProcess() ? ProcessCrossOriginIsolation::DocumentIsolationPolicy : ProcessCrossOriginIsolation::None;
-            return { processForSite(dataStore, isolatedProcessType, targetSite, mainFrameSite, lockdownMode, enhancedSecurity, pageConfiguration, crossOriginIsolation), nullptr, "Main frame is navigating to a data: URL with the Document-Isolation-Policy of another process"_s };
+        if (navigation.originatingFrameInfo() && processInitiatingNavigation.isDocumentIsolationPolicyProcess() != targetProcessWillBeDocumentIsolationPolicy) {
+            if (!frame.isMainFrame() && !processInitiatingNavigation.wasTerminated() && !processInitiatingNavigation.isInProcessCache())
+                return { processInitiatingNavigation, nullptr, "Frame is navigating to a data: URL with the Document-Isolation-Policy of another process. Switching to process that originated navigation."_s };
+            // The originator's process belongs to its own site, which a main frame can't join, and it can be gone by now. A child
+            // frame then gets another process for that site, as a data: URL document has no site of its own.
+            auto crossOriginIsolation = processInitiatingNavigation.isDocumentIsolationPolicyProcess() ? ProcessCrossOriginIsolation::DocumentIsolationPolicy : ProcessCrossOriginIsolation::None;
+            auto& originatorSite = processInitiatingNavigation.site();
+            auto site = !frame.isMainFrame() && originatorSite && !originatorSite->isEmpty() ? *originatorSite : targetSite;
+            return { processForSite(dataStore, isolatedProcessType, site, mainFrameSite, lockdownMode, enhancedSecurity, pageConfiguration, crossOriginIsolation), nullptr, "Frame is navigating to a data: URL with the Document-Isolation-Policy of another process. Using a process with that policy."_s };
         }
     }
 
@@ -3393,36 +3401,32 @@ void WebProcessPool::memoryPressureStatusChangedForProcess(WebProcessProxy& proc
 
 void WebProcessPool::updateWebProcessSuspensionDelay()
 {
-    WeakHashSet<WebProcessProxy> remainingProcesses;
+    WeakHashSet<WebPageProxy> pages;
     for (Ref process : borrow(processes()).get()) {
-        if (process->throttler().isSuspended()) {
-            process->updateWebProcessSuspensionDelay();
-            continue;
+        for (Ref page : process->mainPages()) {
+            if (page->hasRecentlyVisibleActivity())
+                pages.add(page);
         }
-
-        // This process is currently running, so updating its suspension delay might cause it to
-        // suspend. We pace these state changes to reduce the likelihood of CPU or swap storms.
-        remainingProcesses.add(process);
     }
 
-    updateWebProcessSuspensionDelayWithPacing(WTF::move(remainingProcesses));
+    updateWebProcessSuspensionDelayWithPacing(WTF::move(pages));
 }
 
-void WebProcessPool::updateWebProcessSuspensionDelayWithPacing(WeakHashSet<WebProcessProxy>&& processes)
+void WebProcessPool::updateWebProcessSuspensionDelayWithPacing(WeakHashSet<WebPageProxy>&& pages)
 {
-    RefPtr process = processes.takeAny();
-    if (!process)
+    RefPtr page = pages.takeAny();
+    if (!page)
         return;
 
-    process->updateWebProcessSuspensionDelay();
+    page->updateWebProcessSuspensionDelay();
 
-    // Updating the activity timeout of a running process can cause it to suspend, which then
-    // triggers other operations (like full GC and cache clearing) that can be expensive. We pace
-    // these state changes to reduce the likelihood of CPU or swap storms.
+    // Updating the timeout can make all processes of the page suspend, which then triggers other
+    // operations (like full GC and cache clearing) that can be expensive. We pace these state
+    // changes to reduce the likelihood of CPU or swap storms.
     static constexpr Seconds intervalBetweenUpdates { 500_ms };
-    WorkQueue::mainSingleton().dispatchAfter(intervalBetweenUpdates, [weakThis = WeakPtr { *this }, processes = WTF::move(processes)]() mutable {
-        if (RefPtr protectedThis = weakThis.get())
-            protectedThis->updateWebProcessSuspensionDelayWithPacing(WTF::move(processes));
+    WorkQueue::mainSingleton().dispatchAfter(intervalBetweenUpdates, [weakThis = WeakPtr { *this }, pages = WTF::move(pages)] mutable {
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->updateWebProcessSuspensionDelayWithPacing(WTF::move(pages));
     });
 }
 

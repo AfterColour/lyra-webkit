@@ -520,7 +520,8 @@ enum ContentsFormat {
 
 enum LayerType {
     "primary",
-    "backdrop"
+    "backdrop",
+    "canvas-contents"
 };
 
 [
@@ -1179,6 +1180,7 @@ enum LayerType {
     [Conditional=VIDEO] undefined hideCaptionDisplaySettingsPreviewForMediaElement(HTMLMediaElement element);
     [Conditional=VIDEO] undefined setMockCaptionDisplaySettingsClientCallback(MockCaptionDisplaySettingsClientCallback? callback);
     [Conditional=VIDEO] MediaControlsHost? controlsHostForMediaElement(HTMLMediaElement element);
+    [Conditional=VIDEO] undefined setProjectionViewportSizeForVideoElement(HTMLVideoElement element, unrestricted double width, unrestricted double height);
 
     boolean isSelectPopupVisible(HTMLSelectElement element);
     DOMPointReadOnly? lastSelectPopupLocation(HTMLSelectElement element);
@@ -1301,7 +1303,7 @@ enum LayerType {
 
     DOMString resourceLoadStatisticsForURL(DOMURL url);
     undefined setTrackingPreventionEnabled(boolean enable);
-    boolean isPrevalentDomainScriptOnStack();
+    boolean isThirdPartyScriptOnStack();
 
     undefined setCanShowModalDialogOverride(boolean allow);
 
@@ -1522,6 +1524,7 @@ enum LayerType {
     boolean validateAV1PerLevelConstraints(DOMString codecParameters, VideoConfiguration configuration);
 
     undefined setCookie(CookieData cookieData);
+    undefined deleteCookie(DOMString cookieName);
     sequence<CookieData> getCookies();
     sequence<WebDriverCookieData> webDriverGetCookies(Document document);
 

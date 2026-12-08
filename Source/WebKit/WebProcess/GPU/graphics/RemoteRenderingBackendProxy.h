@@ -165,6 +165,8 @@ public:
     void releaseTextDetector(ShapeDetection::RemoteTextDetectorProxy&);
 
 #if USE(GRAPHICS_LAYER_WC)
+    // The returned fence waits until the GPU process has drawn what was sent so far. It returns false when
+    // that GPU process died meanwhile: what was drawn went with it.
     Function<bool()> flushImageBuffers();
 #endif
 
@@ -200,6 +202,10 @@ public:
     RemoteRenderingBackendIdentifier ensureBackendCreated();
 
     bool isGPUProcessConnectionClosed() const { return !m_connection; }
+    // A release is meant for the GPU process the resource was made in. When that process has died
+    // and this process has not noticed yet, sending would reconnect first and hand the release to
+    // the new GPU process, which never had the resource and terminates this process for it.
+    bool canSendRelease() const { return m_connection && m_gpuProcessIPCConnection && m_gpuProcessIPCConnection->isValid(); }
 
     RefPtr<IPC::StreamClientConnection> connection();
     // The connection of the GPU process connection that connection() was created on.
@@ -283,6 +289,8 @@ private:
         IPC::Semaphore semaphore;
         // A wait timed out, so a late signal may still arrive and end the next wait early.
         std::atomic<bool> isOutOfStep { false };
+        // The GPU process died: it will never signal, so the connection's end signals instead.
+        std::atomic<bool> isLost { false };
     };
     RefPtr<FlushSemaphore> m_flushSemaphore;
 #endif

@@ -2111,6 +2111,10 @@ public:
 #if USE(GRAPHICS_LAYER_TEXTURE_MAPPER) || USE(GRAPHICS_LAYER_WC)
     uint64_t nativeWindowHandle() { return m_nativeWindowHandle; }
 #endif
+#if PLATFORM(WIN)
+    // Lyra: the UI process made a new window for the page to draw into (after a GPU process crash).
+    void setNativeWindowHandle(uint64_t);
+#endif
 
     static void updatePreferencesGenerated(const WebPreferencesStore&);
     static void updateSettingsGenerated(const WebPreferencesStore&, WebCore::Settings&);

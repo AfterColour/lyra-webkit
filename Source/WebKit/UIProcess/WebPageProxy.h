@@ -1605,6 +1605,11 @@ public:
 #if USE(GRAPHICS_LAYER_TEXTURE_MAPPER) || USE(GRAPHICS_LAYER_WC)
     uint64_t viewWidget();
 #endif
+#if PLATFORM(WIN)
+    // Lyra: the window the GPU process draws the page into (WebView::compositingWindow()).
+    uint64_t compositingWindow();
+    void compositingWindowDidChange();
+#endif
 
 #if USE(LIBWPE)
     struct wpe_view_backend* viewBackend();

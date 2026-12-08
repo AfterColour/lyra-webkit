@@ -565,6 +565,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
 #endif
 #if PLATFORM(WIN)
     SetVideoPictureInPictureWindow(uint64_t window, bool redraw)
+    SetNativeWindowHandle(uint64_t window)
     DrawPageToImageForPrinting(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo, uint32_t pageIndex, float scale) -> (std::optional<WebCore::ShareableBitmapHandle> image) ReplyCanDispatchOutOfOrder
 #endif
 #if PLATFORM(GTK)

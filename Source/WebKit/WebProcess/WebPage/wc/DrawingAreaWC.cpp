@@ -137,6 +137,16 @@ void DrawingAreaWC::resyncAfterGPUProcessLoss()
     triggerRenderingUpdate();
 }
 
+void DrawingAreaWC::nativeWindowHandleChanged()
+{
+    // Lyra: the UI process gave the page a new window to draw into (the old one stays tied to the
+    // swap chain of a GPU process that died). The layer tree host is made again for the new window
+    // and gets the whole tree.
+    MEDIA_TRACE("native window changed: remaking the layer tree host");
+    m_remoteWCLayerTreeHostProxy->releaseLayerTreeHost();
+    resyncAfterGPUProcessLoss();
+}
+
 DrawingAreaWC::~DrawingAreaWC()
 {
     m_remoteWCLayerTreeHostProxy->setDidLoseGPUProcessHandler({ });
@@ -497,14 +507,17 @@ void DrawingAreaWC::sendUpdateAC()
         auto tileBuffers = takeTileBuffers(m_updateInfo);
 
         m_commitQueue->dispatch([this, weakThis = WeakPtr(*this), stateID = m_backingStoreStateID, updateInfo = std::exchange(m_updateInfo, { }), fence = WTF::move(fence), willCallDisplayDidRefresh, tileBuffers = WTF::move(tileBuffers), generation = m_compositorGeneration]() mutable {
+            bool painted;
             {
                 MEDIA_TRACE_TIME("WP: wait for GPU process paint (fence)");
-                fence();
+                painted = fence();
             }
-            RunLoop::mainSingleton().dispatch([this, weakThis = WTF::move(weakThis), stateID, updateInfo = WTF::move(updateInfo), willCallDisplayDidRefresh, tileBuffers = WTF::move(tileBuffers), generation]() mutable {
+            RunLoop::mainSingleton().dispatch([this, weakThis = WTF::move(weakThis), stateID, updateInfo = WTF::move(updateInfo), willCallDisplayDidRefresh, tileBuffers = WTF::move(tileBuffers), generation, painted]() mutable {
                 if (!weakThis)
                     return;
-                if (generation != m_compositorGeneration) {
+                // (!painted: the GPU process died before it drew this frame, and the resync for the
+                // new one may still be on its way.)
+                if (generation != m_compositorGeneration || !painted) {
                     // Painted for a GPU process that is gone; the resync repaints everything.
                     if (willCallDisplayDidRefresh)
                         displayDidRefresh();

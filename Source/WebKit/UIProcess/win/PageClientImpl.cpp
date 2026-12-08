@@ -522,6 +522,18 @@ HWND PageClientImpl::viewWidget()
     return m_view.window();
 }
 
+HWND PageClientImpl::compositingWindow()
+{
+    return m_view.compositingWindow();
+}
+
+#if ENABLE(GPU_PROCESS)
+void PageClientImpl::gpuProcessDidExit()
+{
+    m_view.gpuProcessDidExit();
+}
+#endif
+
 void PageClientImpl::requestDOMPasteAccess(WebCore::DOMPasteAccessCategory, WebCore::DOMPasteRequiresInteraction requiresInteraction, WebCore::FrameIdentifier, const IntRect&, const String& originIdentifier, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&& completionHandler)
 {
     // Reading back what the same origin just wrote needs no permission.

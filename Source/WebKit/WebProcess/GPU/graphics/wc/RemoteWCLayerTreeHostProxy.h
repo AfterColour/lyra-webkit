@@ -59,6 +59,10 @@ public:
     RefPtr<IPC::Connection> connectionIfConnected() const;
     uint64_t layerTreeHostDestinationID() const { return m_wcLayerTreeHostIdentifier.toUInt64(); }
 
+    // Lyra: drops the layer tree host in the GPU process; the next update makes it again, for the
+    // page's window at that time.
+    void releaseLayerTreeHost() { disconnectGpuProcessIfNeeded(); }
+
     WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 
 private:

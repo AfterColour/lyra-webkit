@@ -74,6 +74,7 @@ private:
     void updatePreferences(const WebPreferencesStore&) override;
     bool shouldUseTiledBackingForFrameView(const WebCore::LocalFrameView&) const override;
     void displayDidRefresh(MonotonicTime = MonotonicTime::now()) override;
+    void nativeWindowHandleChanged() override;
     bool scheduleRenderingUpdate() override;
 #if ENABLE(SCROLLING_THREAD)
     // Lyra: wheel scrolling on the scrolling thread (WebCore::ScrollingCoordinatorWC).

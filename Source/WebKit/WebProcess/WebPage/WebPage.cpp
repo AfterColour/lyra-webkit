@@ -7971,6 +7971,21 @@ void WebPage::pdfSnapshotAtSize(LocalFrame& localMainFrame, GraphicsContext& con
 }
 
 #if PLATFORM(WIN)
+void WebPage::setNativeWindowHandle(uint64_t window)
+{
+#if USE(GRAPHICS_LAYER_TEXTURE_MAPPER) || USE(GRAPHICS_LAYER_WC)
+    if (!window || window == m_nativeWindowHandle)
+        return;
+    m_nativeWindowHandle = window;
+#if USE(GRAPHICS_LAYER_WC)
+    if (RefPtr drawingArea = m_drawingArea)
+        drawingArea->nativeWindowHandleChanged();
+#endif
+#else
+    UNUSED_PARAM(window);
+#endif
+}
+
 void WebPage::setVideoPictureInPictureWindow(uint64_t window, bool redraw)
 {
 #if USE(GRAPHICS_LAYER_WC) && USE(GSTREAMER)

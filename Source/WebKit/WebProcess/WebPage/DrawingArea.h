@@ -96,6 +96,10 @@ public:
     virtual void updateRenderingWithForcedRepaint() { }
     virtual void updateRenderingWithForcedRepaintAsync(WebPage&, CompletionHandler<void()>&&) = 0;
     virtual void setLayerTreeStateIsFrozen(bool) { }
+#if USE(GRAPHICS_LAYER_WC)
+    // Lyra: WebPage::nativeWindowHandle() changed.
+    virtual void nativeWindowHandleChanged() { }
+#endif
     virtual bool layerTreeStateIsFrozen() const { return false; }
 
     virtual void updatePreferences(const WebPreferencesStore&) { }

@@ -86,6 +86,7 @@ namespace WebKit {
 using namespace WebCore;
 
 static const LPCWSTR kWebKit2WebViewWindowClassName = L"WebKit2WebViewWindowClass";
+static const LPCWSTR kWebKit2CompositingWindowClassName = L"WebKit2CompositingWindowClass";
 
 static const int kMaxToolTipWidth = 250;
 
@@ -939,6 +940,9 @@ LRESULT WebView::onSizeEvent(HWND hwnd, UINT, WPARAM, LPARAM lParam, bool& handl
 {
     if (m_isPointerLocked)
         clipCursorToView();
+    // (Before the drawing area learns the size: the GPU process sizes its frames by this window.)
+    if (m_compositingWindow)
+        ::SetWindowPos(m_compositingWindow, nullptr, 0, 0, LOWORD(lParam), HIWORD(lParam), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
     float intrinsicDeviceScaleFactor = deviceScaleFactorForWindow(hwnd);
     if (m_page)
         m_page->setIntrinsicDeviceScaleFactor(intrinsicDeviceScaleFactor);
@@ -1287,6 +1291,7 @@ void WebView::closeInternal()
 {
     m_dropTarget->detach();
     m_window = 0;
+    m_compositingWindow = nullptr; // (destroyed with m_window)
     setParentWindow(0);
     m_page->close();
 }
@@ -1491,6 +1496,90 @@ void WebView::setViewNeedsDisplay(const WebCore::Region& region)
     rect.scale(m_page->intrinsicDeviceScaleFactor());
     const RECT viewRect(rect);
     ::InvalidateRect(m_window, &viewRect, true);
+    if (m_compositingWindow)
+        ::InvalidateRect(m_compositingWindow, &viewRect, true);
+}
+
+// Lyra: the GPU process draws the page into this child window instead of the view itself. Its
+// frames reach DWM as a flip-model swap chain on the window (NativeWindow11Win32.cpp), and a window
+// stays tied to its flip-model swap chain even after the process that made it is gone: the next GPU
+// process cannot put a swap chain of its own on the window (CreateSwapChainForHwnd fails with
+// E_ACCESSDENIED, and the blit-model one it falls back to never shows), so the page froze on its
+// last frame after a GPU process crash. A new child window has no such tie. The child covers the
+// view and takes no input: it is disabled (WindowFromPoint, and so OLE drag and drop, skips it, and
+// mouse input over it goes to the view), hit testing passes through it (HTTRANSPARENT), and it paints
+// what the view would paint until the GPU process draws.
+HWND WebView::compositingWindow()
+{
+    if (m_usesOffscreenRendering || !m_window)
+        return m_window;
+    if (m_compositingWindow)
+        return m_compositingWindow;
+
+    static const bool registered = [] {
+        WNDCLASSEX wcex { };
+        wcex.cbSize = sizeof(wcex);
+        wcex.lpfnWndProc = WebView::CompositingWindowProc;
+        wcex.hInstance = instanceHandle();
+        wcex.lpszClassName = kWebKit2CompositingWindowClassName;
+        return !!::RegisterClassEx(&wcex);
+    }();
+    if (!registered)
+        return m_window;
+
+    RECT client { };
+    ::GetClientRect(m_window, &client);
+    m_compositingWindow = ::CreateWindowExW(WS_EX_NOPARENTNOTIFY, kWebKit2CompositingWindowClassName, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_DISABLED,
+        0, 0, client.right, client.bottom, m_window, nullptr, instanceHandle(), nullptr);
+    if (!m_compositingWindow)
+        return m_window;
+    ::SetWindowLongPtr(m_compositingWindow, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    // Below the view's other children (the tooltip-tracking scroll bars of the TrackPoint hack).
+    ::SetWindowPos(m_compositingWindow, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return m_compositingWindow;
+}
+
+void WebView::gpuProcessDidExit()
+{
+    if (!m_compositingWindow)
+        return;
+    HWND oldWindow = std::exchange(m_compositingWindow, nullptr);
+    compositingWindow();
+    ::DestroyWindow(oldWindow);
+    if (RefPtr page = m_page)
+        page->compositingWindowDidChange();
+}
+
+LRESULT CALLBACK WebView::CompositingWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    switch (message) {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paintStruct;
+        HDC hdc = ::BeginPaint(hWnd, &paintStruct);
+        auto* view = reinterpret_cast<WebView*>(::GetWindowLongPtr(hWnd, GWLP_USERDATA));
+        if (view && view->m_page && view->m_compositingWindow == hWnd) {
+            FloatRect dirtyRect(paintStruct.rcPaint);
+            dirtyRect.scale(1 / view->m_page->intrinsicDeviceScaleFactor());
+            view->paint(hdc, enclosingIntRect(dirtyRect));
+        }
+        ::EndPaint(hWnd, &paintStruct);
+        return 0;
+    }
+    case WM_PRINTCLIENT: {
+        auto* view = reinterpret_cast<WebView*>(::GetWindowLongPtr(hWnd, GWLP_USERDATA));
+        if (view && view->m_page && view->m_compositingWindow == hWnd) {
+            RECT winRect;
+            ::GetClientRect(hWnd, &winRect);
+            view->paint(reinterpret_cast<HDC>(wParam), winRect);
+        }
+        return 0;
+    }
+    }
+    return ::DefWindowProc(hWnd, message, wParam, lParam);
 }
 
 void WebView::didCommitLoadForMainFrame(bool useCustomRepresentation)

@@ -197,8 +197,13 @@ void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose(IPC::Connection& 
     gpuProcessConnectionDidClose();
 }
 
-void RemoteRenderingBackendProxy::didClose(IPC::Connection&)
+void RemoteRenderingBackendProxy::didClose(IPC::Connection& connection)
 {
+    // The close of a stream connection that was already replaced (a send reconnected before this
+    // arrived) must not drop the new one: that would send CreateRenderingBackend again with the
+    // same identifier, which the GPU process rejects.
+    if (!m_connection || &m_connection->connectionForTesting() != &connection)
+        return;
     gpuProcessConnectionDidClose();
 }
 
@@ -279,7 +284,12 @@ void RemoteRenderingBackendProxy::disconnectGPUProcess()
     protect(m_connection)->invalidate();
     m_connection = nullptr;
 #if USE(GRAPHICS_LAYER_WC)
-    m_flushSemaphore = nullptr;
+    // A fence may be waiting for a frame the old GPU process will never finish: without this it
+    // held the page's next frame for the whole timeout (15 s) after a GPU process crash.
+    if (RefPtr flushSemaphore = std::exchange(m_flushSemaphore, nullptr)) {
+        flushSemaphore->isLost = true;
+        flushSemaphore->semaphore.signal();
+    }
 #endif
     m_isResponsive = false;
     m_gpuProcessConnection = nullptr;
@@ -334,6 +344,8 @@ void RemoteRenderingBackendProxy::releaseImageBuffer(RemoteImageBufferProxy& ima
     auto identifier = imageBuffer.renderingResourceIdentifier();
     bool success = m_imageBuffers.remove(identifier);
     ASSERT_UNUSED(success, success);
+    if (!canSendRelease())
+        return;
     send(Messages::RemoteRenderingBackend::ReleaseImageBuffer(identifier));
 }
 
@@ -351,6 +363,8 @@ void RemoteRenderingBackendProxy::releaseImageBufferSet(RemoteImageBufferSetProx
     auto identifier = bufferSet.identifier();
     bool success = m_imageBufferSets.remove(identifier);
     ASSERT_UNUSED(success, success);
+    if (!canSendRelease())
+        return;
     send(Messages::RemoteRenderingBackend::ReleaseImageBufferSet(identifier));
 }
 
@@ -508,6 +522,8 @@ void RemoteRenderingBackendProxy::destroyGetPixelBufferSharedMemory()
     if (!m_getPixelBufferSharedMemory)
         return;
     m_getPixelBufferSharedMemory = nullptr;
+    if (!canSendRelease())
+        return;
     send(Messages::RemoteRenderingBackend::DestroyGetPixelBufferSharedMemory());
 }
 
@@ -535,7 +551,7 @@ void RemoteRenderingBackendProxy::cacheNativeImageFromSharedNativeImage(RemoteNa
 
 void RemoteRenderingBackendProxy::releaseNativeImage(RenderingResourceIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseNativeImage(identifier));
 }
@@ -547,7 +563,7 @@ void RemoteRenderingBackendProxy::cachePathImpl(Ref<PathImpl>&& path, RemotePath
 
 void RemoteRenderingBackendProxy::releasePathImpl(RemotePathImplIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleasePathImpl(identifier));
 }
@@ -559,7 +575,7 @@ void RemoteRenderingBackendProxy::cacheFont(const WebCore::Font::Attributes& fon
 
 void RemoteRenderingBackendProxy::releaseFont(RenderingResourceIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseFont(identifier));
 }
@@ -571,7 +587,7 @@ void RemoteRenderingBackendProxy::cacheFontCustomPlatformData(Ref<const FontCust
 
 void RemoteRenderingBackendProxy::releaseFontCustomPlatformData(RenderingResourceIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseFontCustomPlatformData(identifier));
 }
@@ -583,7 +599,7 @@ void RemoteRenderingBackendProxy::cacheGradient(Ref<const Gradient>&& gradient, 
 
 void RemoteRenderingBackendProxy::releaseGradient(RemoteGradientIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseGradient(identifier));
 }
@@ -595,7 +611,7 @@ void RemoteRenderingBackendProxy::cacheFreeformGradient(Ref<FreeformGradient>&& 
 
 void RemoteRenderingBackendProxy::releaseFreeformGradient(RemoteFreeformGradientIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseFreeformGradient(identifier));
 }
@@ -607,7 +623,7 @@ void RemoteRenderingBackendProxy::cacheMeshGradient(Ref<MeshGradient>&& gradient
 
 void RemoteRenderingBackendProxy::releaseMeshGradient(RemoteMeshGradientIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseMeshGradient(identifier));
 }
@@ -619,7 +635,7 @@ void RemoteRenderingBackendProxy::cacheFilter(Ref<Filter>&& filter)
 
 void RemoteRenderingBackendProxy::releaseFilter(RenderingResourceIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseFilter(identifier));
 }
@@ -635,7 +651,7 @@ void RemoteRenderingBackendProxy::cacheDisplayList(RemoteDisplayListIdentifier i
 
 void RemoteRenderingBackendProxy::releaseDisplayList(RemoteDisplayListIdentifier identifier)
 {
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseDisplayList(identifier));
 }
@@ -643,7 +659,7 @@ void RemoteRenderingBackendProxy::releaseDisplayList(RemoteDisplayListIdentifier
 void RemoteRenderingBackendProxy::releaseMemory()
 {
     m_remoteResourceCacheProxy->releaseMemory();
-    if (!m_connection)
+    if (!canSendRelease())
         return;
     send(Messages::RemoteRenderingBackend::ReleaseMemory());
 }
@@ -848,10 +864,12 @@ Function<bool()> RemoteRenderingBackendProxy::flushImageBuffers()
         };
     }
     return [flushSemaphore = m_flushSemaphore, timeoutDuration = m_connection->defaultTimeoutDuration()] {
-        if (flushSemaphore->semaphore.waitFor(timeoutDuration))
-            return true;
-        flushSemaphore->isOutOfStep = true;
-        return false;
+        bool signalled = flushSemaphore->semaphore.waitFor(timeoutDuration);
+        if (flushSemaphore->isLost)
+            return false;
+        if (!signalled)
+            flushSemaphore->isOutOfStep = true;
+        return true;
     };
 }
 
@@ -871,6 +889,8 @@ Ref<ShapeDetection::RemoteBarcodeDetectorProxy> RemoteRenderingBackendProxy::cre
 
 void RemoteRenderingBackendProxy::releaseBarcodeDetector(ShapeDetection::RemoteBarcodeDetectorProxy& instance)
 {
+    if (!canSendRelease())
+        return;
     send(Messages::RemoteRenderingBackend::ReleaseBarcodeDetector(instance.identifier()));
 }
 
@@ -888,6 +908,8 @@ Ref<ShapeDetection::RemoteFaceDetectorProxy> RemoteRenderingBackendProxy::create
 
 void RemoteRenderingBackendProxy::releaseFaceDetector(ShapeDetection::RemoteFaceDetectorProxy& instance)
 {
+    if (!canSendRelease())
+        return;
     send(Messages::RemoteRenderingBackend::ReleaseFaceDetector(instance.identifier()));
 }
 
@@ -900,6 +922,8 @@ Ref<ShapeDetection::RemoteTextDetectorProxy> RemoteRenderingBackendProxy::create
 
 void RemoteRenderingBackendProxy::releaseTextDetector(ShapeDetection::RemoteTextDetectorProxy& instance)
 {
+    if (!canSendRelease())
+        return;
     send(Messages::RemoteRenderingBackend::ReleaseTextDetector(instance.identifier()));
 }
 

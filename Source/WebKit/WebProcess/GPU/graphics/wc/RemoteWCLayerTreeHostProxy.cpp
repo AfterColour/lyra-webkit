@@ -86,6 +86,12 @@ void RemoteWCLayerTreeHostProxy::disconnectGpuProcessIfNeeded()
 
 void RemoteWCLayerTreeHostProxy::gpuProcessConnectionDidClose(GPUProcessConnection& previousConnection)
 {
+    // Lyra: the close of a connection this proxy no longer uses (the host was released and made
+    // again on a newer connection) must not drop the new one: the next update would send
+    // CreateWCLayerTreeHost again with the same identifier, which the GPU process ignores, and the
+    // page would go on drawing through the old host.
+    if (m_gpuProcessConnection.get() != &previousConnection)
+        return;
     m_gpuProcessConnection = nullptr;
     if (m_didLoseGPUProcess)
         m_didLoseGPUProcess();

@@ -61,6 +61,7 @@ public:
     PageClientImpl(WebView&);
 
     HWND viewWidget();
+    HWND compositingWindow();
 private:
     // PageClient
     Ref<DrawingAreaProxy> createDrawingAreaProxy(WebProcessProxy&) override;
@@ -119,6 +120,9 @@ private:
 
 #if USE(GRAPHICS_LAYER_WC)
     bool usesOffscreenRendering() const override;
+#if ENABLE(GPU_PROCESS)
+    void gpuProcessDidExit() override;
+#endif
 #endif
 
     // Auxiliary Client Creation

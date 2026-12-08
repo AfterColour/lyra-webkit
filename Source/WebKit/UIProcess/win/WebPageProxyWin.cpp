@@ -29,7 +29,9 @@
 
 #include "NativeWebKeyboardEvent.h"
 #include "PageClientImpl.h"
+#include "WebPageMessages.h"
 #include "WebPageProxyInternals.h"
+#include "WebProcessProxy.h"
 #include <WebCore/SearchPopupMenuDB.h>
 #include <WebCore/UserAgent.h>
 
@@ -77,6 +79,19 @@ uint64_t WebPageProxy::viewWidget()
     return reinterpret_cast<uint64_t>(static_cast<PageClientImpl&>(*pageClient()).viewWidget());
 }
 #endif
+
+uint64_t WebPageProxy::compositingWindow()
+{
+    return reinterpret_cast<uint64_t>(static_cast<PageClientImpl&>(*pageClient()).compositingWindow());
+}
+
+void WebPageProxy::compositingWindowDidChange()
+{
+    uint64_t window = compositingWindow();
+    forEachWebContentProcess([window](auto& process, auto pageID) {
+        process.send(Messages::WebPage::SetNativeWindowHandle(window), pageID);
+    });
+}
 
 void WebPageProxy::dispatchPendingCharEvents(const NativeWebKeyboardEvent& keydownEvent)
 {

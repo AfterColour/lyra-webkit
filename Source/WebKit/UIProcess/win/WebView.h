@@ -91,6 +91,10 @@ public:
     static WebPageProxy* pageForGamepadInput();
     bool useDarkAppearance() const { return m_useDarkAppearance; }
     bool usesOffscreenRendering() const;
+    // Lyra: the window the GPU process draws the page into: a child covering this view, made
+    // again when the GPU process dies (see WebView.cpp).
+    HWND compositingWindow();
+    void gpuProcessDidExit();
 
     void setViewNeedsDisplay(const WebCore::Region&);
 
@@ -118,6 +122,7 @@ private:
 
     static bool registerWebViewWindowClass();
     static LRESULT CALLBACK WebViewWndProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK CompositingWindowProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 
     LRESULT onMouseEvent(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
@@ -173,6 +178,7 @@ private:
     virtual void windowReceivedMessage(HWND, UINT message, WPARAM, LPARAM);
 
     HWND m_window { nullptr };
+    HWND m_compositingWindow { nullptr };
     HWND m_topLevelParentWindow { nullptr };
     HWND m_toolTipWindow { nullptr };
     WTF::String m_toolTip;

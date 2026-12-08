@@ -3816,6 +3816,15 @@ void NetworkProcess::countNonDefaultSessionSets(PAL::SessionID sessionID, Comple
     completionHandler(session ? session->countNonDefaultSessionSets() : 0);
 }
 
+#if PLATFORM(WIN)
+void NetworkProcess::addBrokeredFile(const String& path, Win32Handle&& file, bool writable)
+{
+    // A file the UI process opened for the sandboxed network process: a download destination or
+    // one the user chose to upload (see NetworkProcessProxy::brokerFilesForReading).
+    FileSystem::addBrokeredFile(path, WTF::move(file), writable);
+}
+#endif
+
 void NetworkProcess::allowFilesAccessFromWebProcess(WebCore::ProcessIdentifier processID, const Vector<String>& paths, CompletionHandler<void()>&& completionHandler)
 {
     Borrow borrowedPaths = paths;

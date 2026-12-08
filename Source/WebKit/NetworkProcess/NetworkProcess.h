@@ -60,6 +60,9 @@
 #include <WebCore/Site.h>
 #include <memory>
 #include <wtf/CheckedRef.h>
+#if PLATFORM(WIN)
+#include <wtf/win/Win32Handle.h>
+#endif
 #include <wtf/CrossThreadTask.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/Function.h>
@@ -522,6 +525,9 @@ public:
     void getAppBadgeForTesting(PAL::SessionID, CompletionHandler<void(std::optional<uint64_t>)>&&);
 
     void allowFilesAccessFromWebProcess(WebCore::ProcessIdentifier, const Vector<String>&, CompletionHandler<void()>&&);
+#if PLATFORM(WIN)
+    void addBrokeredFile(const String& path, Win32Handle&&, bool writable);
+#endif
     void allowFileAccessFromWebProcess(WebCore::ProcessIdentifier, const String&, std::optional<WebKit::SandboxExtensionHandle>, CompletionHandler<void()>&&);
 
     bool enableModernDownloadProgress() const { return m_enableModernDownloadProgress; }

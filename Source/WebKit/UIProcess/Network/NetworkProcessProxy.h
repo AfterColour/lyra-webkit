@@ -53,6 +53,10 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakHashMap.h>
 
+#if PLATFORM(WIN)
+#include <wtf/win/Win32Handle.h>
+#endif
+
 #if ENABLE(LEGACY_CUSTOM_PROTOCOL_MANAGER)
 #include "LegacyCustomProtocolManagerProxy.h"
 #endif
@@ -306,6 +310,14 @@ public:
 
     // The network process brokers MessagePort delivery but has no GPU process connection.
     void handOverTransferredImageBuffers(Vector<WebCore::ImageBufferTransferIdentifier>&&, WebCore::ProcessIdentifier destinationProcess);
+
+#if PLATFORM(WIN)
+    // A sandboxed network process cannot open the user's files; it asks for those that a page may read.
+    void openLocalFileForReading(WebPageProxyIdentifier, const String& path, CompletionHandler<void(Win32Handle&&)>&&);
+    // Opens the files the user chose for upload for it, and creates a download destination.
+    void brokerFilesForReading(const Vector<String>& paths);
+    bool createDownloadDestination(const String& path, bool allowOverwrite);
+#endif
 
     void resourceLoadDidSendRequest(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::ResourceRequest&&, std::optional<IPC::FormDataReference>&&);
     void resourceLoadDidPerformHTTPRedirection(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::ResourceResponse&&, WebCore::ResourceRequest&&);

@@ -38,9 +38,11 @@
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/FileHandle.h>
 #include <wtf/HashMap.h>
+#include <wtf/Lock.h>
 #include <wtf/MappedFileData.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/CString.h>
+#include <wtf/text/StringHash.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/win/WCharStringExtras.h>
 #include <wtf/win/PathWalker.h>
@@ -177,8 +179,87 @@ std::pair<String, FileHandle> openTemporaryFile(StringView, StringView suffix, c
     return { proposedPath, WTF::move(handle) };
 }
 
+struct BrokeredFile {
+    Win32Handle handle;
+    bool writable { false };
+};
+
+static Lock brokeredFilesLock;
+
+static HashMap<String, BrokeredFile>& brokeredFiles() WTF_REQUIRES_LOCK(brokeredFilesLock)
+{
+    static NeverDestroyed<HashMap<String, BrokeredFile>> files;
+    return files;
+}
+
+void addBrokeredFile(const String& path, Win32Handle&& handle, bool writable)
+{
+    if (path.isEmpty() || !handle)
+        return;
+    Locker locker { brokeredFilesLock };
+    brokeredFiles().set(path.isolatedCopy(), BrokeredFile { WTF::move(handle), writable });
+}
+
+static std::optional<FileHandle> openBrokeredFile(const String& path, FileOpenMode mode)
+{
+    Locker locker { brokeredFilesLock };
+    auto& files = brokeredFiles();
+    if (files.isEmpty())
+        return std::nullopt;
+    auto iterator = files.find(path);
+    if (iterator == files.end() || (mode != FileOpenMode::Read && !iterator->value.writable))
+        return std::nullopt;
+
+    if (mode != FileOpenMode::Read) {
+        auto file = FileHandle::adopt(files.take(iterator).handle.leak());
+        if (mode == FileOpenMode::Truncate && !file.truncate(0))
+            return FileHandle { };
+        return file;
+    }
+
+    // A duplicate shares the file pointer with the original, so it keeps its own position.
+    HANDLE duplicate = nullptr;
+    if (!::DuplicateHandle(::GetCurrentProcess(), iterator->value.handle.get(), ::GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return FileHandle { };
+    return FileHandle::adoptWithOwnPosition(duplicate);
+}
+
+std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path)
+{
+    Locker locker { brokeredFilesLock };
+    auto& files = brokeredFiles();
+    if (files.isEmpty())
+        return std::nullopt;
+    auto iterator = files.find(path);
+    if (iterator == files.end())
+        return std::nullopt;
+
+    BY_HANDLE_FILE_INFORMATION information { };
+    if (!::GetFileInformationByHandle(iterator->value.handle.get(), &information))
+        return std::nullopt;
+
+    ULARGE_INTEGER size;
+    size.HighPart = information.nFileSizeHigh;
+    size.LowPart = information.nFileSizeLow;
+    ULARGE_INTEGER writeTime;
+    writeTime.HighPart = information.ftLastWriteTime.dwHighDateTime;
+    writeTime.LowPart = information.ftLastWriteTime.dwLowDateTime;
+    // FILETIME counts 100 ns intervals since 1601-01-01.
+    constexpr uint64_t unixEpochAsFileTime = 116444736000000000;
+    double secondsSinceUnixEpoch = (static_cast<double>(writeTime.QuadPart) - unixEpochAsFileTime) / 10000000;
+
+    return BrokeredFileStatus {
+        size.QuadPart,
+        WallTime::fromRawSeconds(secondsSinceUnixEpoch),
+        !!(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+    };
+}
+
 FileHandle openFile(const String& path, FileOpenMode mode, FileAccessPermission, OptionSet<FileLockMode> lockMode, bool failIfFileExists)
 {
+    if (auto file = openBrokeredFile(path, mode))
+        return WTF::move(*file);
+
     DWORD desiredAccess = 0;
     DWORD creationDisposition = 0;
     DWORD shareMode = 0;

@@ -552,8 +552,13 @@ std::optional<uint64_t> fileSize(const String& path)
 {
     std::error_code ec;
     auto size = std::filesystem::file_size(toStdFileSystemPath(path), ec);
-    if (ec)
+    if (ec) {
+#if OS(WINDOWS)
+        if (auto status = brokeredFileStatus(path); status && !status->isDirectory)
+            return status->size;
+#endif
         return std::nullopt;
+    }
     return size;
 }
 
@@ -660,8 +665,13 @@ std::optional<WallTime> fileModificationTime(const String& path)
 {
     std::error_code ec;
     auto modificationTime = std::filesystem::last_write_time(toStdFileSystemPath(path), ec);
-    if (ec)
+    if (ec) {
+#if OS(WINDOWS)
+        if (auto status = brokeredFileStatus(path))
+            return status->modificationTime;
+#endif
         return std::nullopt;
+    }
     return toWallTime(modificationTime);
 }
 
@@ -689,8 +699,13 @@ static std::optional<FileType> fileTypePotentiallyFollowingSymLinks(const String
 {
     std::error_code ec;
     auto status = shouldFollowSymbolicLinks == ShouldFollowSymbolicLinks::Yes ? std::filesystem::status(toStdFileSystemPath(path), ec) : std::filesystem::symlink_status(toStdFileSystemPath(path), ec);
-    if (ec)
+    if (ec) {
+#if OS(WINDOWS)
+        if (auto brokeredStatus = brokeredFileStatus(path))
+            return brokeredStatus->isDirectory ? FileType::Directory : FileType::Regular;
+#endif
         return std::nullopt;
+    }
     switch (status.type()) {
     case std::filesystem::file_type::directory:
         return FileType::Directory;
@@ -819,8 +834,15 @@ void traverseDirectory(const String& path, NOESCAPE const Function<void(const St
 bool fileExists(const String& path)
 {
     std::error_code ec;
-    // exists() returns false on error so no need to check ec.
-    return std::filesystem::exists(toStdFileSystemPath(path), ec);
+    // exists() returns false on error, as when the process may not look at the file, which can
+    // still be one it was handed.
+    if (std::filesystem::exists(toStdFileSystemPath(path), ec))
+        return true;
+#if OS(WINDOWS)
+    if (ec && brokeredFileStatus(path))
+        return true;
+#endif
+    return false;
 }
 
 bool deleteFile(const String& path)

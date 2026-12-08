@@ -31,6 +31,7 @@
 #include "AuthenticationManager.h"
 #include "Download.h"
 #include "NetworkProcess.h"
+#include "NetworkProcessProxyMessages.h"
 #include "NetworkSessionCurl.h"
 #include "NetworkStorageSession.h"
 #include "PrivateRelayed.h"
@@ -99,9 +100,42 @@ void NetworkDataTaskCurl::resume()
 
     m_state = State::Running;
 
+#if PLATFORM(WIN)
+    if (m_curlRequest && openLocalFileThroughUIProcessIfNeeded())
+        return;
+#endif
     if (m_curlRequest)
         m_curlRequest->resume();
 }
+
+#if PLATFORM(WIN)
+// A sandboxed network process cannot open the user's files. When it is denied one a file: URL
+// names, the UI process opens it if the page may read it, and curl reads from that handle.
+bool NetworkDataTaskCurl::openLocalFileThroughUIProcessIfNeeded()
+{
+    const auto& url = m_curlRequest->resourceRequest().url();
+    if (!url.protocolIsFile() || !m_webPageProxyID || m_curlRequest->hasFileHandle())
+        return false;
+
+    auto path = url.fileSystemPath();
+    HANDLE file = ::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(file);
+        return false;
+    }
+    if (::GetLastError() != ERROR_ACCESS_DENIED)
+        return false;
+
+    protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::OpenLocalFileForReading(*m_webPageProxyID, path), [protectedThis = Ref { *this }, request = m_curlRequest](Win32Handle&& file) mutable {
+        if (protectedThis->m_state != State::Running || protectedThis->m_curlRequest != request)
+            return;
+        if (file)
+            request->setFileHandle(WTF::move(file));
+        request->resume();
+    });
+    return true;
+}
+#endif
 
 void NetworkDataTaskCurl::cancel()
 {

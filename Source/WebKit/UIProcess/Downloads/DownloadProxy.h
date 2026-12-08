@@ -145,6 +145,9 @@ private:
 #if HAVE(MODERN_DOWNLOADPROGRESS)
     static Vector<uint8_t> bookmarkDataForURL(const URL&);
 #endif
+#if PLATFORM(WIN)
+    void deleteDestinationCreatedForNetworkProcess();
+#endif
 
     WeakPtr<DownloadProxyMap> m_downloadProxyMap;
     RefPtr<WebsiteDataStore> m_dataStore;
@@ -160,6 +163,9 @@ private:
     Vector<URL> m_redirectChain;
     bool m_wasUserInitiated { true };
     bool m_downloadIsCancelled { false };
+#if PLATFORM(WIN)
+    bool m_createdDestinationForNetworkProcess { false };
+#endif
     const Ref<API::FrameInfo> m_frameInfo;
     CompletionHandler<void(DownloadProxy*)> m_didStartCallback;
 #if PLATFORM(COCOA)

@@ -324,4 +324,8 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
 #if HAVE(ENHANCED_SECURITY_LINKS)
     IsEnhancedSecurityLink(URL url) -> (bool isEnhancedSecurityLink)
 #endif
+
+#if PLATFORM(WIN)
+    AddBrokeredFile(String path, WTF::Win32Handle file, bool writable)
+#endif
 }

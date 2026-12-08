@@ -345,6 +345,9 @@ void CurlHandle::enableSSL()
 
 #if OS(WINDOWS)
     curl_easy_setopt(m_handle, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+    // A sandboxed network process cannot read the Windows store, so the UI process hands over its roots as PEM.
+    if (auto data = std::get_if<CertificateInfo::Certificate>(&sslHandle.getCACertInfo()))
+        setCACertBlob(const_cast<uint8_t*>(data->span().data()), data->size());
 #else
     if (auto* path = std::get_if<String>(&sslHandle.getCACertInfo()))
         setCACertPath(makeUTF8CString(*path));

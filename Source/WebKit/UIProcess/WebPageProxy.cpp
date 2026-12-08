@@ -2419,6 +2419,18 @@ void WebPageProxy::maybeInitializeSandboxExtensionHandle(WebProcessProxy& proces
     // Inspector resources are in a directory with assumed access.
     RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!WebKit::isInspectorPage(*this));
 
+#if PLATFORM(WIN)
+    // There are no sandbox extensions on Windows: the UI process opens local files for the
+    // network process (see NetworkProcessProxy::openLocalFileForReading), for pages it has
+    // granted access to. Loading a file URL through the API grants read access to all of them,
+    // as the extension for "/" does on Cocoa.
+    willAcquireUniversalFileReadSandboxExtension(process);
+    process.assumeReadAccessToBaseURL(*this, url.truncatedForUseAsBase().string(), [completionHandler = WTF::move(completionHandler)] mutable {
+        completionHandler(std::nullopt);
+    });
+    return;
+#endif
+
     if (auto sandboxExtensionHandle = createSandboxExtension("/"_s)) {
         WEBPAGEPROXY_RELEASE_LOG(Sandbox, "maybeInitializeSandboxExtensionHandle: created sandbox extension to root of filesystem");
         willAcquireUniversalFileReadSandboxExtension(process);
@@ -4946,6 +4958,9 @@ void WebPageProxy::performDragOperation(DragData& dragData, const String& dragSt
     if (filenames.isEmpty())
         return afterAllowed();
 
+#if PLATFORM(WIN)
+    protect(protect(websiteDataStore())->networkProcess())->brokerFilesForReading(filenames);
+#endif
     protect(protect(websiteDataStore())->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AllowFilesAccessFromWebProcess(processID, WTF::move(filenames)), WTF::move(afterAllowed));
 #endif
 }
@@ -16360,6 +16375,9 @@ void WebPageProxy::didChooseFilesForOpenPanel(const Vector<String>& fileURLs, co
 
         openPanelResultListener->invalidate();
     };
+#if PLATFORM(WIN)
+    protect(protect(websiteDataStore())->networkProcess())->brokerFilesForReading(fileURLs);
+#endif
     protect(protect(websiteDataStore())->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AllowFilesAccessFromWebProcess(process->coreProcessIdentifier(), fileURLs), WTF::move(completionHandler));
 }
 

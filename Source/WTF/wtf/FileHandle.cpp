@@ -46,6 +46,9 @@ FileHandle::FileHandle(PlatformFileHandle handle, OptionSet<FileLockMode> lockMo
 
 FileHandle::FileHandle(FileHandle&& other)
     : m_handle(std::exchange(other.m_handle, std::nullopt))
+#if OS(WINDOWS)
+    , m_position(std::exchange(other.m_position, std::nullopt))
+#endif
 { }
 
 FileHandle::~FileHandle()
@@ -58,6 +61,9 @@ FileHandle& FileHandle::operator=(FileHandle&& other)
     close();
 
     m_handle = std::exchange(other.m_handle, std::nullopt);
+#if OS(WINDOWS)
+    m_position = std::exchange(other.m_position, std::nullopt);
+#endif
     return *this;
 }
 

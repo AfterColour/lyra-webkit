@@ -95,6 +95,11 @@ struct NetworkProcessCreationParameters {
     Vector<WebCore::OrganizationStorageAccessPromptQuirk> storageAccessPromptQuirksData;
 
     Markable<double> defaultRequestTimeoutInterval;
+#if PLATFORM(WIN)
+    // The trusted root certificates as PEM: the sandboxed network process cannot read the
+    // Windows certificate store itself.
+    String rootCertificates;
+#endif
 };
 
 } // namespace WebKit

@@ -73,6 +73,9 @@ header: <WebCore/OrganizationStorageAccessPromptQuirk.h>
     Vector<WebCore::OrganizationStorageAccessPromptQuirk> storageAccessPromptQuirksData;
 
     Markable<double> defaultRequestTimeoutInterval;
+#if PLATFORM(WIN)
+    String rootCertificates;
+#endif
 }
 
 enum class WebKit::LoadedWebArchive : bool

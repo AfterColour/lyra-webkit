@@ -93,6 +93,10 @@ void DownloadProxy::cancel(CompletionHandler<void(API::Data*)>&& completionHandl
                 return completionHandler(nullptr);
             RefPtr legacyResumeData = createData(resumeData);
             protectedThis->m_legacyResumeData = legacyResumeData;
+#if PLATFORM(WIN)
+            if (!legacyResumeData)
+                protectedThis->deleteDestinationCreatedForNetworkProcess();
+#endif
             completionHandler(legacyResumeData);
             if (RefPtr downloadProxyMap = protectedThis->m_downloadProxyMap)
                 downloadProxyMap->downloadFinished(*protectedThis);
@@ -109,6 +113,9 @@ void DownloadProxy::invalidate()
 
 void DownloadProxy::processDidClose()
 {
+#if PLATFORM(WIN)
+    deleteDestinationCreatedForNetworkProcess();
+#endif
     protect(client())->processDidCrash(*this);
 }
 
@@ -192,6 +199,12 @@ void DownloadProxy::decideDestinationWithSuggestedFilename(const WebCore::Resour
         }
 
         setDestinationFilename(destination);
+#if PLATFORM(WIN)
+        // A sandboxed network process cannot create files in the user's folders, so this creates
+        // the destination for it. It is sent before the reply, which therefore finds it there.
+        if (!destination.isNull() && m_dataStore)
+            m_createdDestinationForNetworkProcess = protect(m_dataStore->networkProcess())->createDownloadDestination(destination, allowOverwrite == AllowOverwrite::Yes);
+#endif
 
         protect(client())->decidePlaceholderPolicy(*this, [completionHandler = WTF::move(completionHandler), destination = WTF::move(destination), sandboxExtensionHandle = WTF::move(sandboxExtensionHandle), allowOverwrite] (WebKit::UseDownloadPlaceholder usePlaceholder, const URL& url) mutable {
 
@@ -242,6 +255,9 @@ void DownloadProxy::updateQuarantinePropertiesIfPossible()
 
 void DownloadProxy::didFinish()
 {
+#if PLATFORM(WIN)
+    m_createdDestinationForNetworkProcess = false;
+#endif
 #if PLATFORM(MAC)
     updateQuarantinePropertiesIfPossible();
 #endif
@@ -261,6 +277,10 @@ void DownloadProxy::didFail(const ResourceError& error, std::span<const uint8_t>
 
     RefPtr legacyResumeData = createData(resumeData);
     m_legacyResumeData = legacyResumeData;
+#if PLATFORM(WIN)
+    if (!legacyResumeData)
+        deleteDestinationCreatedForNetworkProcess();
+#endif
 
     protect(client())->didFail(*this, error, legacyResumeData);
 
@@ -268,6 +288,15 @@ void DownloadProxy::didFail(const ResourceError& error, std::span<const uint8_t>
     if (RefPtr downloadProxyMap = m_downloadProxyMap)
         downloadProxyMap->downloadFinished(*this);
 }
+
+#if PLATFORM(WIN)
+void DownloadProxy::deleteDestinationCreatedForNetworkProcess()
+{
+    // The sandboxed network process cannot delete what it could not finish either.
+    if (std::exchange(m_createdDestinationForNetworkProcess, false))
+        FileSystem::deleteFile(m_destinationFilename);
+}
+#endif
 
 void DownloadProxy::setClient(Ref<API::DownloadClient>&& client)
 {

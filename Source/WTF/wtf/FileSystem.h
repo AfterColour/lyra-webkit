@@ -46,6 +46,7 @@
 
 #if OS(WINDOWS)
 #include <windows.h>
+#include <wtf/win/Win32Handle.h>
 #endif
 
 #if USE(CF)
@@ -125,6 +126,20 @@ WTF_EXPORT_PRIVATE bool createSymbolicLink(const String& targetPath, const Strin
 WTF_EXPORT_PRIVATE String createTemporaryZipArchive(const String& directory);
 WTF_EXPORT_PRIVATE String extractTemporaryZipArchive(const String& filePath);
 WTF_EXPORT_PRIVATE FileHandle createDumpFile(StringView filename, StringView extension, StringView path = StringView());
+
+#if OS(WINDOWS)
+// Files handed over by a process that may open them, for a sandboxed one that may not, by the
+// path the sandboxed process will ask for. openFile() and the path queries below fall back to
+// them. A writable file is given out by openFile() once; a read-only one as often as asked, each
+// time as a duplicate with a position of its own.
+WTF_EXPORT_PRIVATE void addBrokeredFile(const String& path, Win32Handle&&, bool writable);
+struct BrokeredFileStatus {
+    uint64_t size { 0 };
+    WallTime modificationTime;
+    bool isDirectory { false };
+};
+std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path);
+#endif
 
 enum class FileType { Regular, Directory, SymbolicLink };
 WTF_EXPORT_PRIVATE std::optional<FileType> fileType(const String&);

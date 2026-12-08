@@ -55,6 +55,10 @@ public:
     void deref() const final { NetworkDataTask::deref(); }
 
 private:
+#if PLATFORM(WIN)
+    bool openLocalFileThroughUIProcessIfNeeded();
+#endif
+
     enum class RequestStatus {
         NewRequest,
         ReusedRequest

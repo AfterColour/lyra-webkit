@@ -38,8 +38,15 @@ namespace WebKit {
 
 using namespace WebCore;
 
-void NetworkProcess::platformInitializeNetworkProcess(const NetworkProcessCreationParameters&)
+void NetworkProcess::platformInitializeNetworkProcess(const NetworkProcessCreationParameters& parameters)
 {
+#if PLATFORM(WIN)
+    // curl still looks in the Windows store too (CURLSSLOPT_NATIVE_CA), which works unsandboxed.
+    if (!parameters.rootCertificates.isEmpty() && parameters.rootCertificates.is8Bit())
+        CurlContext::singleton().sslHandle().setCACertData(Vector<uint8_t> { byteCast<uint8_t>(parameters.rootCertificates.span8()) });
+#else
+    UNUSED_PARAM(parameters);
+#endif
 }
 
 void NetworkProcess::allowSpecificHTTPSCertificateForHost(PAL::SessionID, const CertificateInfo& certificateInfo, const String& host)

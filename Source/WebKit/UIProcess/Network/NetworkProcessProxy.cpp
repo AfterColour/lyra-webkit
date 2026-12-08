@@ -132,6 +132,11 @@
 #define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, connection(), completion)
 #define MESSAGE_CHECK_COMPLETION_WITH_CONNECTION(assertion, connection, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, connection, completion)
 
+#if PLATFORM(WIN)
+#include <wincrypt.h>
+#include <wtf/text/StringBuilder.h>
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -190,6 +195,47 @@ void NetworkProcessProxy::didBecomeUnresponsive()
     terminate();
     networkProcessDidTerminate(ProcessTerminationReason::Unresponsive);
 }
+
+#if PLATFORM(WIN)
+// The certificates of the user's Windows root store that may vouch for servers, as curl would
+// take them from the store itself (CURLSSLOPT_NATIVE_CA).
+static String trustedRootCertificatesAsPEM()
+{
+    StringBuilder pem;
+    HCERTSTORE store = ::CertOpenSystemStoreW(0, L"ROOT");
+    if (!store)
+        return { };
+    FILETIME now;
+    ::GetSystemTimeAsFileTime(&now);
+    PCCERT_CONTEXT certificate = nullptr;
+    while ((certificate = ::CertEnumCertificatesInStore(store, certificate))) {
+        if (::CompareFileTime(&now, &certificate->pCertInfo->NotAfter) > 0)
+            continue;
+        // A root limited to other purposes (code signing, say) does not vouch for servers.
+        DWORD usageSize = 0;
+        if (::CertGetEnhancedKeyUsage(certificate, 0, nullptr, &usageSize)) {
+            Vector<uint8_t> usageBuffer(usageSize);
+            auto* usage = reinterpret_cast<CERT_ENHKEY_USAGE*>(usageBuffer.mutableSpan().data());
+            if (::CertGetEnhancedKeyUsage(certificate, 0, usage, &usageSize) && usage->cUsageIdentifier) {
+                bool forServers = false;
+                for (DWORD i = 0; i < usage->cUsageIdentifier; ++i)
+                    forServers = forServers || !strcmp(usage->rgpszUsageIdentifier[i], szOID_PKIX_KP_SERVER_AUTH);
+                if (!forServers)
+                    continue;
+            }
+        }
+        DWORD length = 0;
+        if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, nullptr, &length) || !length)
+            continue;
+        Vector<char> text(length);
+        if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, text.mutableSpan().data(), &length))
+            continue;
+        pem.append(StringView { byteCast<Latin1Character>(text.span().first(length)) });
+    }
+    ::CertCloseStore(store, 0);
+    return pem.toString();
+}
+#endif
 
 void NetworkProcessProxy::sendCreationParametersToNewProcess()
 {
@@ -251,6 +297,9 @@ void NetworkProcessProxy::sendCreationParametersToNewProcess()
 #endif
 
     parameters.defaultRequestTimeoutInterval = API::URLRequest::defaultTimeoutInterval();
+#if PLATFORM(WIN)
+    parameters.rootCertificates = trustedRootCertificatesAsPEM();
+#endif
 
     WebProcessPool::platformInitializeNetworkProcess(parameters);
     sendWithAsyncReply(Messages::NetworkProcess::InitializeNetworkProcess(WTF::move(parameters)), [weakThis = WeakPtr { *this }, initializationActivityAndGrant = initializationActivityAndGrant()](IPC::Connection* connection) {
@@ -2376,6 +2425,54 @@ void NetworkProcessProxy::handOverTransferredImageBuffers(Vector<WebCore::ImageB
     UNUSED_PARAM(destinationProcess);
 #endif
 }
+
+#if PLATFORM(WIN)
+void NetworkProcessProxy::openLocalFileForReading(WebPageProxyIdentifier webPageProxyID, const String& path, CompletionHandler<void(Win32Handle&&)>&& completionHandler)
+{
+    auto url = URL::fileURLWithFileSystemPath(path);
+    bool allowed = false;
+    if (RefPtr page = WebProcessProxy::webPage(webPageProxyID)) {
+        page->forEachWebContentProcess([&](auto& process, auto) {
+            allowed = allowed || process.hasGrantedSandboxExtensionForFile(url);
+        });
+    }
+    if (!allowed || path.isEmpty())
+        return completionHandler({ });
+
+    // Read access only, and no directories: the network process asks for files it is about to load.
+    auto file = Win32Handle::adopt(::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    BY_HANDLE_FILE_INFORMATION information { };
+    if (!file || !::GetFileInformationByHandle(file.get(), &information) || information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        return completionHandler({ });
+    completionHandler(WTF::move(file));
+}
+
+void NetworkProcessProxy::brokerFilesForReading(const Vector<String>& paths)
+{
+    if (!isSandboxed())
+        return;
+    for (auto& path : paths) {
+        if (path.isEmpty())
+            continue;
+        auto file = Win32Handle::adopt(::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        BY_HANDLE_FILE_INFORMATION information { };
+        if (!file || !::GetFileInformationByHandle(file.get(), &information) || information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        send(Messages::NetworkProcess::AddBrokeredFile(path, WTF::move(file), false), 0);
+    }
+}
+
+bool NetworkProcessProxy::createDownloadDestination(const String& path, bool allowOverwrite)
+{
+    if (!isSandboxed() || path.isEmpty())
+        return false;
+    auto file = Win32Handle::adopt(::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, allowOverwrite ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file)
+        return false;
+    send(Messages::NetworkProcess::AddBrokeredFile(path, WTF::move(file), true), 0);
+    return true;
+}
+#endif
 
 void NetworkProcessProxy::receivedQualifiedServerTrust(WebKit::WebPageProxyIdentifier webPageID, WebCore::CertificateInfo&& serverTrust, WebCore::CertificateInfo&& qualifiedServerTrust)
 {

@@ -76,6 +76,17 @@ public:
         return FileHandle { handle, lockMode };
     }
 
+#if OS(WINDOWS)
+    // For a handle that shares its file pointer with other handles, such as a duplicate:
+    // reads, writes and seeks then keep a position of their own.
+    static FileHandle adoptWithOwnPosition(PlatformFileHandle handle)
+    {
+        FileHandle file { handle, { } };
+        file.m_position = 0;
+        return file;
+    }
+#endif
+
     NODELETE WTF_EXPORT_PRIVATE FileHandle(FileHandle&&);
     WTF_EXPORT_PRIVATE FileHandle& operator=(FileHandle&&);
 
@@ -112,6 +123,9 @@ private:
     void close();
 
     Markable<PlatformFileHandle, PlatformHandleTraits> m_handle;
+#if OS(WINDOWS)
+    std::optional<uint64_t> m_position;
+#endif
 };
 
 } // namespace WTF::FileSystemImpl

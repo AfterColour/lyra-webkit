@@ -40,6 +40,8 @@
 #include <wtf/FileSystem.h>
 #include <wtf/Language.h>
 #include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/WorkQueue.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringToIntegerConversion.h>
@@ -601,7 +603,15 @@ void CurlRequest::invokeDidReceiveResponseForFile(const URL& url)
     Vector<String> headers { makeString("Content-Type: "_s, mimeType) };
     int statusCode = 200;
     long long length = 0;
-    if (auto size = FileSystem::fileSize(url.fileSystemPath())) {
+    std::optional<uint64_t> size;
+#if OS(WINDOWS)
+    LARGE_INTEGER fileSize;
+    if (m_fileHandle && ::GetFileSizeEx(m_fileHandle.get(), &fileSize))
+        size = fileSize.QuadPart;
+    else
+#endif
+    size = FileSystem::fileSize(url.fileSystemPath());
+    if (size) {
         headers.append("Accept-Ranges: bytes"_s);
         std::optional<uint64_t> first, last;
         auto range = m_request.httpHeaderField(HTTPHeaderName::Range);
@@ -633,10 +643,73 @@ void CurlRequest::invokeDidReceiveResponseForFile(const URL& url)
         response.expectedContentLength = length;
 
         invokeDidReceiveResponse(response, [this] {
+#if OS(WINDOWS)
+            if (m_fileHandle)
+                return readFileHandle();
+#endif
             startWithJobManager();
         });
     });
 }
+
+#if OS(WINDOWS)
+void CurlRequest::readFileHandle()
+{
+    ASSERT(isMainThread());
+
+    std::optional<uint64_t> first, last;
+    if (auto dash = m_fileRange.find('-'); dash != notFound) {
+        first = parseInteger<uint64_t>(StringView(m_fileRange).left(dash));
+        last = parseInteger<uint64_t>(StringView(m_fileRange).substring(dash + 1));
+    }
+
+    // Off the curl worker thread, which all other transfers share.
+    static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("CurlRequest file reads"_s);
+    queue.get()->dispatch([this, protectedThis = Ref { *this }, file = WTF::move(m_fileHandle), url = m_request.url().isolatedCopy(), offset = first.value_or(0), remaining = first && last ? std::optional<uint64_t>(*last - *first + 1) : std::nullopt]() mutable {
+        constexpr size_t chunkSize = 256 * 1024;
+        Vector<uint8_t> buffer(chunkSize);
+        bool failed = false;
+        while (!remaining || *remaining) {
+            if (isCancelled())
+                return;
+            OVERLAPPED position { };
+            position.Offset = static_cast<DWORD>(offset);
+            position.OffsetHigh = static_cast<DWORD>(offset >> 32);
+            DWORD wanted = remaining ? static_cast<DWORD>(std::min<uint64_t>(*remaining, chunkSize)) : chunkSize;
+            DWORD read = 0;
+            if (!::ReadFile(file.get(), buffer.mutableSpan().data(), wanted, &read, &position) && ::GetLastError() != ERROR_HANDLE_EOF) {
+                failed = true;
+                break;
+            }
+            if (!read)
+                break;
+            offset += read;
+            if (remaining)
+                *remaining -= read;
+            m_totalReceivedSize += read;
+            callClient([data = SharedBuffer::create(buffer.span().first(read))](CurlRequest& request, CurlRequestClient& client) mutable {
+                client.curlDidReceiveData(request, WTF::move(data));
+            });
+        }
+
+        if (failed) {
+            callClient([error = ResourceError(CURLE_READ_ERROR, url, ResourceError::Type::General)](CurlRequest& request, CurlRequestClient& client) mutable {
+                client.curlDidFailWithError(request, WTF::move(error), { });
+            });
+        } else {
+            callClient([](CurlRequest& request, CurlRequestClient& client) {
+                NetworkLoadMetrics networkLoadMetrics;
+                networkLoadMetrics.responseEnd = MonotonicTime::now();
+                networkLoadMetrics.markComplete();
+                client.curlDidComplete(request, WTF::move(networkLoadMetrics));
+            });
+        }
+
+        Locker locker { m_statusMutex };
+        m_completed = true;
+    });
+}
+#endif
 
 void CurlRequest::invokeDidReceiveResponse(const CurlResponse& response, Function<void()>&& completionHandler)
 {

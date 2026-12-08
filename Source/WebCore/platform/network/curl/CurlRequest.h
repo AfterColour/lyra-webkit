@@ -36,6 +36,10 @@
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
 
+#if OS(WINDOWS)
+#include <wtf/win/Win32Handle.h>
+#endif
+
 namespace WebCore {
 
 class CurlRequestClient;
@@ -81,6 +85,13 @@ public:
     // Processing for DidReceiveResponse
     WEBCORE_EXPORT void completeDidReceiveResponse();
 
+#if OS(WINDOWS)
+    // A file: URL read from this handle instead of from its path, for a sandboxed process that
+    // cannot open the file itself. Set before resume().
+    void setFileHandle(Win32Handle&& file) { m_fileHandle = WTF::move(file); }
+    bool hasFileHandle() const { return !!m_fileHandle; }
+#endif
+
 private:
     WEBCORE_EXPORT CurlRequest(const ResourceRequest&, CurlRequestClient*, CaptureNetworkLoadMetrics);
 
@@ -96,6 +107,9 @@ private:
     CURL* handle() override { return m_curlHandle ? m_curlHandle->handle() : nullptr; }
 
     void startWithJobManager();
+#if OS(WINDOWS)
+    void readFileHandle();
+#endif
 
     void callClient(Function<void(CurlRequest&, CurlRequestClient&)>&&);
     void runOnMainThread(Function<void()>&&);
@@ -155,6 +169,9 @@ private:
 
     CurlResponse m_response;
     String m_fileRange; // "first-last" of a file: URL asked for with a Range header
+#if OS(WINDOWS)
+    Win32Handle m_fileHandle;
+#endif
     bool m_didStartTransfer { false };
     bool m_didReceiveResponse { false };
     bool m_didNotifyResponse { false };

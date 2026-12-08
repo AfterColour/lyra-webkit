@@ -211,6 +211,7 @@ def types_that_must_be_moved():
         'WebModel::UpdateTextureDescriptor',
         'Vector<WebModel::UpdateTextureDescriptor>',
         'Win32Handle',
+        'WTF::Win32Handle',
         'std::optional<MachSendRight>',
         'std::optional<WebCore::ShareableBitmapHandle>',
         'std::optional<WebKit::ShareableResource::Handle>',

@@ -958,13 +958,13 @@ LRESULT WebView::onSizeEvent(HWND hwnd, UINT, WPARAM, LPARAM lParam, bool& handl
     return 0;
 }
 
-LRESULT WebView::onWindowPositionChangedEvent(HWND, UINT, WPARAM, LPARAM lParam, bool& handled)
+LRESULT WebView::onWindowPositionChangedEvent(HWND hWnd, UINT, WPARAM, LPARAM lParam, bool& handled)
 {
     if (m_isPointerLocked)
         clipCursorToView();
     const UINT flags = reinterpret_cast<WINDOWPOS*>(lParam)->flags;
     if (flags & SWP_SHOWWINDOW)
-        updateActiveStateSoon();
+        updateActiveStateSoon(hWnd);
     // Lyra: SetWindowPos with SWP_SHOWWINDOW / SWP_HIDEWINDOW shows or hides the view without a
     // WM_SHOWWINDOW, so m_isVisible kept the old state: a view hidden with ShowWindow and shown again
     // by SetWindowPos stayed "hidden" for the page (no rendering updates, requestAnimationFrame
@@ -1105,8 +1105,17 @@ WebPageProxy* WebView::pageForGamepadInput()
     return candidate ? candidate->m_page.get() : nullptr;
 }
 
-void WebView::updateActiveStateSoon()
+void WebView::updateActiveStateSoon(HWND window)
 {
+    // Lyra: a view created with WS_VISIBLE gets WM_WINDOWPOSCHANGED (SWP_SHOWWINDOW) inside
+    // CreateWindowEx, before m_window is set. SetTimer(nullptr, id, ...) then made a thread timer
+    // with a new id that nobody killed: one USER object leaked per tab, and the UI thread kept
+    // getting WM_TIMER for it. The timer goes on the window the message came for instead.
+    if (!window)
+        window = m_window;
+    if (!window)
+        return;
+
     // This function is called while processing the WM_NCACTIVATE message.
     // While processing WM_NCACTIVATE when we are being deactivated, GetActiveWindow() will
     // still return our window. If we were to call updateActiveState() in that case, we would
@@ -1114,7 +1123,7 @@ void WebView::updateActiveStateSoon()
     // active state after a 0-delay timer fires, at which point GetActiveWindow() will return
     // the newly-activated window.
 
-    ::SetTimer(m_window, UpdateActiveStateTimer, 0, 0);
+    ::SetTimer(window, UpdateActiveStateTimer, 0, 0);
 }
 
 static bool initCommonControls()

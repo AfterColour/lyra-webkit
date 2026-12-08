@@ -148,7 +148,7 @@ private:
     void setWasActivatedByMouseEvent(bool flag) { m_wasActivatedByMouseEvent = flag; }
 
     void updateActiveState();
-    void updateActiveStateSoon();
+    void updateActiveStateSoon(HWND = nullptr);
 
     void initializeToolTipWindow();
 

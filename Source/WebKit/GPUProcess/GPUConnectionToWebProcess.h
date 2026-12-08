@@ -507,6 +507,9 @@ private:
     const Ref<IPCTester> m_ipcTester;
 #endif
     SharedPreferencesForWebProcess m_sharedPreferencesForWebProcess;
+#if OS(WINDOWS)
+    DWORD m_webProcessIDForHandles { 0 }; // See Win32Handle::addSourceProcess.
+#endif
 };
 
 } // namespace WebKit

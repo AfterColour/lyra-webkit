@@ -371,7 +371,15 @@ GPUConnectionToWebProcess::GPUConnectionToWebProcess(GPUProcess& gpuProcess, Web
     Ref connection = m_connection;
     connection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
 #if OS(WINDOWS)
-    connection->setSandboxedPeerProcessID(parameters.sandboxedWebProcessID);
+    // A sandboxed GPU process cannot open the web process, to move handles into it or take handles
+    // out of it, so the UI process sends it open.
+    if (parameters.webProcess) {
+        m_webProcessIDForHandles = ::GetProcessId(parameters.webProcess.get());
+        if (parameters.sandboxedWebProcessID)
+            connection->setSandboxedPeerProcess(Win32Handle { parameters.webProcess });
+        Win32Handle::addSourceProcess(m_webProcessIDForHandles, WTF::move(parameters.webProcess));
+    } else
+        connection->setSandboxedPeerProcessID(parameters.sandboxedWebProcessID);
 #endif
     connection->open(*this);
 
@@ -413,6 +421,10 @@ GPUConnectionToWebProcess::~GPUConnectionToWebProcess()
 
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     m_sampleBufferDisplayLayerManager->close();
+#endif
+#if OS(WINDOWS)
+    if (m_webProcessIDForHandles)
+        Win32Handle::removeSourceProcess(m_webProcessIDForHandles);
 #endif
 
     --gObjectCountForTesting;

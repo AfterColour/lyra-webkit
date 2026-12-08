@@ -785,4 +785,17 @@ String AuxiliaryProcessProxy::environmentIdentifier()
     return m_environmentIdentifier;
 }
 
+#if PLATFORM(WIN)
+WTF::Win32Handle AuxiliaryProcessProxy::processHandleForMovingHandles() const
+{
+    if (!m_processLauncher)
+        return { };
+    auto process = m_processLauncher->processHandle();
+    HANDLE limited;
+    if (!process || !::DuplicateHandle(::GetCurrentProcess(), process.get(), ::GetCurrentProcess(), &limited, PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0))
+        return { };
+    return WTF::Win32Handle::adopt(limited);
+}
+#endif
+
 } // namespace WebKit

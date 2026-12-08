@@ -47,13 +47,30 @@ namespace WebKit {
 // it from starting processes and from changing desktop-wide settings. Handles reach it through
 // Connection::setSandboxedPeerProcess, because it cannot open its peers to take them.
 // WEBKIT_DISABLE_WEB_PROCESS_SANDBOX=1 turns this off for debugging.
+//
+// The GPU process runs at low integrity in a job of its own (no restricted token and no
+// AppContainer, which graphics drivers do not expect): it cannot write to the user's files or
+// registry, open the browser's other processes or send them window messages. Since it cannot open
+// the web processes either, the UI process gives it handles to them (see
+// GPUConnectionToWebProcess). WEBKIT_DISABLE_GPU_PROCESS_SANDBOX=1 turns this off for debugging.
+static bool isSetInEnvironment(const char* name)
+{
+    const char* value = getenv(name);
+    return value && *value && strcmp(value, "0");
+}
+
 static bool shouldSandbox(ProcessLauncher::ProcessType processType)
 {
-    if (processType != ProcessLauncher::ProcessType::Web)
+    switch (processType) {
+    case ProcessLauncher::ProcessType::Web:
+        return !isSetInEnvironment("WEBKIT_DISABLE_WEB_PROCESS_SANDBOX");
+#if ENABLE(GPU_PROCESS)
+    case ProcessLauncher::ProcessType::GPU:
+        return !isSetInEnvironment("WEBKIT_DISABLE_GPU_PROCESS_SANDBOX");
+#endif
+    default:
         return false;
-    if (const char* value = getenv("WEBKIT_DISABLE_WEB_PROCESS_SANDBOX"); value && *value && strcmp(value, "0"))
-        return false;
-    return true;
+    }
 }
 
 static Win32Handle createLowIntegrityToken()
@@ -347,6 +364,58 @@ static bool grantSandboxAccess(HANDLE token, PSID containerSid, const wchar_t* w
     return ensureSandboxCanAccess(token, false, mediaCache.c_str(), FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
 }
 
+// Gives a folder a low mandatory label, which the files created in it inherit, so that low
+// integrity processes can write there.
+static bool lowerIntegrityLabel(const wchar_t* path)
+{
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"S:(ML;OICI;NW;;;LW)", SDDL_REVISION_1, &descriptor, nullptr))
+        return false;
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    PACL sacl = nullptr;
+    bool lowered = false;
+    if (::GetSecurityDescriptorSacl(descriptor, &present, &sacl, &defaulted) && present)
+        lowered = ::SetNamedSecurityInfoW(const_cast<LPWSTR>(path), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, sacl) == ERROR_SUCCESS;
+    ::LocalFree(descriptor);
+    return lowered;
+}
+
+static bool hasLowIntegrityLabel(const wchar_t* path)
+{
+    PACL sacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (::GetNamedSecurityInfoW(path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, &sacl, &descriptor) != ERROR_SUCCESS)
+        return false;
+    bool low = false;
+    for (DWORD i = 0; sacl && i < sacl->AceCount; ++i) {
+        void* ace;
+        if (!::GetAce(sacl, i, &ace) || static_cast<ACE_HEADER*>(ace)->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            continue;
+        auto* label = static_cast<SYSTEM_MANDATORY_LABEL_ACE*>(ace);
+        auto* sid = reinterpret_cast<SID*>(&label->SidStart);
+        low = *::GetSidSubAuthority(sid, 0) <= SECURITY_MANDATORY_LOW_RID
+            && (label->Header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) == (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+    }
+    ::LocalFree(descriptor);
+    return low;
+}
+
+// The GPU process writes only the shader cache that the embedder names in WEBKIT_SHADER_CACHE_DIR
+// (see PlatformDisplayWin). Without the label it would just miss the cache.
+static void allowGPUProcessWrites()
+{
+    wchar_t cache[MAX_PATH];
+    DWORD length = ::GetEnvironmentVariableW(L"WEBKIT_SHADER_CACHE_DIR", cache, std::size(cache));
+    if (!length || length >= std::size(cache))
+        return;
+    int created = ::SHCreateDirectoryExW(nullptr, cache, nullptr);
+    if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS && created != ERROR_FILE_EXISTS)
+        return;
+    if (!hasLowIntegrityLabel(cache) && !lowerIntegrityLabel(cache))
+        LOG_ERROR("Cannot open the shader cache to the GPU process (error %lu)", ::GetLastError());
+}
+
 static Win32Handle createSandboxJob()
 {
     HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
@@ -473,7 +542,17 @@ void ProcessLauncher::launchProcess()
     Win32Handle sandboxToken;
     Win32Handle sandboxJob;
     SECURITY_CAPABILITIES containerCapabilities { };
-    if (shouldSandbox(m_launchOptions.processType)) {
+    bool isWebProcess = m_launchOptions.processType == ProcessLauncher::ProcessType::Web;
+    if (shouldSandbox(m_launchOptions.processType) && !isWebProcess) {
+        allowGPUProcessWrites();
+        sandboxToken = createLowIntegrityToken();
+        sandboxJob = createSandboxJob();
+        if (!sandboxToken || !sandboxJob) {
+            LOG_ERROR("Cannot set up the GPU process sandbox (error %lu); starting it unsandboxed", ::GetLastError());
+            sandboxToken = { };
+            sandboxJob = { };
+        }
+    } else if (shouldSandbox(m_launchOptions.processType)) {
         auto setUpRestrictedToken = [&](PSID containerSid) {
             sandboxToken = createRestrictedToken(containerSid);
             if (sandboxToken && !grantSandboxAccess(sandboxToken.get(), containerSid, webKitDirectory.c_str()))
@@ -530,7 +609,7 @@ void ProcessLauncher::launchProcess()
         if (!result)
             result = startSandboxed();
         if (!result) {
-            LOG_ERROR("Cannot start the sandboxed web process (error %lu)", ::GetLastError());
+            LOG_ERROR("Cannot start the sandboxed %ls (error %lu)", processName(m_launchOptions.processType), ::GetLastError());
             sandboxJob = { };
         }
     }

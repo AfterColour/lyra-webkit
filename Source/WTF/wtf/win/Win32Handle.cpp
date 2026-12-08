@@ -26,6 +26,10 @@
 #include "config.h"
 #include <wtf/win/Win32Handle.h>
 
+#include <wtf/HashMap.h>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
+
 namespace WTF {
 
 static void closeHandle(HANDLE handle)
@@ -130,6 +134,49 @@ bool Win32Handle::currentProcessIsInAppContainer()
     return isInAppContainer;
 }
 
+static Lock sourceProcessesLock;
+
+struct SourceProcess {
+    Win32Handle process;
+    unsigned count { 0 };
+};
+
+static HashMap<DWORD, SourceProcess>& sourceProcesses() WTF_REQUIRES_LOCK(sourceProcessesLock)
+{
+    static NeverDestroyed<HashMap<DWORD, SourceProcess>> processes;
+    return processes;
+}
+
+void Win32Handle::addSourceProcess(DWORD processID, Win32Handle&& process)
+{
+    if (!processID || !process)
+        return;
+    Locker locker { sourceProcessesLock };
+    auto& entry = sourceProcesses().add(processID, SourceProcess { }).iterator->value;
+    entry.process = WTF::move(process);
+    ++entry.count;
+}
+
+void Win32Handle::removeSourceProcess(DWORD processID)
+{
+    Locker locker { sourceProcessesLock };
+    auto it = sourceProcesses().find(processID);
+    if (it != sourceProcesses().end() && !--it->value.count)
+        sourceProcesses().remove(it);
+}
+
+static Win32Handle openSourceProcess(DWORD processID)
+{
+    {
+        Locker locker { sourceProcessesLock };
+        auto it = sourceProcesses().find(processID);
+        if (it != sourceProcesses().end())
+            return Win32Handle { it->value.process };
+    }
+    HANDLE process = OpenProcess(PROCESS_DUP_HANDLE, FALSE, processID);
+    return process ? Win32Handle::adopt(process) : Win32Handle { };
+}
+
 Win32Handle Win32Handle::createFromIPCData(IPCData&& data)
 {
     auto isValidHandle = [] (HANDLE h) {
@@ -149,7 +196,7 @@ Win32Handle Win32Handle::createFromIPCData(IPCData&& data)
             return { };
         return Win32Handle::adopt(handle);
     }
-    auto sourceProcess = Win32Handle::adopt(OpenProcess(PROCESS_DUP_HANDLE, FALSE, data.processID));
+    auto sourceProcess = openSourceProcess(data.processID);
     if (!sourceProcess)
         return { };
     HANDLE duplicatedHandle;

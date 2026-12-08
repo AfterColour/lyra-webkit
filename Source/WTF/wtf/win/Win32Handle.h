@@ -63,6 +63,13 @@ public:
     WTF_EXPORT_PRIVATE static bool currentProcessIsSandboxed();
     WTF_EXPORT_PRIVATE static bool currentProcessIsInAppContainer();
 
+    // A low integrity process cannot open other processes at all, not even ones at its own level,
+    // so the GPU process is given handles to the web processes it serves instead (see
+    // GPUConnectionToWebProcess). createFromIPCData takes handles sent by a process registered
+    // here out of it through that handle. Each add needs a remove.
+    WTF_EXPORT_PRIVATE static void addSourceProcess(DWORD processID, Win32Handle&&);
+    WTF_EXPORT_PRIVATE static void removeSourceProcess(DWORD processID);
+
 private:
     explicit Win32Handle(HANDLE);
 

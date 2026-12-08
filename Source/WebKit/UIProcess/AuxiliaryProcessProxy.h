@@ -196,6 +196,9 @@ public:
     ProcessID processID() const { return m_processLauncher ? m_processLauncher->processID() : 0; }
 #if PLATFORM(WIN)
     bool isSandboxed() const { return m_processLauncher && m_processLauncher->isSandboxed(); }
+    // The process, open only for PROCESS_DUP_HANDLE and for its ID: for another process that has to
+    // move handles into or out of it and cannot open it itself.
+    WTF::Win32Handle processHandleForMovingHandles() const;
 #endif
 
     bool canSendMessage() const { return state() != State::Terminated;}

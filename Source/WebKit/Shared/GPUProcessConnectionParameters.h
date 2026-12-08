@@ -32,6 +32,10 @@
 #include <WebCore/ProcessIdentity.h>
 #include <wtf/MachSendRight.h>
 
+#if OS(WINDOWS)
+#include <wtf/win/Win32Handle.h>
+#endif
+
 #if HAVE(AUDIT_TOKEN)
 #include "CoreIPCAuditToken.h"
 #include <WebCore/PageIdentifier.h>
@@ -55,6 +59,8 @@ struct GPUProcessConnectionParameters {
     std::optional<GPUProcessMediaCodecCapabilities> mediaCodecCapabilities;
 #if OS(WINDOWS)
     uint32_t sandboxedWebProcessID { 0 }; // Zero when the web process is not sandboxed.
+    // The web process, open for PROCESS_DUP_HANDLE, for a GPU process that cannot open it itself.
+    Win32Handle webProcess;
 #endif
 };
 

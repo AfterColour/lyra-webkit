@@ -381,12 +381,13 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
         .crossOriginIsolation = webProcessProxy.crossOriginIsolation(),
 #if OS(WINDOWS)
         .sandboxedWebProcessID = webProcessProxy.isSandboxed() ? static_cast<uint32_t>(webProcessProxy.processID()) : 0,
+        .webProcess = webProcessProxy.processHandleForMovingHandles(),
 #endif
 #if PLATFORM(COCOA)
         .webProcessAuditToken = webProcessProxy.auditToken().transform([](audit_token_t token) { return CoreIPCAuditToken { token }; }),
 #endif
     };
-    sendWithAsyncReply(Messages::NetworkProcess::CreateNetworkConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), parameters }, [weakThis = WeakPtr { *this }, reply = WTF::move(reply)](auto&& identifier, auto cookieAcceptPolicy) mutable {
+    sendWithAsyncReply(Messages::NetworkProcess::CreateNetworkConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), WTF::move(parameters) }, [weakThis = WeakPtr { *this }, reply = WTF::move(reply)](auto&& identifier, auto cookieAcceptPolicy) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis) {
             RELEASE_LOG_ERROR(Process, "NetworkProcessProxy::getNetworkProcessConnection: NetworkProcessProxy deallocated during connection establishment");

@@ -37,6 +37,10 @@
 #include <WebCore/Site.h>
 #include <wtf/HashMap.h>
 
+#if OS(WINDOWS)
+#include <wtf/win/Win32Handle.h>
+#endif
+
 namespace WebKit {
 
 struct NetworkProcessConnectionParameters {
@@ -53,6 +57,8 @@ struct NetworkProcessConnectionParameters {
     ProcessCrossOriginIsolation crossOriginIsolation { ProcessCrossOriginIsolation::None };
 #if OS(WINDOWS)
     uint32_t sandboxedWebProcessID { 0 }; // Zero when the web process is not sandboxed.
+    // The web process, open for PROCESS_DUP_HANDLE, for a network process that cannot open it itself.
+    Win32Handle webProcess;
 #endif
 #if PLATFORM(COCOA)
     std::optional<CoreIPCAuditToken> webProcessAuditToken;

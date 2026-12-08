@@ -30,11 +30,13 @@
 #include "Connection.h"
 #include "CrashWatcherWin.h"
 #include "IPCUtilities.h"
+#include "SandboxExtension.h"
 #include <aclapi.h>
 #include <sddl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <userenv.h>
+#include <wtf/FileSystem.h>
 #include <wtf/RunLoop.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -53,6 +55,14 @@ namespace WebKit {
 // registry, open the browser's other processes or send them window messages. Since it cannot open
 // the web processes either, the UI process gives it handles to them (see
 // GPUConnectionToWebProcess). WEBKIT_DISABLE_GPU_PROCESS_SANDBOX=1 turns this off for debugging.
+//
+// The network process runs at low integrity with a restricted token as well, but outside any
+// AppContainer, which would close the loopback interface (local proxies, local servers) to it. Its
+// token also restricts to a SID of its own (see networkProcessSid), which the folders of the website
+// data stores grant (see resolveAndCreateReadWriteDirectoryForSandboxExtension), so that web content
+// cannot open them. Its temporary files go to a folder of its own. It gets handles to the web
+// processes from the UI process, like the GPU process. WEBKIT_DISABLE_NETWORK_PROCESS_SANDBOX=1
+// turns this off for debugging.
 static bool isSetInEnvironment(const char* name)
 {
     const char* value = getenv(name);
@@ -64,6 +74,8 @@ static bool shouldSandbox(ProcessLauncher::ProcessType processType)
     switch (processType) {
     case ProcessLauncher::ProcessType::Web:
         return !isSetInEnvironment("WEBKIT_DISABLE_WEB_PROCESS_SANDBOX");
+    case ProcessLauncher::ProcessType::Network:
+        return !isSetInEnvironment("WEBKIT_DISABLE_NETWORK_PROCESS_SANDBOX");
 #if ENABLE(GPU_PROCESS)
     case ProcessLauncher::ProcessType::GPU:
         return !isSetInEnvironment("WEBKIT_DISABLE_GPU_PROCESS_SANDBOX");
@@ -125,7 +137,7 @@ static Vector<uint8_t> tokenInformation(HANDLE token, TOKEN_INFORMATION_CLASS in
 // user can open, which is everything in the profile (cookies, history, documents), are then
 // closed to web content; system files, the desktop and HKCU (which grants RESTRICTED read)
 // stay open. ensureSandboxCanAccess opens the few user files web content needs.
-static Win32Handle createRestrictedToken(PSID containerSid)
+static Win32Handle createRestrictedToken(PSID containerSid, PSID extraRestrictingSid = nullptr)
 {
     HANDLE processToken;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY, &processToken))
@@ -151,14 +163,16 @@ static Win32Handle createRestrictedToken(PSID containerSid)
     if (!logonSid || !restrictedSid || !everyoneSid || !usersSid || !systemSid)
         return { };
 
-    SID_AND_ATTRIBUTES restrictingSids[] = {
+    Vector<SID_AND_ATTRIBUTES> restrictingSids {
         { restrictedSid.get(), 0 },
         { everyoneSid.get(), 0 },
         { usersSid.get(), 0 },
         { logonSid, 0 },
     };
+    if (extraRestrictingSid)
+        restrictingSids.append({ extraRestrictingSid, 0 });
     HANDLE newToken;
-    if (!::CreateRestrictedToken(ownToken.get(), DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, std::size(restrictingSids), restrictingSids, &newToken))
+    if (!::CreateRestrictedToken(ownToken.get(), DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, restrictingSids.size(), restrictingSids.mutableSpan().data(), &newToken))
         return { };
     auto token = Win32Handle::adopt(newToken);
 
@@ -215,6 +229,30 @@ static PSID sandboxContainer()
         return sid;
     }();
     return containerSid;
+}
+
+// The SID the network process's token restricts to besides those of web content: it only has to
+// be one no other token has, and the same in every run, since folders keep entries for it.
+// CreateRestrictedToken refuses AppContainer and capability SIDs (ERROR_INVALID_PARAMETER), so it
+// takes the hash Windows derives an AppContainer SID from and puts it in a plain S-1-5-21 SID, as
+// a domain no machine belongs to. Beware: an entry for any one AppContainer (S-1-15-2-..., though
+// not ALL APPLICATION PACKAGES) in a DACL makes the restricted half of the access check fail for
+// such a token, whatever else the DACL grants, so no folder of the network process may carry one.
+static PSID networkProcessSid()
+{
+    static PSID networkSid = [] {
+        PSID containerSid = nullptr;
+        if (FAILED(::DeriveAppContainerSidFromAppContainerName(L"WebKit.Network", &containerSid)))
+            return PSID { nullptr };
+        DWORD hash[3] = { *::GetSidSubAuthority(containerSid, 1), *::GetSidSubAuthority(containerSid, 2), *::GetSidSubAuthority(containerSid, 3) };
+        ::FreeSid(containerSid);
+        SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
+        PSID sid = nullptr;
+        if (!::AllocateAndInitializeSid(&ntAuthority, 5, SECURITY_NT_NON_UNIQUE, hash[0], hash[1], hash[2], 1000, 0, 0, 0, &sid))
+            return PSID { nullptr };
+        return sid;
+    }();
+    return networkSid;
 }
 
 static bool hasAllowEntry(PSID sid, const wchar_t* path, DWORD access)
@@ -416,6 +454,74 @@ static void allowGPUProcessWrites()
         LOG_ERROR("Cannot open the shader cache to the GPU process (error %lu)", ::GetLastError());
 }
 
+// Lets the network process read and write a folder and everything in it: an entry for its SID,
+// and the low mandatory label. Folders that already have both are left alone, which matters for
+// the network cache, where Windows would walk every file to pass new entries on.
+static bool openFolderToNetworkProcess(const wchar_t* path)
+{
+    constexpr DWORD access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE;
+    auto* sid = networkProcessSid();
+    if (!sid)
+        return false;
+    if (!hasAllowEntry(sid, path, access) && !grantAccess(sid, path, access, SUB_CONTAINERS_AND_OBJECTS_INHERIT))
+        return false;
+    return hasLowIntegrityLabel(path) || lowerIntegrityLabel(path);
+}
+
+static std::wstring wideString(const String& string)
+{
+    auto characters = string.wideCharacters();
+    return std::wstring(characters.span().begin(), characters.span().end());
+}
+
+// The folders of a website data store (see resolveDirectories in WebsiteDataStore), which the
+// network process reads and writes.
+String resolveAndCreateReadWriteDirectoryForSandboxExtension(StringView path)
+{
+    String directory = path.toString();
+    if (directory.isEmpty() || !FileSystem::makeAllDirectories(directory))
+        return directory;
+    if (shouldSandbox(ProcessLauncher::ProcessType::Network) && !openFolderToNetworkProcess(wideString(directory).c_str()))
+        LOG_ERROR("Cannot open %s to the network process (error %lu)", directory.utf8().data(), ::GetLastError());
+    return directory;
+}
+
+// The network process's own temporary folder (blobs, form data), under LocalLow.
+static std::wstring networkProcessTemporaryFolder()
+{
+    PWSTR localAppDataLow = nullptr;
+    if (FAILED(::SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, nullptr, &localAppDataLow)))
+        return { };
+    std::wstring folder = std::wstring(localAppDataLow) + L"\\WebKit\\NetworkTemp";
+    ::CoTaskMemFree(localAppDataLow);
+    int created = ::SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);
+    if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS && created != ERROR_FILE_EXISTS)
+        return { };
+    if (!openFolderToNetworkProcess(folder.c_str()))
+        return { };
+    return folder;
+}
+
+// This process's environment with TMP and TEMP naming the given folder.
+static Vector<wchar_t> environmentWithTemporaryFolder(const std::wstring& folder)
+{
+    Vector<wchar_t> block;
+    if (auto* strings = ::GetEnvironmentStringsW()) {
+        for (auto* entry = strings; *entry; entry += wcslen(entry) + 1) {
+            if (!_wcsnicmp(entry, L"TMP=", 4) || !_wcsnicmp(entry, L"TEMP=", 5))
+                continue;
+            block.append(std::span<const wchar_t> { entry, wcslen(entry) + 1 });
+        }
+        ::FreeEnvironmentStringsW(strings);
+    }
+    for (std::wstring_view name : { std::wstring_view { L"TEMP=" }, std::wstring_view { L"TMP=" } }) {
+        block.append(std::span<const wchar_t> { name.data(), name.size() });
+        block.append(std::span<const wchar_t> { folder.data(), folder.size() + 1 });
+    }
+    block.append(L'\0');
+    return block;
+}
+
 static Win32Handle createSandboxJob()
 {
     HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
@@ -542,8 +648,28 @@ void ProcessLauncher::launchProcess()
     Win32Handle sandboxToken;
     Win32Handle sandboxJob;
     SECURITY_CAPABILITIES containerCapabilities { };
+    Vector<wchar_t> sandboxEnvironment;
     bool isWebProcess = m_launchOptions.processType == ProcessLauncher::ProcessType::Web;
-    if (shouldSandbox(m_launchOptions.processType) && !isWebProcess) {
+    bool isNetworkProcess = m_launchOptions.processType == ProcessLauncher::ProcessType::Network;
+    if (shouldSandbox(m_launchOptions.processType) && isNetworkProcess) {
+        auto temporaryFolder = networkProcessTemporaryFolder();
+        if (auto* networkSid = networkProcessSid())
+            sandboxToken = createRestrictedToken(nullptr, networkSid);
+        if (sandboxToken && (temporaryFolder.empty() || !ensureSandboxCanAccess(sandboxToken.get(), false, webKitDirectory.c_str(), FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, SUB_CONTAINERS_AND_OBJECTS_INHERIT)))
+            sandboxToken = { };
+        if (!sandboxToken) {
+            LOG_ERROR("Cannot set up the restricted network process (error %lu); using only low integrity", ::GetLastError());
+            sandboxToken = createLowIntegrityToken();
+        }
+        if (!temporaryFolder.empty())
+            sandboxEnvironment = environmentWithTemporaryFolder(temporaryFolder);
+        sandboxJob = createSandboxJob();
+        if (!sandboxToken || !sandboxJob) {
+            LOG_ERROR("Cannot set up the network process sandbox (error %lu); starting it unsandboxed", ::GetLastError());
+            sandboxToken = { };
+            sandboxJob = { };
+        }
+    } else if (shouldSandbox(m_launchOptions.processType) && !isWebProcess) {
         allowGPUProcessWrites();
         sandboxToken = createLowIntegrityToken();
         sandboxJob = createSandboxJob();
@@ -583,7 +709,9 @@ void ProcessLauncher::launchProcess()
     if (sandboxToken) {
         // Suspended until it is in the job, so that it never runs outside it.
         auto startSandboxed = [&] {
-            if (!::CreateProcessAsUserW(sandboxToken.get(), 0, commandLine.mutableSpan().data(), 0, 0, true, creationFlags | CREATE_SUSPENDED, 0, 0, &startupInfo.StartupInfo, &processInformation))
+            DWORD flags = creationFlags | CREATE_SUSPENDED | (sandboxEnvironment.isEmpty() ? 0 : CREATE_UNICODE_ENVIRONMENT);
+            void* environment = sandboxEnvironment.isEmpty() ? nullptr : sandboxEnvironment.mutableSpan().data();
+            if (!::CreateProcessAsUserW(sandboxToken.get(), 0, commandLine.mutableSpan().data(), 0, 0, true, flags, environment, 0, &startupInfo.StartupInfo, &processInformation))
                 return FALSE;
             if (::AssignProcessToJobObject(sandboxJob.get(), processInformation.hProcess)) {
                 ::ResumeThread(processInformation.hThread);

@@ -176,7 +176,9 @@ inline bool SandboxExtension::consumePermanently(const Handle&) { return true; }
 inline bool SandboxExtension::consumePermanently(const Vector<Handle>&) { return true; }
 inline String stringByResolvingSymlinksInPath(StringView path) { return path.toString(); }
 inline String resolvePathForSandboxExtension(StringView path) { return path.toString(); }
+#if !PLATFORM(WIN) // On Windows it opens the folder to the network process (see ProcessLauncherWin).
 inline String resolveAndCreateReadWriteDirectoryForSandboxExtension(StringView path) { return path.toString(); }
+#endif
 
 #endif
 

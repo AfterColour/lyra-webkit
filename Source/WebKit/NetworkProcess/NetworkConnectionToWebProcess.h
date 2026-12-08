@@ -645,6 +645,9 @@ private:
 #if ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
     String m_pendingDisplayName;
 #endif
+#if OS(WINDOWS)
+    DWORD m_webProcessIDForHandles { 0 }; // See Win32Handle::addSourceProcess.
+#endif
 };
 
 } // namespace WebKit

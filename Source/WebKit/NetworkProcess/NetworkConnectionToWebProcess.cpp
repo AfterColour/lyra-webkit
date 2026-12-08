@@ -187,7 +187,15 @@ NetworkConnectionToWebProcess::NetworkConnectionToWebProcess(WebCore::ProcessIde
     Ref protectedConnection = m_connection;
     protectedConnection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
 #if OS(WINDOWS)
-    protectedConnection->setSandboxedPeerProcessID(parameters.sandboxedWebProcessID);
+    // A sandboxed network process cannot open the web process, to move handles into it or take
+    // handles out of it, so the UI process sends it open.
+    if (parameters.webProcess) {
+        m_webProcessIDForHandles = ::GetProcessId(parameters.webProcess.get());
+        if (parameters.sandboxedWebProcessID)
+            protectedConnection->setSandboxedPeerProcess(Win32Handle { parameters.webProcess });
+        Win32Handle::addSourceProcess(m_webProcessIDForHandles, WTF::move(parameters.webProcess));
+    } else
+        protectedConnection->setSandboxedPeerProcessID(parameters.sandboxedWebProcessID);
 #endif
     protectedConnection->open(*this);
 #if USE(RUNNINGBOARD)
@@ -224,6 +232,11 @@ NetworkConnectionToWebProcess::~NetworkConnectionToWebProcess()
 
     for (auto identifier : m_deferredFetchQuotaReservations)
         NetworkProcess::singleton().releaseDeferredFetchQuota(identifier);
+
+#if OS(WINDOWS)
+    if (m_webProcessIDForHandles)
+        Win32Handle::removeSourceProcess(m_webProcessIDForHandles);
+#endif
 
     closeAllEntangledMessagePorts();
 

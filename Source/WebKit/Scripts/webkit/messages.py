@@ -172,6 +172,7 @@ def types_that_must_be_moved():
         'WebKit::ConsumerSharedCARingBufferHandle',
         'WebKit::GPUProcessConnectionParameters',
         'WebKit::ModelProcessConnectionParameters',
+        'WebKit::NetworkProcessConnectionParameters',
         'WebKit::ImageBufferBackendHandle',
         'std::optional<WebKit::ImageBufferBackendHandle>',
         'WebKit::SandboxExtensionHandle',

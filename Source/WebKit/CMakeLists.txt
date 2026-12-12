@@ -1713,6 +1713,16 @@ if (NOT USE_EXTENSIONKIT)
         WEBKIT_EXECUTABLE(GPUProcess)
         WEBKIT_REUSE_PREFIX_HEADER(GPUProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
     endif ()
+
+    # Windows: CET shadow stacks for the processes that run no JavaScript. The web process
+    # stays without them: JavaScriptCore's exception unwinding jumps over frames, which a
+    # shadow stack takes as an attack.
+    if (WIN32 AND MSVC)
+        target_link_options(NetworkProcess PRIVATE /CETCOMPAT)
+        if (ENABLE_GPU_PROCESS)
+            target_link_options(GPUProcess PRIVATE /CETCOMPAT)
+        endif ()
+    endif ()
 endif ()
 
 if (COMPILER_IS_GCC_OR_CLANG)

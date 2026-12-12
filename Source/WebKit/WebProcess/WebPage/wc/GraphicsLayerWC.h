@@ -54,6 +54,9 @@ public:
     void clearObserver() { m_observer = nullptr; }
     // MyBrowser: the compositor (GPU process) was replaced; send everything again on the next flush.
     void resyncWithNewCompositor();
+    // Lyra: a page hidden for a while gives its tiles back (the GPU process frees their textures);
+    // shown again, every tile is painted in full.
+    void setBackingStoreReleased(bool);
 
     // GraphicsLayer
     NODELETE std::optional<WebCore::PlatformLayerIdentifier> primaryLayerID() const override;
@@ -140,6 +143,7 @@ private:
     const std::unique_ptr<WCTiledBacking> m_tiledBacking;
     PlatformLayer* m_platformLayer { nullptr };
     bool m_hasContentsDisplayDelegate { false };
+    bool m_backingStoreReleased { false };
     Markable<WebCore::LayerHostingContextIdentifier> m_hostIdentifier;
     WebCore::Color m_solidColor;
     WebCore::Color m_debugBorderColor;

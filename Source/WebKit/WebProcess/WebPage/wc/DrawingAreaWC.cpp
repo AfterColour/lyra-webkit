@@ -111,6 +111,7 @@ DrawingAreaWC::DrawingAreaWC(WebPage& webPage, const WebPageCreationParameters& 
     , m_remoteWCLayerTreeHostProxy(adoptRef(*new RemoteWCLayerTreeHostProxy(webPage, parameters.usesOffscreenRendering)))
     , m_layerFactory(*this)
     , m_updateRenderingTimer(*this, &DrawingAreaWC::updateRendering)
+    , m_releaseBackingStoresTimer([this] { setBackingStoresReleased(true); })
     , m_commitQueue(WorkQueue::create("DrawingAreaWC CommitQueue"_s))
 {
     m_remoteWCLayerTreeHostProxy->setDidLoseGPUProcessHandler([this, weakThis = WeakPtr(*this)] {
@@ -695,9 +696,42 @@ void DrawingAreaWC::sendUpdateNonAC()
     });
 }
 
+// Lyra: a hidden page kept every tile it had painted, as textures in the GPU process: about 300 MB
+// for the start page prepared for the next new tab (backdrop-filtered widgets over full-window
+// layers at 150 %), and more with every tab looked at once. Tabs Lyra keeps ready to switch to stay
+// visible (moved out of sight), so they keep theirs.
+static constexpr Seconds releaseHiddenBackingStoresAfter = 5_s;
+
+void DrawingAreaWC::activityStateDidChange(OptionSet<ActivityState> changed, ActivityStateChangeID, CompletionHandler<void()>&& completionHandler)
+{
+    if (changed.contains(ActivityState::IsVisible)) {
+        if (m_webPage->isVisible()) {
+            m_releaseBackingStoresTimer.stop();
+            setBackingStoresReleased(false);
+        } else
+            m_releaseBackingStoresTimer.startOneShot(releaseHiddenBackingStoresAfter);
+    }
+    completionHandler();
+}
+
+void DrawingAreaWC::setBackingStoresReleased(bool released)
+{
+    if (m_backingStoresReleased == released)
+        return;
+    m_backingStoresReleased = released;
+    MEDIA_TRACE("hidden page: tiles %s (%u layers)", released ? "released" : "painted again", static_cast<unsigned>(m_liveGraphicsLayers.size()));
+    if (released)
+        m_freeTileBuffers.clear();
+    for (auto* layer = m_liveGraphicsLayers.head(); layer; layer = layer->next())
+        layer->setBackingStoreReleased(released);
+    triggerRenderingUpdate();
+}
+
 void DrawingAreaWC::graphicsLayerAdded(GraphicsLayerWC& layer)
 {
     m_liveGraphicsLayers.append(&layer);
+    if (m_backingStoresReleased)
+        layer.setBackingStoreReleased(true);
     m_updateInfo.addedLayers.append(*layer.primaryLayerID());
 }
 
@@ -751,6 +785,8 @@ void DrawingAreaWC::recycleTileBuffers(Vector<RefPtr<ImageBuffer>>&& buffers)
     // Keep at most ~192 MB of idle tile memory; the oldest buffers go first. (The painted area
     // reaches a screen above and below the viewport, so more tiles are in use at a time.)
     constexpr double maximumPooledBytes = 192 * 1024 * 1024;
+    if (m_backingStoresReleased)
+        return;                          // (hidden: no tiles are painted until it is shown)
     for (auto& buffer : buffers) {
         if (buffer)
             m_freeTileBuffers.append(WTF::move(buffer));

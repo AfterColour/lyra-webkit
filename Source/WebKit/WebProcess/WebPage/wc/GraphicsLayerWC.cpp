@@ -337,6 +337,15 @@ void GraphicsLayerWC::resyncWithNewCompositor()
     noteLayerPropertyChanged(everything, DontScheduleFlush);
 }
 
+void GraphicsLayerWC::setBackingStoreReleased(bool released)
+{
+    if (m_backingStoreReleased == released)
+        return;
+    m_backingStoreReleased = released;
+    m_tiledBacking->setSize(size());     // (no tiles kept: all of them are painted again when shown)
+    noteLayerPropertyChanged(WCLayerChange::Background, DontScheduleFlush);
+}
+
 void GraphicsLayerWC::setSize(const FloatSize& size)
 {
     if (size == m_size)
@@ -670,7 +679,7 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
         update.masksToBounds = masksToBounds();
     if (update.changes & WCLayerChange::Background) {
         update.background.color = backgroundColor();
-        if (drawsContent() && contentsAreVisible()) {
+        if (drawsContent() && contentsAreVisible() && !m_backingStoreReleased) {
             update.background.hasBackingStore = true;
             update.background.backingStoreSize = WebCore::expandedIntSize(size() * deviceScaleFactor());
             if (m_tiledBacking->paintAndFlush(update)) {

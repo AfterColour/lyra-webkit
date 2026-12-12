@@ -32,6 +32,9 @@
 #include <cstdlib>
 #if PLATFORM(WIN) && USE(SKIA)
 #include <WebCore/SkiaGLContextWin.h>
+#include <WebCore/GLContext.h>
+#include <WebCore/PlatformDisplay.h>
+#include <skia/gpu/ganesh/GrDirectContext.h>
 #endif
 
 #if ENABLE(GPU_PROCESS)
@@ -139,6 +142,41 @@ static bool sharesCompositorThread()
         return !(value && *value == '1');
     }();
     return shares;
+}
+
+// Lyra: Skia keeps what it drew with (scratch textures, cached images, path masks) up to its
+// cache limit, 256 MB on machines with 4 GB or more, and never gave it back: the GPU process stayed
+// about 230 MB larger after the start page prepared for the next new tab had been painted once, and
+// grew with every page looked at. As Chromium does, what has not been used for a while is freed:
+// a few seconds after painting, and again while anything purgeable is left.
+static constexpr Seconds skiaCleanupDelay = 5_s;
+static constexpr std::chrono::milliseconds skiaUnusedFor { 10000 };
+static bool s_skiaCleanupScheduled { false };   // on remoteGraphicsStreamWorkQueue()
+
+static void scheduleSkiaCleanup()
+{
+    if (!sharesCompositorThread() || s_skiaCleanupScheduled)
+        return;
+    s_skiaCleanupScheduled = true;
+    RunLoop::mainSingleton().dispatchAfter(skiaCleanupDelay, [] {
+        remoteGraphicsStreamWorkQueue().dispatch([] {
+            s_skiaCleanupScheduled = false;
+            auto& display = PlatformDisplay::sharedDisplay();
+            auto* glContext = display.skiaGLContext();
+            if (!glContext || !glContext->makeContextCurrent())
+                return;
+            auto* grContext = display.skiaGrContext();
+            if (!grContext)
+                return;
+            const size_t before = grContext->getResourceCachePurgeableBytes();
+            grContext->performDeferredCleanup(skiaUnusedFor);
+            const size_t after = grContext->getResourceCachePurgeableBytes();
+            if (before != after)
+                MEDIA_TRACE("Skia cache: freed %zu KB unused for 10 s, %zu KB purgeable left", (before - after) / 1024, after / 1024);
+            if (after)
+                scheduleSkiaCleanup();
+        });
+    });
 }
 
 static Ref<IPC::StreamConnectionWorkQueue> createRenderingWorkQueue()
@@ -781,6 +819,9 @@ void RemoteRenderingBackend::flush()
     assertIsCurrent(workQueue());
     MESSAGE_CHECK(m_flushSemaphore, "Flush without a flush semaphore");
     m_flushSemaphore->signal();
+#if USE(SKIA)
+    scheduleSkiaCleanup();
+#endif
 }
 #endif
 

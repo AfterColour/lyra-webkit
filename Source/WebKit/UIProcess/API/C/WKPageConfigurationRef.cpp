@@ -73,9 +73,14 @@ private:
         WKURLRef frameURL = toCopiedURLAPI(task.frameInfo().url());
         if (m_start)
             m_start(taskRef(task), url, method, frameURL, m_context);
-        WKRelease(frameURL);
-        WKRelease(method);
-        WKRelease(url);
+        // A request without a frame (a worker's fetch, for one) has no frame URL: toCopiedURLAPI()
+        // gives null for an empty URL, and WKRelease(nullptr) crashed the UI process.
+        if (frameURL)
+            WKRelease(frameURL);
+        if (method)
+            WKRelease(method);
+        if (url)
+            WKRelease(url);
     }
 
     void platformStopTask(WebKit::WebPageProxy&, WebKit::WebURLSchemeTask& task) final

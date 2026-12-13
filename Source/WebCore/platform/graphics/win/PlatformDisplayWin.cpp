@@ -29,6 +29,7 @@
 #include "GLContext.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <cstdlib>
 #include <windows.h>
 #include <wtf/HexNumber.h>
 #include <wtf/Lock.h>
@@ -208,14 +209,29 @@ static void install(EGLDisplay display)
 
 std::unique_ptr<PlatformDisplayWin> PlatformDisplayWin::create()
 {
+    // Lyra: MYBROWSER_SOFTWARE_RENDERING=1 (Lyra's "draw pages without the graphics card", and safe
+    // mode) puts ANGLE on WARP, the D3D11 software rasterizer of Windows. For a graphics driver that
+    // leaves every page black or garbles text: slower, but it does not depend on the driver at all.
+    static const bool software = [] {
+        const char* value = std::getenv("MYBROWSER_SOFTWARE_RENDERING");
+        return value && *value == '1';
+    }();
     EGLint attributes[] = {
         // Disable debug layers that makes some tests fail because
         // ANGLE fills uninitialized buffers with
         // kDebugColorInitClearValue in debug builds.
         EGL_PLATFORM_ANGLE_DEBUG_LAYERS_ENABLED_ANGLE,
         EGL_FALSE,
+        EGL_PLATFORM_ANGLE_TYPE_ANGLE,
+        EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
+        EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
+        EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE,
         EGL_NONE,
     };
+    if (!software)
+        attributes[2] = EGL_NONE;
+    else
+        WTFLogAlways("GPU: software rendering (WARP)");
     auto glDisplay = GLDisplay::create(eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, attributes));
     if (!glDisplay) {
         WTFLogAlways("Could not create EGL display: %s. Aborting...", GLContext::lastErrorString());

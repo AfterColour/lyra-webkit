@@ -48,6 +48,7 @@
 #include <WebCore/TextureMapperSparseBackingStore.h>
 #include <WebCore/MediaTraceWin.h>
 #include <wtf/RunLoop.h>
+#include <EGL/egl.h>
 #include <cstdio>
 #include <cstdlib>
 #include <windows.h>
@@ -152,6 +153,20 @@ static HashMap<uint64_t, WCScene*>& liveScenes()
     return scenes;
 }
 
+// Lyra: a driver reset (TDR), a driver update or a switch between GPUs removes the D3D11 device.
+// ANGLE then answers the next present with EGL_CONTEXT_LOST, and every texture is gone, Skia's
+// glyph atlas included: pages stayed black or showed garbled text until Lyra was restarted. The
+// GPU process ends instead; the UI process starts a new one, and every page draws again on a new
+// device (DrawingAreaWC makes its layer tree again when the GPU process connection closes).
+static void exitIfDeviceLost(const char* where)
+{
+    if (eglGetError() != EGL_CONTEXT_LOST)
+        return;
+    WTFLogAlways("GPU process: the graphics device was lost (%s); exiting so that a new GPU process draws the pages", where);
+    MEDIA_TRACE("GPU: device lost at %s, exiting", where);
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
 void WCScene::initialize(WCSceneContext& context)
 {
     static uint64_t lastSceneID;
@@ -184,8 +199,10 @@ WCScene::~WCScene()
 std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
 {
     MEDIA_TRACE_TIME("GPU: scene update total");
-    if (!m_context->makeContextCurrent())
+    if (!m_context->makeContextCurrent()) {
+        exitIfDeviceLost("update");
         return std::nullopt;
+    }
     m_textureMapper->releaseUnusedTexturesNow();
 
     // Before the update changes the layers: the damage is mapped with the last frame's geometry.
@@ -494,9 +511,11 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
             MEDIA_TRACE_TIME("GPU: present dirty rect");
             if (!m_context->presentRect(*partialRect, update.viewport.height()))
                 m_context->swapBuffers(); // the rest of the buffer still holds the previous frame
+            exitIfDeviceLost("present");
         } else {
             MEDIA_TRACE_TIME("GPU: swapBuffers (vsync wait)");
             m_context->swapBuffers();
+            exitIfDeviceLost("present");
             didPresentWholeWindow();
         }
     }
@@ -680,6 +699,7 @@ bool WCScene::recomposite()
     m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
     m_textureMapper->endPainting();
     m_context->swapBuffers();
+    exitIfDeviceLost("recomposite");
     didPresentWholeWindow();
     return true;
 }

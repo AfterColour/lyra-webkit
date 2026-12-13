@@ -124,9 +124,9 @@ void PageClientImpl::setCursor(const WebCore::Cursor& cursor)
     m_view.setCursor(cursor);
 }
 
-void PageClientImpl::setCursorHiddenUntilMouseMoves(bool /* hiddenUntilMouseMoves */)
+void PageClientImpl::setCursorHiddenUntilMouseMoves(bool hiddenUntilMouseMoves)
 {
-    notImplemented();
+    m_view.setCursorHiddenUntilMouseMoves(hiddenUntilMouseMoves);
 }
 
 #if ENABLE(POINTER_LOCK)

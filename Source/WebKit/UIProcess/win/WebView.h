@@ -71,6 +71,7 @@ public:
     bool isInWindow();
     void setCursor(const WebCore::Cursor&);
     void setOverrideCursor(HCURSOR);
+    void setCursorHiddenUntilMouseMoves(bool);
     void setScrollOffsetOnNextResize(const WebCore::IntSize&);
     void initialize();
     void setToolTip(const String&);
@@ -188,6 +189,7 @@ private:
     HCURSOR m_lastCursorSet { nullptr };
     HCURSOR m_webCoreCursor { nullptr };
     HCURSOR m_overrideCursor { nullptr };
+    bool m_cursorHiddenUntilMouseMoves { false };
 
     bool m_isInWindow { false };
     bool m_isVisible { false };

@@ -240,7 +240,9 @@ private:
 
     void setCursor(const WebCore::Cursor&) final;
     void setCursorHiddenUntilMouseMoves(bool) final;
-#if !HAVE(NSCURSOR) && !PLATFORM(GTK)
+    // Lyra: on Windows too, a cursor changed by style (a player that sets cursor: none after a few
+    // idle seconds, as YouTube does in fullscreen) is applied at once, not at the next mouse move.
+#if !HAVE(NSCURSOR) && !PLATFORM(GTK) && !PLATFORM(WIN)
     bool supportsSettingCursor() final { return false; }
 #endif
 

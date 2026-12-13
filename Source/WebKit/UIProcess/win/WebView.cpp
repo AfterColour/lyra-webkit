@@ -647,6 +647,10 @@ LRESULT WebView::onMouseEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             movementX = (screenPoint.x - m_lastMouseScreenPoint->x) / scale;
             movementY = (screenPoint.y - m_lastMouseScreenPoint->y) / scale;
         }
+        // The cursor hidden over a still fullscreen video comes back once the mouse really moves
+        // (Windows also sends WM_MOUSEMOVE without a move, when the window under it changes).
+        if (m_cursorHiddenUntilMouseMoves && (!m_lastMouseScreenPoint || movementX || movementY))
+            setCursorHiddenUntilMouseMoves(false);
         m_lastMouseScreenPoint = screenPoint;
     } else if (message == WM_MOUSELEAVE)
         m_lastMouseScreenPoint = std::nullopt;
@@ -1022,7 +1026,7 @@ LRESULT WebView::onShowWindowEvent(HWND hWnd, UINT message, WPARAM wParam, LPARA
 
 LRESULT WebView::onSetCursor(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam, bool& handled)
 {
-    if (m_isPointerLocked && LOWORD(lParam) == HTCLIENT) {
+    if ((m_isPointerLocked || m_cursorHiddenUntilMouseMoves) && LOWORD(lParam) == HTCLIENT) {
         ::SetCursor(nullptr);
         return 0;
     }
@@ -1446,9 +1450,29 @@ LRESULT WebView::onRawInput(HWND hWnd, UINT, WPARAM, LPARAM lParam, bool& handle
 void WebView::updateNativeCursor()
 {
     m_lastCursorSet = cursorToShow();
-    if (!m_lastCursorSet || m_isPointerLocked)
+    if (!m_lastCursorSet || m_isPointerLocked || m_cursorHiddenUntilMouseMoves)
         return;
     ::SetCursor(m_lastCursorSet);
+}
+
+// Lyra: a fullscreen video (and anything else styled -webkit-cursor-visibility: auto-hide) hides
+// the cursor after a few seconds without mouse movement. WebCore's timer asked for it, but the
+// Windows port ignored the request, so the cursor stayed over the playing video.
+void WebView::setCursorHiddenUntilMouseMoves(bool hidden)
+{
+    if (m_cursorHiddenUntilMouseMoves == hidden)
+        return;
+    m_cursorHiddenUntilMouseMoves = hidden;
+    POINT point;
+    if (!::GetCursorPos(&point))
+        return;
+    HWND under = ::WindowFromPoint(point);
+    if (!m_window || (under != m_window && !::IsChild(m_window, under)))
+        return;
+    if (hidden)
+        ::SetCursor(nullptr);
+    else if (m_lastCursorSet && !m_isPointerLocked)
+        ::SetCursor(m_lastCursorSet);
 }
 
 void WebView::setOverrideCursor(HCURSOR overrideCursor)

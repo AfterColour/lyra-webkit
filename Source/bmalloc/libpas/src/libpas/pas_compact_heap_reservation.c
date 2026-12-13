@@ -36,6 +36,33 @@
 #include <memory-extra.h>
 #endif
 
+/* Lyra: on Windows, mapping pages commits them, so the whole reservation (128 MB) counted against
+   the system's commit limit in every process (UI, network, each web process) although only a few
+   MB of it are ever used. As on PlayStation, the address range is only reserved here and each bump
+   commits the pages it hands out. */
+#if PAS_PLATFORM(PLAYSTATION) || PAS_OS(WINDOWS)
+#define PAS_COMPACT_HEAP_RESERVATION_COMMITS_ON_DEMAND 1
+#else
+#define PAS_COMPACT_HEAP_RESERVATION_COMMITS_ON_DEMAND 0
+#endif
+
+#if PAS_OS(WINDOWS)
+#include <windows.h>
+#endif
+
+#if PAS_COMPACT_HEAP_RESERVATION_COMMITS_ON_DEMAND
+static void commit_range(uintptr_t start, uintptr_t end)
+{
+#if PAS_PLATFORM(PLAYSTATION)
+    bool success;
+    success = memory_extra_vss_commit((void*)start, end - start, true, -1);
+    PAS_ASSERT(success);
+#else
+    pas_page_malloc_commit_without_mprotect((void*)start, end - start, true, pas_memory_flavor_plain);
+#endif
+}
+#endif
+
 _Static_assert(PAS_COMPACT_HEAP_RESERVATION_SIZE
                <= ((size_t)1 << PAS_COMPACT_PTR_BITS << PAS_OVERALIGNED_COMPACT_PTR_ALIGN_SHIFT),
                "PAS_DEFINE_OVERALIGNED_COMPACT_PTR must be able to reach the whole compact heap reservation");
@@ -47,7 +74,7 @@ size_t pas_compact_heap_reservation_available_size = 0;
 size_t pas_compact_heap_reservation_bump = 0;
 size_t pas_compact_heap_reservation_top_bump = 0;
 
-#if PAS_PLATFORM(PLAYSTATION)
+#if PAS_COMPACT_HEAP_RESERVATION_COMMITS_ON_DEMAND
 uintptr_t pas_compact_heap_reservation_committed = 0;
 uintptr_t pas_compact_heap_reservation_top_committed = 0;
 #endif
@@ -63,6 +90,11 @@ static void initialize_if_necessary(void)
     pas_zero_memory(&page_result, sizeof(pas_aligned_allocation_result));
 
     page_result.result = memory_extra_vss_reserve(pas_compact_heap_reservation_size, pas_page_malloc_alignment());
+    PAS_ASSERT(page_result.result);
+#elif PAS_OS(WINDOWS)
+    pas_zero_memory(&page_result, sizeof(pas_aligned_allocation_result));
+
+    page_result.result = VirtualAlloc(NULL, pas_compact_heap_reservation_size, MEM_RESERVE, PAGE_READWRITE);
     PAS_ASSERT(page_result.result);
 #else
     page_result = pas_page_malloc_try_allocate_without_deallocating_padding(
@@ -84,7 +116,7 @@ static void initialize_if_necessary(void)
     // as anything they point at.
     PAS_ASSERT(pas_is_aligned(pas_compact_heap_reservation_base, PAS_OVERALIGNED_COMPACT_PTR_ALIGN));
 
-#if PAS_PLATFORM(PLAYSTATION)
+#if PAS_COMPACT_HEAP_RESERVATION_COMMITS_ON_DEMAND
     pas_compact_heap_reservation_committed =
         pas_compact_heap_reservation_base + pas_compact_heap_reservation_guard_size;
     pas_compact_heap_reservation_top_committed = pas_round_up_to_power_of_2(
@@ -118,7 +150,7 @@ static pas_aligned_allocation_result try_allocate_bottom(size_t size, size_t ali
 
     pas_compact_heap_reservation_bump = allocation_end - pas_compact_heap_reservation_base;
 
-#if PAS_PLATFORM(PLAYSTATION)
+#if PAS_COMPACT_HEAP_RESERVATION_COMMITS_ON_DEMAND
     if (pas_compact_heap_reservation_committed < allocation_end && size > 0) {
         uintptr_t need_commit_start;
         uintptr_t need_commit_end;
@@ -136,11 +168,8 @@ static pas_aligned_allocation_result try_allocate_bottom(size_t size, size_t ali
         if (need_commit_end > pas_compact_heap_reservation_top_committed)
             need_commit_end = pas_compact_heap_reservation_top_committed;
 
-        if (need_commit_start < need_commit_end) {
-            bool success;
-            success = memory_extra_vss_commit((void*)need_commit_start, need_commit_end - need_commit_start, true, -1);
-            PAS_ASSERT(success);
-        }
+        if (need_commit_start < need_commit_end)
+            commit_range(need_commit_start, need_commit_end);
 
         pas_compact_heap_reservation_committed = pas_round_up_to_power_of_2(allocation_end, page_size);
     }
@@ -182,7 +211,7 @@ static pas_aligned_allocation_result try_allocate_top(size_t size, size_t alignm
 
     pas_compact_heap_reservation_top_bump = allocation_start - pas_compact_heap_reservation_base;
 
-#if PAS_PLATFORM(PLAYSTATION)
+#if PAS_COMPACT_HEAP_RESERVATION_COMMITS_ON_DEMAND
     if (pas_compact_heap_reservation_top_committed > allocation_start && size > 0) {
         uintptr_t need_commit_start;
         uintptr_t need_commit_end;
@@ -200,11 +229,8 @@ static pas_aligned_allocation_result try_allocate_top(size_t size, size_t alignm
         if (need_commit_start < pas_compact_heap_reservation_committed)
             need_commit_start = pas_compact_heap_reservation_committed;
 
-        if (need_commit_start < need_commit_end) {
-            bool success;
-            success = memory_extra_vss_commit((void*)need_commit_start, need_commit_end - need_commit_start, true, -1);
-            PAS_ASSERT(success);
-        }
+        if (need_commit_start < need_commit_end)
+            commit_range(need_commit_start, need_commit_end);
 
         pas_compact_heap_reservation_top_committed = pas_round_down_to_power_of_2(allocation_start, page_size);
     }

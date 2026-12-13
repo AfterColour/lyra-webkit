@@ -342,6 +342,15 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     include(WebKitSwiftPrewarm)
     include(WebKitFS)
     include(WebKitCCache)
+
+    # Lyra: Windows builds use ThinLTO unless LTO_MODE is given (-DLTO_MODE=OFF for a quicker build
+    # to try something). On Speedometer 3.1 it scored 19.9 against 18.9 (three alternating runs each
+    # on an idle machine); JetStream 2.2 stayed within the noise. The link step runs 8 LTO jobs.
+    if (WIN32 AND NOT DEFINED LTO_MODE AND NOT DEVELOPER_MODE)
+        set(LTO_MODE thin)
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " /opt:lldltojobs=8")
+        string(APPEND CMAKE_SHARED_LINKER_FLAGS " /opt:lldltojobs=8")
+    endif ()
     include(WebKitCompilerFlags)
     include(WebKitStaticAnalysis)
     include(WebKitFeatures)

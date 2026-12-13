@@ -78,6 +78,11 @@ MSVC_ADD_COMPILE_OPTIONS(/clang:-masm=att)
 # Create pdb files for debugging purposes, also for Release builds
 MSVC_ADD_COMPILE_OPTIONS(/Zi /GS)
 
+# Lyra: no Control Flow Guard (/guard:cf) for the engine. clang 22 gets indirect calls to sysv_abi
+# functions wrong under it: the target goes to RDX instead of RAX, where __guard_dispatch_icall
+# expects it, so every such call fails the check. JavaScriptCore's host functions, JIT operations
+# and custom getters (every DOM attribute) and the CSS selector JIT are sysv_abi on Windows.
+
 # Disable ICF (identical code folding) optimization,
 # as it makes it unsafe to pointer-compare functions with identical definitions.
 add_link_options(/DEBUG /OPT:NOICF /OPT:REF)

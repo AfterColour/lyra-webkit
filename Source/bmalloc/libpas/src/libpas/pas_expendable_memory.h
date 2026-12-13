@@ -48,6 +48,9 @@ typedef uint64_t pas_expendable_memory_state_version;
 struct pas_expendable_memory {
     unsigned bump;
     unsigned size;
+    /* Bytes from the start of the payload that are committed. Equal to size unless the owner reserved
+       the payload and lets allocation commit it (large expendable memory on Windows). */
+    unsigned committed;
     pas_expendable_memory_state states[1];
 };
 

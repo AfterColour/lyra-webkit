@@ -31,6 +31,7 @@
 
 #include "pas_bootstrap_free_heap.h"
 #include "pas_heap_lock.h"
+#include "pas_page_malloc.h"
 
 pas_large_expendable_memory* pas_large_expendable_memory_head;
 
@@ -52,6 +53,17 @@ static void allocate_new_large_expendable_memory(void)
 
     new_memory->next = pas_large_expendable_memory_head;
     pas_expendable_memory_construct(&new_memory->header, PAS_LARGE_EXPENDABLE_MEMORY_PAYLOAD_SIZE);
+
+#if PAS_OS(WINDOWS)
+    /* Lyra: on Windows mapped pages are committed, and the whole payload (about 32 MB) counted against
+       the system commit limit in every process although little of it is used. Give the commit back;
+       pas_expendable_memory_try_allocate commits the pages as the bump reaches them. Scavenging decommits
+       asymmetrically (the pages stay committed), so everything below the bump stays readable. */
+    pas_page_malloc_decommit_without_mprotect(
+        pas_large_expendable_memory_payload(new_memory), PAS_LARGE_EXPENDABLE_MEMORY_PAYLOAD_SIZE,
+        /* is_symmetric */ true, pas_memory_flavor_plain);
+    new_memory->header.committed = 0;
+#endif
 
     pas_store_store_fence();
 

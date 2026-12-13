@@ -52,6 +52,7 @@ void pas_expendable_memory_construct(pas_expendable_memory* memory,
     memory->bump = 0;
     PAS_ASSERT((unsigned)size == size);
     memory->size = (unsigned)size;
+    memory->committed = (unsigned)size;
 
     PAS_ASSERT(pas_is_aligned(size, PAS_EXPENDABLE_MEMORY_PAGE_SIZE));
 
@@ -99,6 +100,15 @@ void* pas_expendable_memory_try_allocate(pas_expendable_memory* header,
 
     first = (aligned_bump - sizeof(pas_expendable_memory_state_version)) / PAS_EXPENDABLE_MEMORY_PAGE_SIZE;
     last = (aligned_bump + size - 1) / PAS_EXPENDABLE_MEMORY_PAGE_SIZE;
+
+    if (aligned_bump + size > header->committed) {
+        size_t commit_end = pas_round_up_to_power_of_2(aligned_bump + size, PAS_EXPENDABLE_MEMORY_PAGE_SIZE);
+        PAS_ASSERT(commit_end <= header->size);
+        pas_page_malloc_commit_without_mprotect(
+            (char*)payload + header->committed, commit_end - header->committed,
+            /* is_symmetric */ true, pas_memory_flavor_plain);
+        header->committed = (unsigned)commit_end;
+    }
 
     version = PAS_MAX(pas_expendable_memory_state_get_version(header->states[first]),
                       pas_expendable_memory_state_get_version(header->states[last]));

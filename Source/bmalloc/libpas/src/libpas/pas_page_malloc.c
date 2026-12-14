@@ -343,6 +343,51 @@ pas_page_malloc_try_allocate_without_deallocating_padding(
             return result;
     }
 
+#if PAS_OS(WINDOWS)
+    /* Lyra: mapping commits on Windows, so the alignment slack of an aligned request (as large as the
+       request itself: 16 MB for a 16 MB-aligned page of the bootstrap heap's page provider, 32 MB for
+       large expendable memory) was committed in every process and sat in the bootstrap heap's free
+       list, mostly unused. Reserve the whole range, commit only the aligned part (rounded up to whole
+       pages), and report no alignment padding: the slack stays reserved address space. Nothing frees
+       these ranges (the bootstrap heap has no deallocator). */
+    if (mapped_size != aligned_size && pas_memory_flavor_libpas_can_map(flavor)) {
+        char* reserved;
+        char* committed_end;
+
+        reserved = (char*)virtual_alloc_with_retry(NULL, mapped_size, MEM_RESERVE, PAGE_READWRITE);
+        if (!reserved)
+            return result;
+
+        aligned = (char*)(
+            pas_round_up_to_power_of_2((uintptr_t)reserved, page_allocation_alignment) +
+            alignment.alignment_begin);
+        if (aligned + size > reserved + mapped_size)
+            aligned -= page_allocation_alignment;
+        aligned_end = aligned + size;
+        PAS_ASSERT(aligned >= reserved && aligned_end <= reserved + mapped_size);
+        PAS_ASSERT(pas_alignment_is_ptr_aligned(alignment, (uintptr_t)aligned));
+
+        committed_end = (char*)pas_round_up_to_power_of_2((uintptr_t)aligned_end, pas_page_malloc_alignment());
+        PAS_ASSERT(committed_end <= reserved + mapped_size);
+        PAS_ASSERT(pas_is_aligned((uintptr_t)aligned, pas_page_malloc_alignment()));
+        if (!virtual_alloc_with_retry(aligned, (size_t)(committed_end - aligned), MEM_COMMIT, PAGE_READWRITE)) {
+            PAS_ASSERT(VirtualFree(reserved, 0, MEM_RELEASE));
+            return result;
+        }
+
+        pas_page_malloc_num_allocated_bytes += (size_t)(committed_end - aligned);
+
+        result.result = aligned;
+        result.result_size = size;
+        result.left_padding = aligned;
+        result.left_padding_size = 0;
+        result.right_padding = aligned_end;
+        result.right_padding_size = (size_t)(committed_end - aligned_end);
+        result.zero_mode = pas_zero_mode_is_all_zero;
+        return result;
+    }
+#endif
+
     mmap_result = pas_page_malloc_try_map_pages(mapped_size, flavor);
     if (!mmap_result)
         return result;

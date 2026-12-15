@@ -159,7 +159,9 @@ auto SharedMemory::createHandle([[maybe_unused]] Protection protection) -> std::
         break;
     }
 
-    if (ASharedMemory_setProt(duplicate.value(), protectionMode) == -1) {
+    // Only ashmem regions have a protection of their own. What wrapMap() wraps is a mapped file, such as a compiled
+    // content rule list, and setting its protection would fail.
+    if (!m_isWrappingMap && ASharedMemory_setProt(duplicate.value(), protectionMode) == -1) {
         ASSERT_NOT_REACHED();
         return std::nullopt;
     }

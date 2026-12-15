@@ -874,6 +874,7 @@ def types_that_cannot_be_forward_declared():
 def conditions_for_header(header):
     conditions = {
         '"AvailableInputDevices.h"': ["PLATFORM(GTK)", "PLATFORM(WPE)"],
+        '<wtf/win/Win32Handle.h>': ["OS(WINDOWS)"],
         '"CoreIPCAuditToken.h"': ["HAVE(AUDIT_TOKEN)"],
         '"DataDetectionResult.h"': ["PLATFORM(COCOA)"],
         '"DynamicViewportSizeUpdate.h"': ["PLATFORM(IOS_FAMILY)"],

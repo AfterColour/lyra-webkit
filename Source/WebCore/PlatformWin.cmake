@@ -182,7 +182,6 @@ list(APPEND WebCore_SOURCES
 list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     accessibility/win/AccessibilityObjectWrapperWin.h
 
-    platform/graphics/MediaTraceWin.h
 
     platform/graphics/skia/SkiaGLContextWin.h
 

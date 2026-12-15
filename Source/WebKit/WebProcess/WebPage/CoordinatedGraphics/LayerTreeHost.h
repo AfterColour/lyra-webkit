@@ -85,6 +85,7 @@ private:
     WebCore::FloatRect visibleContentsRect() const;
 
     void requestCompositionForRenderingUpdate();
+    void updateAnimationFrameDelay();
 
     // CoordinatedPlatformLayer::Client
     WebCore::CoordinatedTileManager& tileManager() const LIFETIME_BOUND override { return *m_tileManager; }

@@ -36,6 +36,7 @@
 #include "WebPageInlines.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcess.h"
+#include <WebCore/AnimationFrameRate.h>
 #include <WebCore/AsyncScrollingCoordinator.h>
 #include <WebCore/Chrome.h>
 #include <WebCore/CoordinatedTileManager.h>
@@ -447,8 +448,28 @@ void LayerTreeHost::didRenderFrame()
     }
 }
 
+void LayerTreeHost::updateAnimationFrameDelay()
+{
+    // Accelerated animations run in the compositor, which would otherwise draw them at the refresh rate of
+    // the display. Pace them like the page's own rendering updates: on a 120 Hz screen, skip every other
+    // refresh. Scrolling, video and rendering updates don't wait.
+    RefPtr page = m_webPage->corePage();
+    if (!page)
+        return;
+
+    Seconds delay;
+    if (auto displayRate = page->displayNominalFramesPerSecond(); displayRate && page->settings().preferPageRenderingUpdatesNear60FPSEnabled()) {
+        if (auto animationRate = framesPerSecondNearestFullSpeed(*displayRate); animationRate && animationRate < *displayRate) {
+            // Wake up slightly early, because main loops may round the wait up to a whole millisecond.
+            delay = std::max(1_s / animationRate - 1_s / *displayRate - 1_ms, 0_s);
+        }
+    }
+    m_compositor->setAnimationFrameDelay(delay);
+}
+
 void LayerTreeHost::requestCompositionForRenderingUpdate()
 {
+    updateAnimationFrameDelay();
     m_isWaitingForRenderer = true;
     m_compositor->requestCompositionForRenderingUpdate(m_renderingUpdateID, [this] {
         WTFBeginSignpost(this, DidComposite);

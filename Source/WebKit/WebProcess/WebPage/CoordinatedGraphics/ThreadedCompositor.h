@@ -88,6 +88,10 @@ public:
     void requestComposition(WebCore::CompositionReason);
     RunLoop* runLoop();
 
+    // How long to wait after a frame is complete before compositing one that only advances animations.
+    // Zero composites them at the display's refresh rate.
+    void setAnimationFrameDelay(Seconds);
+
     void invalidate();
     void suspend();
     void resume();
@@ -114,10 +118,12 @@ public:
 private:
     ThreadedCompositor(WebPage&, LayerTreeHost&, CoordinatedSceneState&);
 
-    void startRenderTimer();
+    void startRenderTimer(Seconds delay = 0_s);
+    void expediteRenderTimer();
     void stopRenderTimer();
     void updateRenderTimer();
     bool isOnlyRenderingUpdatePendingAndWaitingForTiles() const;
+    bool isOnlyAnimationReadyToComposite() const;
 
     void scheduleUpdateLocked();
     void renderLayerTree();
@@ -160,6 +166,9 @@ private:
         mutable Lock lock;
         State state WTF_GUARDED_BY_LOCK(lock) { State::Idle };
         bool isRenderTimerActive WTF_GUARDED_BY_LOCK(lock) { false };
+        bool shouldRestartRenderTimer WTF_GUARDED_BY_LOCK(lock) { false };
+        Seconds renderTimerDelay WTF_GUARDED_BY_LOCK(lock);
+        Seconds animationFrameDelay WTF_GUARDED_BY_LOCK(lock);
         bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
         OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
         std::optional<uint64_t> renderingUpdateID WTF_GUARDED_BY_LOCK(lock);

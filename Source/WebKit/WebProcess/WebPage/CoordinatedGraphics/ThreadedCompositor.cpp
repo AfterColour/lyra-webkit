@@ -156,11 +156,25 @@ void ThreadedCompositor::invalidate()
     m_surface = nullptr;
 }
 
-void ThreadedCompositor::startRenderTimer()
+void ThreadedCompositor::startRenderTimer(Seconds delay)
 {
     assertIsHeld(m_state.lock);
     ASSERT(!m_state.isRenderTimerActive);
     m_state.isRenderTimerActive = true;
+    m_state.shouldRestartRenderTimer = false;
+    m_state.renderTimerDelay = delay;
+    updateRenderTimer();
+}
+
+void ThreadedCompositor::expediteRenderTimer()
+{
+    assertIsHeld(m_state.lock);
+    ASSERT(m_state.isRenderTimerActive);
+    if (!m_state.renderTimerDelay)
+        return;
+
+    m_state.renderTimerDelay = 0_s;
+    m_state.shouldRestartRenderTimer = true;
     updateRenderTimer();
 }
 
@@ -188,8 +202,9 @@ void ThreadedCompositor::updateRenderTimer()
     }
 
     if (m_state.isRenderTimerActive) {
-        if (!m_renderTimer.isActive())
-            m_renderTimer.startOneShot(0_s);
+        const bool shouldRestart = std::exchange(m_state.shouldRestartRenderTimer, false);
+        if (shouldRestart || !m_renderTimer.isActive())
+            m_renderTimer.startOneShot(m_state.renderTimerDelay);
     } else
         m_renderTimer.stop();
 }
@@ -198,6 +213,22 @@ bool ThreadedCompositor::isOnlyRenderingUpdatePendingAndWaitingForTiles() const
 {
     assertIsHeld(m_state.lock);
     return m_state.reasons.containsOnly({ CompositionReason::RenderingUpdate }) && m_state.isWaitingForTiles;
+}
+
+bool ThreadedCompositor::isOnlyAnimationReadyToComposite() const
+{
+    assertIsHeld(m_state.lock);
+    auto reasons = m_state.reasons;
+    if (m_state.isWaitingForTiles)
+        reasons.remove(CompositionReason::RenderingUpdate);
+    return reasons.hasExactlyOneBitSet() && reasons.contains(CompositionReason::Animation);
+}
+
+void ThreadedCompositor::setAnimationFrameDelay(Seconds delay)
+{
+    ASSERT(RunLoop::isMain());
+    Locker locker { m_state.lock };
+    m_state.animationFrameDelay = delay;
 }
 
 void ThreadedCompositor::suspend()
@@ -578,8 +609,12 @@ void ThreadedCompositor::scheduleUpdateLocked()
             startRenderTimer();
         break;
     case State::Scheduled:
-        if (!m_state.isRenderTimerActive && !m_suspendedCount.load())
+        if (m_suspendedCount.load())
+            break;
+        if (!m_state.isRenderTimerActive)
             startRenderTimer();
+        else if (!isOnlyAnimationReadyToComposite())
+            expediteRenderTimer();
         break;
     case State::InProgress:
         m_state.state = State::ScheduledWhileInProgress;
@@ -610,8 +645,10 @@ void ThreadedCompositor::frameComplete()
         break;
     case State::ScheduledWhileInProgress:
         m_state.state = State::Scheduled;
+        // The previous frame has just been presented, so waiting a whole number of refreshes from here
+        // keeps animation frames evenly spaced.
         if (!isOnlyRenderingUpdatePendingAndWaitingForTiles() && !m_suspendedCount.load())
-            startRenderTimer();
+            startRenderTimer(isOnlyAnimationReadyToComposite() ? m_state.animationFrameDelay : 0_s);
         break;
     }
 }

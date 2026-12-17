@@ -630,8 +630,37 @@ bool WCScene::canPresentPartially() const
 
 void WCScene::didPresentWholeWindow()
 {
+    // The swap chain has new buffers now. DWM may skip this frame for the next one (presenting does
+    // not wait for the display), and of a frame with a dirty rect it then takes only the rect: the
+    // rest of the window stayed empty after it grew. So frames stay whole for a moment.
+    auto clientSize = m_context->clientSize();
+    if (m_presentedViewport != m_lastViewport || m_presentedClientSize != clientSize)
+        m_wholePresentsUntil = MonotonicTime::now() + 300_ms;
     m_presentedViewport = m_lastViewport;
-    m_presentedClientSize = m_context->clientSize();
+    m_presentedClientSize = clientSize;
+    if (MonotonicTime::now() < m_wholePresentsUntil)
+        paintAgainWhenSizeSettles();
+}
+
+// The window can grow between drawing a frame and presenting it: the frame then goes to buffers of
+// the old size, and a page that does not move sends no other. One more frame follows the last resize.
+void WCScene::paintAgainWhenSizeSettles()
+{
+    if (m_settleFrameScheduled || !m_canRecomposite)
+        return;
+    m_settleFrameScheduled = true;
+    RunLoop::mainSingleton().dispatchAfter(m_wholePresentsUntil - MonotonicTime::now() + 20_ms, [sceneID = m_sceneID] {
+        remoteGraphicsStreamWorkQueue().dispatch([sceneID] {
+            auto* scene = liveScenes().get(sceneID);
+            if (!scene)
+                return;
+            scene->m_settleFrameScheduled = false;
+            if (MonotonicTime::now() < scene->m_wholePresentsUntil)
+                scene->paintAgainWhenSizeSettles();
+            else
+                scene->requestRecomposite();
+        });
+    });
 }
 
 std::optional<WebCore::FloatRect> WCScene::damageForUpdate(const WCUpdateInfo& update)
@@ -641,6 +670,8 @@ std::optional<WebCore::FloatRect> WCScene::damageForUpdate(const WCUpdateInfo& u
     // The window must still show this scene's last whole frame, at the same size.
     if (m_context->activeSceneID != m_sceneID || m_presentedViewport.isEmpty() || m_presentedViewport != update.viewport
         || m_presentedClientSize != m_context->clientSize() || m_lastRootLayer != update.rootLayer)
+        return std::nullopt;
+    if (MonotonicTime::now() < m_wholePresentsUntil)
         return std::nullopt;
     // A video frame or scrolling-thread move is waiting to be shown everywhere.
     if (m_needsRecomposite || m_pendingScrollingLayerUpdates || m_fpsCounter.isActive())

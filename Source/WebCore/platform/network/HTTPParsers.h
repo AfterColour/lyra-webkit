@@ -91,6 +91,9 @@ NODELETE WEBCORE_EXPORT bool isValidHTTPToken(const String&);
 NODELETE bool isValidHTTPToken(StringView);
 std::optional<WallTime> parseHTTPDate(const String&);
 StringView filenameFromHTTPContentDisposition(StringView value LIFETIME_BOUND);
+// The file name as it is meant to be read: filename* (RFC 8187) if there is one, else filename.
+// Null when the header names no file.
+String decodedFilenameFromHTTPContentDisposition(StringView);
 WEBCORE_EXPORT String extractMIMETypeFromMediaType(const String&);
 WEBCORE_EXPORT StringView extractCharsetFromMediaType(StringView mediaType LIFETIME_BOUND);
 XSSProtectionDisposition parseXSSProtectionHeader(const String& header, String& failureReason, unsigned& failurePosition, String& reportURL);

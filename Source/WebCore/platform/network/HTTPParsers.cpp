@@ -366,6 +366,107 @@ StringView filenameFromHTTPContentDisposition(StringView value LIFETIME_BOUND)
     return { };
 }
 
+// The bytes of a string with its %XX escapes undone, or nullopt when an escape is broken.
+static std::optional<Vector<uint8_t>> percentDecodedBytes(StringView value)
+{
+    Vector<uint8_t> bytes;
+    for (unsigned i = 0; i < value.length(); ++i) {
+        auto character = value[i];
+        if (character != '%') {
+            if (!isASCII(character))
+                return std::nullopt;
+            bytes.append(static_cast<uint8_t>(character));
+            continue;
+        }
+        if (i + 2 >= value.length() || !isASCIIHexDigit(value[i + 1]) || !isASCIIHexDigit(value[i + 2]))
+            return std::nullopt;
+        bytes.append(toASCIIHexValue(value[i + 1], value[i + 2]));
+        i += 2;
+    }
+    return bytes;
+}
+
+// RFC 8187: charset'language'value with %XX escapes, where the charset is UTF-8 or ISO-8859-1.
+static String decodeExtendedParameterValue(StringView value)
+{
+    auto charsetEnd = value.find('\'');
+    if (charsetEnd == notFound)
+        return { };
+    auto languageEnd = value.find('\'', charsetEnd + 1);
+    if (languageEnd == notFound)
+        return { };
+
+    auto bytes = percentDecodedBytes(value.substring(languageEnd + 1));
+    if (!bytes)
+        return { };
+    auto charset = value.left(charsetEnd);
+    if (equalLettersIgnoringASCIICase(charset, "utf-8"_s))
+        return String::fromUTF8(bytes->span());
+    if (equalLettersIgnoringASCIICase(charset, "iso-8859-1"_s))
+        return String { byteCast<Latin1Character>(bytes->span()) };
+    return { };
+}
+
+String decodedFilenameFromHTTPContentDisposition(StringView value)
+{
+    String filename;
+    unsigned position = 0;
+    while (position < value.length()) {
+        // One parameter, up to the next ; that is not inside a quoted string.
+        auto start = position;
+        bool inQuotes = false;
+        for (; position < value.length() && (inQuotes || value[position] != ';'); ++position) {
+            if (value[position] == '"')
+                inQuotes = !inQuotes;
+            else if (inQuotes && value[position] == '\\' && position + 1 < value.length())
+                ++position;
+        }
+        auto parameter = value.substring(start, position - start);
+        ++position;
+
+        auto equalSign = parameter.find('=');
+        if (equalSign == notFound)
+            continue;
+        auto key = parameter.left(equalSign).trim(isUnicodeCompatibleASCIIWhitespace<char16_t>);
+        auto parameterValue = parameter.substring(equalSign + 1).trim(isUnicodeCompatibleASCIIWhitespace<char16_t>);
+
+        if (equalLettersIgnoringASCIICase(key, "filename*"_s)) {
+            // Some servers put it in quotes, which the grammar does not allow.
+            if (parameterValue.length() > 1 && parameterValue.startsWith('"') && parameterValue.endsWith('"'))
+                parameterValue = parameterValue.substring(1, parameterValue.length() - 2);
+            // This form is preferred over the plain one, whatever their order.
+            if (auto decoded = decodeExtendedParameterValue(parameterValue); !decoded.isEmpty())
+                return decoded;
+            continue;
+        }
+        if (!filename.isNull() || !equalLettersIgnoringASCIICase(key, "filename"_s))
+            continue;
+
+        StringBuilder unquoted;
+        if (parameterValue.startsWith('"')) {
+            for (unsigned i = 1; i < parameterValue.length() && parameterValue[i] != '"'; ++i) {
+                if (parameterValue[i] == '\\' && i + 1 < parameterValue.length())
+                    ++i;
+                unquoted.append(parameterValue[i]);
+            }
+        } else
+            unquoted.append(parameterValue);
+        filename = unquoted.toString();
+        if (filename.isNull())
+            filename = emptyString();
+
+        // Servers send UTF-8 as it is, or with %XX escapes as other browsers accept it.
+        if (filename.contains('%')) {
+            if (auto bytes = percentDecodedBytes(filename)) {
+                if (auto decoded = String::fromUTF8(bytes->span()); !decoded.isEmpty())
+                    filename = WTF::move(decoded);
+            }
+        } else if (filename.is8Bit())
+            filename = String::fromUTF8WithLatin1Fallback(filename.span8());
+    }
+    return filename;
+}
+
 String extractMIMETypeFromMediaType(const String& mediaType)
 {
     unsigned position = 0;

@@ -870,7 +870,7 @@ bool ResourceResponseBase::isAttachmentWithFilename() const
     if (!equalLettersIgnoringASCIICase(contentDispositionView.left(contentDispositionView.find(';')).trim(isUnicodeCompatibleASCIIWhitespace<char16_t>), "attachment"_s))
         return false;
 
-    return !filenameFromHTTPContentDisposition(contentDispositionView).isNull();
+    return !decodedFilenameFromHTTPContentDisposition(contentDispositionView).isNull();
 }
 
 ResourceResponseBase::Source ResourceResponseBase::source() const

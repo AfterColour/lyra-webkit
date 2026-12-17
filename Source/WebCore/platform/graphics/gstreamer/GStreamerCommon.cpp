@@ -29,6 +29,7 @@
 #include "FloatSize.h"
 #include "GLVideoSinkGStreamer.h"
 #include "GStreamerAudioMixer.h"
+#include "GStreamerPluginWarmUp.h"
 #include "GStreamerQuirks.h"
 #include "GStreamerRegistryScanner.h"
 #include "GStreamerSinksWorkarounds.h"
@@ -469,6 +470,43 @@ bool ensureGStreamerInitializedNonWebProcess()
     return isGStreamerInitialized;
 }
 
+#if OS(WINDOWS)
+static Lock s_pluginWarmUpLock;
+static std::array<bool, 2> s_arePluginsLoaded WTF_GUARDED_BY_LOCK(s_pluginWarmUpLock);
+static std::array<Vector<Function<void()>>, 2>& pluginWarmUpCallbacks() WTF_REQUIRES_LOCK(s_pluginWarmUpLock)
+{
+    static NeverDestroyed<std::array<Vector<Function<void()>>, 2>> callbacks;
+    return callbacks;
+}
+
+static void pluginsWereLoaded(GStreamerPluginsFor purpose)
+{
+    Vector<Function<void()>> callbacks;
+    {
+        Locker locker { s_pluginWarmUpLock };
+        s_arePluginsLoaded[std::to_underlying(purpose)] = true;
+        callbacks = std::exchange(pluginWarmUpCallbacks()[std::to_underlying(purpose)], { });
+    }
+    callOnMainThread([callbacks = WTF::move(callbacks)] {
+        for (auto& callback : callbacks)
+            callback();
+    });
+}
+
+bool callWhenGStreamerPluginsAreLoaded(GStreamerPluginsFor purpose, Function<void()>&& callback)
+{
+    ASSERT(isMainThread());
+    if (!ensureGStreamerInitialized())
+        return false;
+
+    Locker locker { s_pluginWarmUpLock };
+    if (s_arePluginsLoaded[std::to_underlying(purpose)])
+        return false;
+    pluginWarmUpCallbacks()[std::to_underlying(purpose)].append(WTF::move(callback));
+    return true;
+}
+#endif
+
 bool ensureGStreamerInitialized()
 {
     // WARNING: Please note this function can be called from any thread, for instance when creating
@@ -537,16 +575,26 @@ bool ensureGStreamerInitialized()
         // probe the hardware decoders), which froze the page when the first video started.
         if (isGStreamerInitialized) {
             Thread::create("GStreamer plugin warm-up"_s, [] {
-                static constexpr std::array plugins {
-                    "coreelements", "audioconvert", "audioresample", "autodetect", "wasapi2", // The sound of a page does not wait for d3d11.
-                    "typefindfunctions", "playback", "app", "d3d11", "videoconvertscale",
-                    "isomp4", "matroska", "videoparsersbad", "audioparsers", "libav", "opus", "dav1d", "vpx",
-                    "volume",
+                // GStreamer loads one plugin at a time, under a lock. The plugins that the main thread
+                // makes elements of (the sound of a page, a player, Media Source Extensions) come before
+                // d3d11, so that it does not wait for that one.
+                static constexpr std::array commonPlugins {
+                    "coreelements", "audioconvert", "audioresample", "volume", "audiofx", "autodetect", "wasapi2",
+                    "typefindfunctions", "playback", "app", "videoconvertscale",
+                    "isomp4", "matroska", "videoparsersbad", "audioparsers", "debugutilsbad",
                 };
-                for (const char* name : plugins) {
+                static constexpr std::array decoderPlugins { "libav", "opus", "dav1d", "vpx" };
+                auto load = [](const char* name) {
                     if (GstPlugin* plugin = gst_plugin_load_by_name(name))
                         gst_object_unref(plugin);
-                }
+                };
+                for (const char* name : commonPlugins)
+                    load(name);
+                pluginsWereLoaded(GStreamerPluginsFor::Audio);
+                load("d3d11");
+                pluginsWereLoaded(GStreamerPluginsFor::Video);
+                for (const char* name : decoderPlugins)
+                    load(name);
             })->detach();
         }
 #endif

@@ -175,6 +175,10 @@
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
 
+#if USE(GSTREAMER)
+#include "GStreamerPluginWarmUp.h"
+#endif
+
 #if USE(AUDIO_SESSION)
 #include "AudioSession.h"
 #endif
@@ -1923,6 +1927,17 @@ void HTMLMediaElement::selectMediaResource()
 
 void HTMLMediaElement::queueSelectMediaResourceTask()
 {
+#if USE(GSTREAMER) && OS(WINDOWS)
+    // The page goes on while the plugins are loaded. The task belongs to the cancellation group, so a
+    // new load() or removing the element cancels it, as it does with the task below.
+    CancellableTask selectWhenReady(m_resourceSelectionTaskCancellationGroup, [protectedThis = Ref { *this }, activity = makePendingActivity(*this)] {
+        protectedThis->queueSelectMediaResourceTask();
+    });
+    auto purpose = isVideo() ? GStreamerPluginsFor::Video : GStreamerPluginsFor::Audio;
+    if (callWhenGStreamerPluginsAreLoaded(purpose, [selectWhenReady = WTF::move(selectWhenReady)]() mutable { selectWhenReady(); }))
+        return;
+#endif
+
     queueCancellableTaskKeepingObjectAlive(*this, TaskSource::MediaElement, m_resourceSelectionTaskCancellationGroup, [](auto& element) {
         HTMLMEDIAELEMENT_RELEASE_LOG_WITH_THIS(&element, SelectMediaResourceLambdaTaskFired);
         // 5. If the media element’s blocked-on-parser flag is false, then populate the list of pending text tracks.

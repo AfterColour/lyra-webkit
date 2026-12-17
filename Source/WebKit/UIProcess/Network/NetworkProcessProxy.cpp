@@ -134,6 +134,7 @@
 
 #if PLATFORM(WIN)
 #include <wincrypt.h>
+#include <wtf/WorkQueue.h>
 #include <wtf/text/StringBuilder.h>
 #endif
 
@@ -197,6 +198,80 @@ void NetworkProcessProxy::didBecomeUnresponsive()
 }
 
 #if PLATFORM(WIN)
+static Vector<uint8_t> certificateAsPEM(PCCERT_CONTEXT certificate)
+{
+    DWORD length = 0;
+    if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, nullptr, &length) || !length)
+        return { };
+    Vector<char> text(length);
+    if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, text.mutableSpan().data(), &length))
+        return { };
+    return Vector<uint8_t> { byteCast<uint8_t>(text.span().first(length)) };
+}
+
+static PCCERT_CONTEXT certificateFromPEM(const Vector<uint8_t>& pem)
+{
+    auto text = byteCast<char>(pem.span());
+    DWORD length = 0;
+    if (text.empty() || !::CryptStringToBinaryA(text.data(), text.size(), CRYPT_STRING_BASE64HEADER, nullptr, &length, nullptr, nullptr) || !length)
+        return nullptr;
+    Vector<BYTE> data(length);
+    if (!::CryptStringToBinaryA(text.data(), text.size(), CRYPT_STRING_BASE64HEADER, data.mutableSpan().data(), &length, nullptr, nullptr))
+        return nullptr;
+    return ::CertCreateCertificateContext(X509_ASN_ENCODING, data.span().data(), length);
+}
+
+// May fetch certificates from the network, so never on the main thread.
+static Vector<Vector<uint8_t>> issuersTrustedByWindows(const Vector<Vector<uint8_t>>& certificateChain)
+{
+    Vector<Vector<uint8_t>> issuers;
+    PCCERT_CONTEXT server = certificateFromPEM(certificateChain.first());
+    if (!server)
+        return issuers;
+
+    HCERTSTORE sent = ::CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
+    for (size_t i = 1; sent && i < certificateChain.size(); ++i) {
+        if (PCCERT_CONTEXT certificate = certificateFromPEM(certificateChain[i])) {
+            ::CertAddCertificateContextToStore(sent, certificate, CERT_STORE_ADD_ALWAYS, nullptr);
+            ::CertFreeCertificateContext(certificate);
+        }
+    }
+
+    LPSTR serverAuthentication[] = { const_cast<LPSTR>(szOID_PKIX_KP_SERVER_AUTH) };
+    CERT_CHAIN_PARA parameters { };
+    parameters.cbSize = sizeof(parameters);
+    parameters.RequestedUsage.dwType = USAGE_MATCH_TYPE_OR;
+    parameters.RequestedUsage.Usage.cUsageIdentifier = 1;
+    parameters.RequestedUsage.Usage.rgpszUsageIdentifier = serverAuthentication;
+    PCCERT_CHAIN_CONTEXT chain = nullptr;
+    if (::CertGetCertificateChain(nullptr, server, nullptr, sent, &parameters, 0, nullptr, &chain)) {
+        // The name of the server is left to curl, which checks it when the request is made again.
+        SSL_EXTRA_CERT_CHAIN_POLICY_PARA sslParameters { };
+        sslParameters.cbSize = sizeof(sslParameters);
+        sslParameters.dwAuthType = AUTHTYPE_SERVER;
+        CERT_CHAIN_POLICY_PARA policy { };
+        policy.cbSize = sizeof(policy);
+        policy.pvExtraPolicyPara = &sslParameters;
+        CERT_CHAIN_POLICY_STATUS status { };
+        status.cbSize = sizeof(status);
+        if (chain->TrustStatus.dwErrorStatus == CERT_TRUST_NO_ERROR && chain->cChain
+            && ::CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status) && !status.dwError) {
+            auto* elements = chain->rgpChain[0];
+            // A certificate the user trusts by itself is its own issuer.
+            for (DWORD i = elements->cElement > 1 ? 1 : 0; i < elements->cElement; ++i) {
+                auto pem = certificateAsPEM(elements->rgpElement[i]->pCertContext);
+                if (!pem.isEmpty())
+                    issuers.append(WTF::move(pem));
+            }
+        }
+        ::CertFreeCertificateChain(chain);
+    }
+    if (sent)
+        ::CertCloseStore(sent, 0);
+    ::CertFreeCertificateContext(server);
+    return issuers;
+}
+
 // The certificates of the user's Windows root store that may vouch for servers, as curl would
 // take them from the store itself (CURLSSLOPT_NATIVE_CA).
 static String trustedRootCertificatesAsPEM()
@@ -224,13 +299,7 @@ static String trustedRootCertificatesAsPEM()
                     continue;
             }
         }
-        DWORD length = 0;
-        if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, nullptr, &length) || !length)
-            continue;
-        Vector<char> text(length);
-        if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, text.mutableSpan().data(), &length))
-            continue;
-        pem.append(StringView { byteCast<Latin1Character>(text.span().first(length)) });
+        pem.append(StringView { byteCast<Latin1Character>(certificateAsPEM(certificate).span()) });
     }
     ::CertCloseStore(store, 0);
     return pem.toString();
@@ -2445,6 +2514,22 @@ void NetworkProcessProxy::openLocalFileForReading(WebPageProxyIdentifier webPage
     if (!file || !::GetFileInformationByHandle(file.get(), &information) || information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         return completionHandler({ });
     completionHandler(WTF::move(file));
+}
+
+void NetworkProcessProxy::findIssuersOfServerCertificate(WebCore::CertificateInfo&& serverCertificate, CompletionHandler<void(WebCore::CertificateInfo&&)>&& completionHandler)
+{
+    constexpr size_t maximumChainLength = 32;
+    if (serverCertificate.isEmpty() || serverCertificate.certificateChain().size() > maximumChainLength)
+        return completionHandler({ });
+
+    // Several at once: one certificate that Windows looks for in vain must not hold up the others.
+    static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue = ConcurrentWorkQueue::create("Server certificate issuers"_s);
+    queue.get()->dispatch([serverCertificate = WTF::move(serverCertificate), completionHandler = WTF::move(completionHandler)]() mutable {
+        auto issuers = issuersTrustedByWindows(serverCertificate.certificateChain());
+        callOnMainRunLoop([issuers = WTF::move(issuers), completionHandler = WTF::move(completionHandler)]() mutable {
+            completionHandler(WebCore::CertificateInfo { 0, WTF::move(issuers) });
+        });
+    });
 }
 
 void NetworkProcessProxy::brokerFilesForReading(const Vector<String>& paths)

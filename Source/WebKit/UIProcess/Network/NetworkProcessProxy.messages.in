@@ -130,6 +130,7 @@ messages -> NetworkProcessProxy WantsDispatchMessage {
 
 #if PLATFORM(WIN)
     OpenLocalFileForReading(WebKit::WebPageProxyIdentifier webPageProxyID, String path) -> (WTF::Win32Handle file)
+    FindIssuersOfServerCertificate(WebCore::CertificateInfo serverCertificate) -> (WebCore::CertificateInfo issuers)
 #endif
 }
 

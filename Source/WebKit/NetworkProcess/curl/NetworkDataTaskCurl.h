@@ -88,6 +88,9 @@ private:
     void tryHttpAuthentication(WebCore::AuthenticationChallenge&&);
     void tryProxyAuthentication(WebCore::AuthenticationChallenge&&);
     void tryServerTrustEvaluation(WebCore::AuthenticationChallenge&&);
+#if PLATFORM(WIN)
+    bool askUIProcessForIssuersIfNeeded(WebCore::CurlRequest&, const WebCore::ResourceError&, const WebCore::CertificateInfo&);
+#endif
     void restartWithCredential(const WebCore::ProtectionSpace&, const WebCore::Credential&);
 
     void appendCookieHeader(WebCore::ResourceRequest&);
@@ -114,6 +117,9 @@ private:
     WebCore::ResourceResponse m_response;
     unsigned m_redirectCount { 0 };
     unsigned m_authFailureCount { 0 };
+#if PLATFORM(WIN)
+    String m_hostAskedForIssuers;
+#endif
 
     bool m_allowOverwriteDownload { false };
     FileSystem::FileHandle m_downloadDestinationFile;

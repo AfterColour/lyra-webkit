@@ -38,6 +38,7 @@
 #include "WebErrors.h"
 #include <WebCore/AuthenticationChallenge.h>
 #include <WebCore/CookieJar.h>
+#include <WebCore/CurlContext.h>
 #include <WebCore/CurlRequest.h>
 #include <WebCore/NetworkLoadMetrics.h>
 #include <WebCore/NotImplemented.h>
@@ -270,7 +271,11 @@ void NetworkDataTaskCurl::curlDidFailWithError(CurlRequest& request, ResourceErr
     if (state() == State::Canceling || state() == State::Completed || (!m_client && !isDownload()))
         return;
 
-    if (resourceError.isCertificationVerificationError()) {
+    if (resourceError.isCertificationVerificationError() && m_client) {
+#if PLATFORM(WIN)
+        if (askUIProcessForIssuersIfNeeded(request, resourceError, certificateInfo))
+            return;
+#endif
         tryServerTrustEvaluation(AuthenticationChallenge(request.resourceRequest().url(), certificateInfo, resourceError));
         return;
     }
@@ -534,6 +539,45 @@ void NetworkDataTaskCurl::tryProxyAuthentication(WebCore::AuthenticationChalleng
         invokeDidReceiveResponse();
     });
 }
+
+#if PLATFORM(WIN)
+// The root store of Windows holds only the roots this computer has needed so far: the others are
+// fetched when Windows itself verifies a certificate they issued. Windows also fetches intermediate
+// certificates that a server forgot to send. So when curl does not know the issuer, the UI process
+// has Windows verify the chain, and the request is made again with the certificates that complete it.
+bool NetworkDataTaskCurl::askUIProcessForIssuersIfNeeded(CurlRequest& request, const ResourceError& error, const CertificateInfo& certificateInfo)
+{
+    auto url = request.resourceRequest().url();
+    if (certificateInfo.isEmpty() || !CurlSSLHandle::isUnknownIssuerError(certificateInfo.verificationError()) || m_hostAskedForIssuers == url.host())
+        return false;
+    m_hostAskedForIssuers = url.host().toString();
+
+    protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::FindIssuersOfServerCertificate(certificateInfo), [protectedThis = Ref { *this }, request = Ref { request }, error, certificateInfo](CertificateInfo&& issuers) {
+        if (!issuers.isEmpty())
+            CurlContext::singleton().sslHandle().addCACertData(issuers.certificateChain());
+
+        if (protectedThis->m_state == State::Canceling || protectedThis->m_state == State::Completed || protectedThis->m_curlRequest != request.ptr())
+            return;
+        if (issuers.isEmpty()) {
+            protectedThis->curlDidFailWithError(request, ResourceError { error }, CertificateInfo { certificateInfo });
+            return;
+        }
+
+        auto curlRequest = protectedThis->createCurlRequest(ResourceRequest { request->resourceRequest() }, RequestStatus::ReusedRequest);
+        if (!request->user().isEmpty() || !request->password().isEmpty()) {
+            curlRequest->setUserPass(request->user(), request->password());
+            curlRequest->setAuthenticationScheme(ProtectionSpace::AuthenticationScheme::HTTPBasic);
+        }
+        request->cancel();
+        protectedThis->m_curlRequest = WTF::move(curlRequest);
+        if (protectedThis->m_state != State::Suspended) {
+            protectedThis->m_state = State::Suspended;
+            protectedThis->resume();
+        }
+    });
+    return true;
+}
+#endif
 
 void NetworkDataTaskCurl::tryServerTrustEvaluation(AuthenticationChallenge&& challenge)
 {

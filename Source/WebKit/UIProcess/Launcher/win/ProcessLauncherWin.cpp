@@ -37,7 +37,9 @@
 #include <shlwapi.h>
 #include <userenv.h>
 #include <wtf/FileSystem.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/RunLoop.h>
+#include <wtf/WorkQueue.h>
 #include <wtf/text/StringBuilder.h>
 
 namespace WebKit {
@@ -559,55 +561,24 @@ static LPCWSTR processName(ProcessLauncher::ProcessType processType)
     return L"WebKitWebProcess.exe";
 }
 
-void ProcessLauncher::launchProcess()
+struct LaunchedProcess {
+    HANDLE process { nullptr };
+    DWORD processID { 0 };
+    Win32Handle job;
+    bool isSandboxed { false };
+};
+
+// Web processes after the first are started on this queue: it takes 10 - 20 ms, which the
+// embedder's window would feel as a dropped frame each time a tab is made. The first one runs on
+// the main thread, as the other processes do, and sets up what is done once and then only read.
+static WorkQueue& launchQueue()
 {
-    // First, create the server and client identifiers.
-    HANDLE serverIdentifier, clientIdentifier;
-    if (!IPC::createServerAndClientIdentifiers(serverIdentifier, clientIdentifier)) {
-        // FIXME: What should we do here?
-        ASSERT_NOT_REACHED();
-    }
+    static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("ProcessLauncher"_s, WorkQueue::QOS::UserInitiated);
+    return queue.get();
+}
 
-    // Ensure that the child process inherits the client identifier.
-    ::SetHandleInformation(clientIdentifier, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-
-    // To get the full file path to WebKit2WebProcess.exe, we fild the location of WebKit2.dll,
-    // remove the last path component.
-    HMODULE webKitModule = ::GetModuleHandle(L"WebKit2.dll");
-    ASSERT(webKitModule);
-    if (!webKitModule)
-        return;
-
-    WCHAR pathStr[MAX_PATH];
-    if (!::GetModuleFileName(webKitModule, pathStr, std::size(pathStr)))
-        return;
-
-    ::PathRemoveFileSpec(pathStr);
-    std::wstring webKitDirectory = pathStr;
-    if (!::PathAppend(pathStr, processName(m_launchOptions.processType)))
-        return;
-
-    StringBuilder commandLineBuilder;
-    commandLineBuilder.append("\""_s);
-    commandLineBuilder.append(String(pathStr));
-    commandLineBuilder.append("\""_s);
-    commandLineBuilder.append(" -type "_s);
-    commandLineBuilder.append(String::number(static_cast<int>(m_launchOptions.processType)));
-    commandLineBuilder.append(" -processIdentifier "_s);
-    commandLineBuilder.append(String::number(m_launchOptions.processIdentifier.toUInt64()));
-    commandLineBuilder.append(" -clientIdentifier "_s);
-    commandLineBuilder.append(String::number(reinterpret_cast<uintptr_t>(clientIdentifier)));
-    if (m_client->shouldConfigureJSCForTesting())
-        commandLineBuilder.append(" -configure-jsc-for-testing"_s);
-    if (!m_client->isJITEnabled())
-        commandLineBuilder.append(" -disable-jit"_s);
-    auto crashWatcher = CrashWatcher::create(m_launchOptions.processType);
-    if (crashWatcher)
-        crashWatcher->appendArguments(commandLineBuilder);
-    commandLineBuilder.append('\0');
-
-    auto commandLine = commandLineBuilder.toString().wideCharacters();
-
+static LaunchedProcess startProcess(ProcessLauncher::ProcessType processType, Vector<wchar_t>&& commandLine, const std::wstring& webKitDirectory, HANDLE clientIdentifier, std::unique_ptr<CrashWatcher>&& crashWatcher)
+{
     STARTUPINFOEX startupInfo { };
     startupInfo.StartupInfo.cb = sizeof(startupInfo);
     startupInfo.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
@@ -623,9 +594,9 @@ void ProcessLauncher::launchProcess()
     DWORD64 mitigations = PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON
         | PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON
         | PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON;
-    if (!::PathIsNetworkPath(pathStr))
+    if (!::PathIsNetworkPath(webKitDirectory.c_str()))
         mitigations |= PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON;
-    if (m_launchOptions.processType == ProcessLauncher::ProcessType::Network)
+    if (processType == ProcessLauncher::ProcessType::Network)
         mitigations |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
     Vector<HANDLE> inheritedHandles { clientIdentifier };
     if (crashWatcher)
@@ -649,9 +620,9 @@ void ProcessLauncher::launchProcess()
     Win32Handle sandboxJob;
     SECURITY_CAPABILITIES containerCapabilities { };
     Vector<wchar_t> sandboxEnvironment;
-    bool isWebProcess = m_launchOptions.processType == ProcessLauncher::ProcessType::Web;
-    bool isNetworkProcess = m_launchOptions.processType == ProcessLauncher::ProcessType::Network;
-    if (shouldSandbox(m_launchOptions.processType) && isNetworkProcess) {
+    bool isWebProcess = processType == ProcessLauncher::ProcessType::Web;
+    bool isNetworkProcess = processType == ProcessLauncher::ProcessType::Network;
+    if (shouldSandbox(processType) && isNetworkProcess) {
         auto temporaryFolder = networkProcessTemporaryFolder();
         if (auto* networkSid = networkProcessSid())
             sandboxToken = createRestrictedToken(nullptr, networkSid);
@@ -669,7 +640,7 @@ void ProcessLauncher::launchProcess()
             sandboxToken = { };
             sandboxJob = { };
         }
-    } else if (shouldSandbox(m_launchOptions.processType) && !isWebProcess) {
+    } else if (shouldSandbox(processType) && !isWebProcess) {
         allowGPUProcessWrites();
         sandboxToken = createLowIntegrityToken();
         sandboxJob = createSandboxJob();
@@ -678,7 +649,7 @@ void ProcessLauncher::launchProcess()
             sandboxToken = { };
             sandboxJob = { };
         }
-    } else if (shouldSandbox(m_launchOptions.processType)) {
+    } else if (shouldSandbox(processType)) {
         auto setUpRestrictedToken = [&](PSID containerSid) {
             sandboxToken = createRestrictedToken(containerSid);
             if (sandboxToken && !grantSandboxAccess(sandboxToken.get(), containerSid, webKitDirectory.c_str()))
@@ -737,7 +708,7 @@ void ProcessLauncher::launchProcess()
         if (!result)
             result = startSandboxed();
         if (!result) {
-            LOG_ERROR("Cannot start the sandboxed %ls (error %lu)", processName(m_launchOptions.processType), ::GetLastError());
+            LOG_ERROR("Cannot start the sandboxed %ls (error %lu)", processName(processType), ::GetLastError());
             sandboxJob = { };
         }
     }
@@ -760,15 +731,93 @@ void ProcessLauncher::launchProcess()
     // Don't leak the thread handle.
     ::CloseHandle(processInformation.hThread);
 
-    // We've finished launching the process, message back to the run loop.
-    RefPtr<ProcessLauncher> protectedThis(this);
-    m_hProcess = Win32Handle::adopt(processInformation.hProcess);
-    m_isSandboxed = result && !!sandboxJob;
-    m_job = WTF::move(sandboxJob);
-    WTF::ProcessID pid = processInformation.dwProcessId;
+    LaunchedProcess launched;
+    launched.process = processInformation.hProcess;
+    launched.processID = processInformation.dwProcessId;
+    launched.isSandboxed = result && !!sandboxJob;
+    launched.job = WTF::move(sandboxJob);
+    return launched;
+}
 
-    RunLoop::mainSingleton().dispatch([protectedThis, pid, serverIdentifier] {
-        protectedThis->didFinishLaunchingProcess(pid, IPC::Connection::Identifier { serverIdentifier });
+void ProcessLauncher::launchProcess()
+{
+    // First, create the server and client identifiers.
+    HANDLE serverIdentifier, clientIdentifier;
+    if (!IPC::createServerAndClientIdentifiers(serverIdentifier, clientIdentifier)) {
+        // FIXME: What should we do here?
+        ASSERT_NOT_REACHED();
+    }
+
+    // Ensure that the child process inherits the client identifier.
+    ::SetHandleInformation(clientIdentifier, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+
+    // To get the full file path to WebKit2WebProcess.exe, we fild the location of WebKit2.dll,
+    // remove the last path component.
+    HMODULE webKitModule = ::GetModuleHandle(L"WebKit2.dll");
+    ASSERT(webKitModule);
+    if (!webKitModule)
+        return;
+
+    WCHAR pathStr[MAX_PATH];
+    if (!::GetModuleFileName(webKitModule, pathStr, std::size(pathStr)))
+        return;
+
+    ::PathRemoveFileSpec(pathStr);
+    std::wstring webKitDirectory = pathStr;
+    if (!::PathAppend(pathStr, processName(m_launchOptions.processType)))
+        return;
+
+    StringBuilder commandLineBuilder;
+    commandLineBuilder.append("\""_s);
+    commandLineBuilder.append(String(pathStr));
+    commandLineBuilder.append("\""_s);
+    commandLineBuilder.append(" -type "_s);
+    commandLineBuilder.append(String::number(static_cast<int>(m_launchOptions.processType)));
+    commandLineBuilder.append(" -processIdentifier "_s);
+    commandLineBuilder.append(String::number(m_launchOptions.processIdentifier.toUInt64()));
+    commandLineBuilder.append(" -clientIdentifier "_s);
+    commandLineBuilder.append(String::number(reinterpret_cast<uintptr_t>(clientIdentifier)));
+    if (m_client->shouldConfigureJSCForTesting())
+        commandLineBuilder.append(" -configure-jsc-for-testing"_s);
+    if (!m_client->isJITEnabled())
+        commandLineBuilder.append(" -disable-jit"_s);
+    auto crashWatcher = CrashWatcher::create(m_launchOptions.processType);
+    if (crashWatcher)
+        crashWatcher->appendArguments(commandLineBuilder);
+    commandLineBuilder.append('\0');
+
+    auto commandLine = commandLineBuilder.toString().wideCharacters();
+
+    auto processType = m_launchOptions.processType;
+    auto finish = [protectedThis = Ref { *this }, serverIdentifier](LaunchedProcess&& launched) mutable {
+        ASSERT(RunLoop::isMain());
+        protectedThis->m_hProcess = Win32Handle::adopt(launched.process);
+        protectedThis->m_isSandboxed = launched.isSandboxed;
+        protectedThis->m_job = WTF::move(launched.job);
+        if (!protectedThis->m_client) {
+            // Given up while it was starting: nothing else will end it.
+            protectedThis->terminateProcess({ });
+            ::CloseHandle(serverIdentifier);
+            protectedThis->m_hProcess = { };
+        }
+        protectedThis->didFinishLaunchingProcess(launched.processID, IPC::Connection::Identifier { serverIdentifier });
+    };
+
+    static bool startedWebProcess = false;
+    if (processType == ProcessType::Web && std::exchange(startedWebProcess, true)) {
+        launchQueue().dispatch([processType, commandLine = WTF::move(commandLine), webKitDirectory = WTF::move(webKitDirectory), clientIdentifier, crashWatcher = WTF::move(crashWatcher), finish = WTF::move(finish)]() mutable {
+            auto launched = startProcess(processType, WTF::move(commandLine), webKitDirectory, clientIdentifier, WTF::move(crashWatcher));
+            RunLoop::mainSingleton().dispatch([launched = WTF::move(launched), finish = WTF::move(finish)]() mutable {
+                finish(WTF::move(launched));
+            });
+        });
+        return;
+    }
+
+    // Message back to the run loop.
+    auto launched = startProcess(processType, WTF::move(commandLine), webKitDirectory, clientIdentifier, WTF::move(crashWatcher));
+    RunLoop::mainSingleton().dispatch([launched = WTF::move(launched), finish = WTF::move(finish)]() mutable {
+        finish(WTF::move(launched));
     });
 }
 

@@ -248,13 +248,33 @@ void ElementRuleCollector::collectMatchingRules(const RuleSet& ruleSet, const Ma
             collectMatchingRulesForList(ruleSet.classRules(className), ruleSet, matchRequest);
     }
     if (element.hasAttributesWithoutUpdate() && ruleSet.hasAttributeRules()) {
-        Vector<const RuleSet::RuleDataVector*, 4> ruleVectors;
-        for (auto& attribute : element.attributes()) {
-            if (auto* rules = ruleSet.attributeRules(attribute.localName(), isCaseInsensitiveForHTML))
-                ruleVectors.append(rules);
+        if (ruleSet.hasAnimatableAttributeRules()) {
+            if (auto* svgElement = dynamicDowncast<SVGElement>(element); svgElement && svgElement->hasDirtyAnimatedAttributes()) [[unlikely]]
+                const_cast<SVGElement&>(*svgElement).synchronizeAllAttributes();
         }
-        for (auto* rules : ruleVectors)
-            collectMatchingRulesForList(rules, ruleSet, matchRequest);
+
+        Vector<std::span<const RuleData>, 8> ruleSpans;
+        for (auto& attribute : element.attributes()) {
+            auto* attributeRules = ruleSet.attributeRules(attribute.localName(), isCaseInsensitiveForHTML);
+            if (!attributeRules)
+                continue;
+
+            auto rules = attributeRules->rules.span();
+            static constexpr size_t minimumRuleCountForValueFilter = 16;
+            if (rules.size() < minimumRuleCountForValueFilter) {
+                ruleSpans.constructAndAppend(rules);
+                continue;
+            }
+
+            RuleSet::AttributeValueFilter valueFilter { attribute.value() };
+            auto valueHashes = attributeRules->valueHashes.span();
+            for (size_t i = 0; i < rules.size(); ++i) {
+                if (valueFilter.mayMatch(valueHashes[i]))
+                    ruleSpans.constructAndAppend(rules.subspan(i, 1));
+            }
+        }
+        for (auto rules : ruleSpans)
+            collectMatchingRulesForListSlow(rules, ruleSet, matchRequest);
     }
 
     if (m_pseudoElementRequest) {
@@ -690,7 +710,7 @@ inline bool ElementRuleCollector::ruleMatches(const RuleData& ruleData, unsigned
     return selectorMatches;
 }
 
-void ElementRuleCollector::collectMatchingRulesForListSlow(const RuleSet::RuleDataVector& rules, const RuleSet& ruleSet, const MatchRequest& matchRequest)
+void ElementRuleCollector::collectMatchingRulesForListSlow(std::span<const RuleData> rules, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
     for (auto& ruleData : rules) {
         if (!ruleData.isEnabled()) [[unlikely]]

@@ -593,6 +593,11 @@ void SVGElement::synchronizeAttribute(const QualifiedName& name)
     }
 }
 
+bool SVGElement::hasDirtyAnimatedAttributes() const
+{
+    return elementData() && elementData()->animatedSVGAttributesAreDirty();
+}
+
 void SVGElement::synchronizeAllAttributes()
 {
     // SVGPropertyRegistry::synchronizeAllAttributes() returns the new values of

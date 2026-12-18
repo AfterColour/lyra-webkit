@@ -175,6 +175,7 @@ public:
 
     void synchronizeAttribute(const QualifiedName&);
     void synchronizeAllAttributes();
+    bool hasDirtyAnimatedAttributes() const;
 
     void commitPropertyChange(SVGProperty*) override;
     void commitPropertyChange(SVGAnimatedPropertyBase&);

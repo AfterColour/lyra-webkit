@@ -76,6 +76,61 @@ void RuleSet::addToRuleSet(const AtomString& key, AtomRuleMap& map, const RuleDa
     rules->append(ruleData);
 }
 
+uint32_t RuleSet::AttributeValueFilter::hashTrigram(StringView string, unsigned position)
+{
+    uint32_t hash = toASCIILower(string[position]);
+    hash = hash * 31 + toASCIILower(string[position + 1]);
+    hash = hash * 31 + toASCIILower(string[position + 2]);
+    return (hash * 0x9E3779B1u) >> (32 - hashBits);
+}
+
+RuleSet::AttributeValueFilter::AttributeValueFilter(StringView attributeValue)
+{
+    if (attributeValue.length() > maximumValueLength) {
+        m_matchesAll = true;
+        return;
+    }
+    for (unsigned i = 0; i + 3 <= attributeValue.length(); ++i)
+        m_bits.set(hashTrigram(attributeValue, i));
+}
+
+uint32_t RuleSet::AttributeValueFilter::selectorHash(const CSSSelector& selector)
+{
+    switch (selector.match()) {
+    case CSSSelector::Match::Exact:
+    case CSSSelector::Match::List:
+    case CSSSelector::Match::Hyphen:
+    case CSSSelector::Match::Contain:
+    case CSSSelector::Match::Begin:
+    case CSSSelector::Match::End:
+        break;
+    default:
+        return 0;
+    }
+    StringView value = selector.value();
+    if (value.length() < 3)
+        return 0;
+    // Values often start with a scheme and end with a common suffix, so look at the middle.
+    unsigned lastPosition = value.length() - 3;
+    return isValidHash | hashTrigram(value, lastPosition / 2) | (hashTrigram(value, lastPosition * 3 / 4) << hashBits);
+}
+
+void RuleSet::addToAttributeRules(const CSSSelector& attributeSelector, const RuleData& ruleData)
+{
+    auto valueHash = AttributeValueFilter::selectorHash(attributeSelector);
+    auto add = [&](const AtomString& name, AttributeRuleMap& map) {
+        if (name.isNull())
+            return;
+        auto& attributeRules = map.add(name, nullptr).iterator->value;
+        if (!attributeRules)
+            attributeRules = makeUnique<AttributeRules>();
+        attributeRules->rules.append(ruleData);
+        attributeRules->valueHashes.append(valueHash);
+    };
+    add(attributeSelector.attribute().localName(), m_attributeLocalNameRules);
+    add(attributeSelector.attribute().localNameLowercase(), m_attributeLowercaseLocalNameRules);
+}
+
 NODELETE static unsigned rulesCountForName(const RuleSet::AtomRuleMap& map, const AtomString& name)
 {
     if (const auto* rules = map.get(name))
@@ -110,14 +165,16 @@ static bool isHostSelectorMatchingInShadowTree(const CSSSelector& startSelector)
     return !hasOnlyOneCompound && hasHostInLastCompound;
 }
 
-static bool shouldHaveBucketForAttributeName(const CSSSelector& attributeSelector)
+enum class AttributeBucket : uint8_t { None, Preferred, Fallback };
+static AttributeBucket bucketForAttributeName(const CSSSelector& attributeSelector)
 {
-    // Don't make buckets for lazy attributes since we don't want to synchronize.
+    // Don't make buckets for the lazy style attribute since we don't want to synchronize.
     if (attributeSelector.attribute().localNameLowercase() == HTMLNames::styleAttr->localName())
-        return false;
+        return AttributeBucket::None;
+    // These are lazy in SVG elements, so prefer other buckets. They still beat testing every element.
     if (SVGElement::animatableAttributeForName(attributeSelector.attribute().localName()) != nullQName())
-        return false;
-    return true;
+        return AttributeBucket::Fallback;
+    return AttributeBucket::Preferred;
 }
 
 void RuleSet::addRule(const StyleRule& rule, unsigned selectorIndex, unsigned selectorListIndex)
@@ -172,6 +229,20 @@ void RuleSet::addRuleToBucket(RuleData& ruleData)
     const CSSSelector* tagSelector = nullptr;
     const CSSSelector* classSelector = nullptr;
     const CSSSelector* attributeSelector = nullptr;
+    const CSSSelector* animatableAttributeSelector = nullptr;
+    auto addAttributeSelector = [&](const CSSSelector& selector) {
+        switch (bucketForAttributeName(selector)) {
+        case AttributeBucket::None:
+            break;
+        case AttributeBucket::Preferred:
+            attributeSelector = &selector;
+            break;
+        case AttributeBucket::Fallback:
+            if (!animatableAttributeSelector || AttributeValueFilter::selectorHash(selector))
+                animatableAttributeSelector = &selector;
+            break;
+        }
+    };
     const CSSSelector* linkSelector = nullptr;
     const CSSSelector* focusSelector = nullptr;
     const CSSSelector* focusVisibleSelector = nullptr;
@@ -200,8 +271,7 @@ void RuleSet::addRuleToBucket(RuleData& ruleData)
                 break;
             case CSSSelector::Match::List:
                 if (!current->isEquivalentToClassSelector()) {
-                    if (shouldHaveBucketForAttributeName(*current))
-                        attributeSelector = current;
+                    addAttributeSelector(*current);
                     break;
                 }
                 [[fallthrough]];
@@ -225,8 +295,7 @@ void RuleSet::addRuleToBucket(RuleData& ruleData)
             case CSSSelector::Match::Contain:
             case CSSSelector::Match::Begin:
             case CSSSelector::Match::End:
-                if (shouldHaveBucketForAttributeName(*current))
-                    attributeSelector = current;
+                addAttributeSelector(*current);
                 break;
             case CSSSelector::Match::Tag:
                 if (current->tagQName().localName() != starAtom())
@@ -412,8 +481,15 @@ void RuleSet::addRuleToBucket(RuleData& ruleData)
     }
 
     if (attributeSelector) {
-        addToRuleSet(attributeSelector->attribute().localName(), m_attributeLocalNameRules, ruleData);
-        addToRuleSet(attributeSelector->attribute().localNameLowercase(), m_attributeLowercaseLocalNameRules, ruleData);
+        addToAttributeRules(*attributeSelector, ruleData);
+        return;
+    }
+
+    // Links have the attribute anyway, and unlike the tag bucket this one can skip rules by the attribute value.
+    if (animatableAttributeSelector && animatableAttributeSelector->attribute().localNameLowercase() == HTMLNames::hrefAttr->localName()
+        && AttributeValueFilter::selectorHash(*animatableAttributeSelector)) {
+        m_hasAnimatableAttributeRules = true;
+        addToAttributeRules(*animatableAttributeSelector, ruleData);
         return;
     }
 
@@ -523,6 +599,12 @@ void RuleSet::addRuleToBucket(RuleData& ruleData)
     if (addUniversalPseudoElement())
         return;
 
+    if (animatableAttributeSelector && !SelectorChecker::isCompoundSelectorAllowedToMatchFeaturelessShadowHost(ruleData.selector())) {
+        m_hasAnimatableAttributeRules = true;
+        addToAttributeRules(*animatableAttributeSelector, ruleData);
+        return;
+    }
+
     // If we didn't find a specialized map to stick it in, file under universal rules.
     m_universalRules.append(ruleData);
     // Only a rule whose subject compound is allowed to match a featureless element can match the shadow host.
@@ -560,8 +642,10 @@ void RuleSet::traverseRuleDatas(NOESCAPE const Function& function)
 
     traverseMap(m_idRules);
     traverseMap(m_classRules);
-    traverseMap(m_attributeLocalNameRules);
-    traverseMap(m_attributeLowercaseLocalNameRules);
+    for (auto& attributeRules : m_attributeLocalNameRules.values())
+        traverseVector(attributeRules->rules);
+    for (auto& attributeRules : m_attributeLowercaseLocalNameRules.values())
+        traverseVector(attributeRules->rules);
     traverseMap(m_tagLocalNameRules);
     traverseMap(m_tagLowercaseLocalNameRules);
     traverseMap(m_userAgentPartRules);
@@ -665,8 +749,12 @@ void RuleSet::shrinkToFit()
 {
     shrinkMapVectorsToFit(m_idRules);
     shrinkMapVectorsToFit(m_classRules);
-    shrinkMapVectorsToFit(m_attributeLocalNameRules);
-    shrinkMapVectorsToFit(m_attributeLowercaseLocalNameRules);
+    for (auto* map : { &m_attributeLocalNameRules, &m_attributeLowercaseLocalNameRules }) {
+        for (auto& attributeRules : map->values()) {
+            attributeRules->rules.shrinkToFit();
+            attributeRules->valueHashes.shrinkToFit();
+        }
+    }
     shrinkMapVectorsToFit(m_tagLocalNameRules);
     shrinkMapVectorsToFit(m_tagLowercaseLocalNameRules);
     shrinkMapVectorsToFit(m_userAgentPartRules);

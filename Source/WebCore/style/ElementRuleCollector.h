@@ -107,7 +107,7 @@ private:
     void collectMatchingRules(const RuleSet&, const MatchRequest&);
     void collectMatchingRulesForList(const RuleSet::RuleDataVector*, const RuleSet&, const MatchRequest&);
     void collectMatchingRulesForList(const RuleSet::RuleDataVector&, const RuleSet&, const MatchRequest&);
-    void collectMatchingRulesForListSlow(const RuleSet::RuleDataVector&, const RuleSet&, const MatchRequest&);
+    void collectMatchingRulesForListSlow(std::span<const RuleData>, const RuleSet&, const MatchRequest&);
     NODELETE bool isFirstMatchModeAndHasMatchedAnyRules() const;
     struct ScopingRootWithDistance {
         RefPtr<const ContainerNode> scopingRoot;
@@ -157,14 +157,14 @@ ALWAYS_INLINE void ElementRuleCollector::collectMatchingRulesForList(const RuleS
 {
     if (!rules || rules->isEmpty())
         return;
-    collectMatchingRulesForListSlow(*rules, ruleSet, matchRequest);
+    collectMatchingRulesForListSlow(rules->span(), ruleSet, matchRequest);
 }
 
 ALWAYS_INLINE void ElementRuleCollector::collectMatchingRulesForList(const RuleSet::RuleDataVector& rules, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
     if (rules.isEmpty())
         return;
-    collectMatchingRulesForListSlow(rules, ruleSet, matchRequest);
+    collectMatchingRulesForListSlow(rules.span(), ruleSet, matchRequest);
 }
 
 }

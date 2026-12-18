@@ -404,6 +404,12 @@ void ScrollingEffectsController::adjustDeltaForSnappingIfNeeded(float& deltaX, f
         auto scrollOffset = m_client.scrollOffset();
         auto extents = m_client.scrollExtents();
 
+        // Lyra: a wheel notch during the animation of the previous one is added to that one's destination
+        // (retargetAnimatedScrollBy()), so look for the snap point from there. Measured from where the
+        // animation happens to be, the sum ended between two snap points.
+        if (CheckedPtr animation = dynamicDowncast<ScrollAnimationSmooth>(m_currentAnimation); animation && animation->isActive() && animation->curve() != ScrollAnimationCurve::Spring)
+            scrollOffset = animation->destinationOffset().value_or(scrollOffset);
+
         auto originalOffset = LayoutPoint(scrollOffset.x() / scale, scrollOffset.y() / scale);
         auto newOffset = LayoutPoint((scrollOffset.x() + deltaX) / scale, (scrollOffset.y() + deltaY) / scale);
 

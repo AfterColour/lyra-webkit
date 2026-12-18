@@ -134,7 +134,14 @@ void Scrollbar::offsetDidChange()
 
     int oldThumbPosition = theme().thumbPosition(*this);
     m_currentPos = position;
+#if PLATFORM(WIN)
+    // On a long page most scrolled frames move the thumb by less than a pixel: nothing to draw.
+    // (The thumb that is hidden or shown as a whole goes through setEnabled() and setProportion().)
+    if (oldThumbPosition != theme().thumbPosition(*this))
+        updateThumbPosition();
+#else
     updateThumbPosition();
+#endif
     if (m_pressedPart == ThumbPart)
         setPressedPos(m_pressedPos + theme().thumbPosition(*this) - oldThumbPosition);
 }

@@ -585,6 +585,7 @@ AsyncOverflowScrollingEnabled:
     default: false
     WebKit:
       "USE(COORDINATED_GRAPHICS)": true
+      "USE(GRAPHICS_LAYER_WC)": true
       "PLATFORM(COCOA)": true
       default: false
 

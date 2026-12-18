@@ -45,6 +45,10 @@ public:
         virtual void graphicsLayerAdded(GraphicsLayerWC&) = 0;
         virtual void graphicsLayerRemoved(GraphicsLayerWC&) = 0;
         virtual void commitLayerUpdateInfo(WCLayerUpdateInfo&&) = 0;
+        // Lyra: whether one more tile outside the visible area may be painted in this frame; if
+        // not, another frame follows.
+        virtual bool mayPaintTileAhead() = 0;
+        virtual void scrollingHitTestPropertiesChanged(GraphicsLayerWC&) = 0;
         virtual RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor) = 0;
     };
 
@@ -107,6 +111,9 @@ public:
     void flushCompositingState(const WebCore::FloatRect& clipRect) override;
     void flushCompositingStateForThisLayerOnly() override;
     WebCore::TiledBacking* tiledBacking() const override;
+    void deviceOrPageScaleFactorChanged() override;
+    void setEventRegion(WebCore::EventRegion&&) override;
+    void setScrollingNodeID(std::optional<WebCore::ScrollingNodeID>) override;
     void setShadowPath(const WebCore::Path&) override { }
 
 protected:
@@ -121,6 +128,8 @@ private:
         WebCore::FloatRect coverageRect;
         WebCore::TransformationMatrix animatingTransform;
     };
+
+    bool shouldRepaintOnSizeChange() const override;
 
     enum ScheduleFlushOrNot { ScheduleFlush, DontScheduleFlush };
     void noteLayerPropertyChanged(OptionSet<WCLayerChange>, ScheduleFlushOrNot = ScheduleFlush);
@@ -144,6 +153,7 @@ private:
     PlatformLayer* m_platformLayer { nullptr };
     bool m_hasContentsDisplayDelegate { false };
     bool m_backingStoreReleased { false };
+    bool m_onlyHeightIsChanging { false };
     Markable<WebCore::LayerHostingContextIdentifier> m_hostIdentifier;
     WebCore::Color m_solidColor;
     WebCore::Color m_debugBorderColor;

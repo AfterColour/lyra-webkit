@@ -45,7 +45,8 @@ class TextureMapperSparseBackingStore final : public TextureMapperBackingStore {
 public:
     using TileIndex = WebCore::IntPoint;
 
-    WEBCORE_EXPORT void setSize(const IntSize&);
+    // Lyra: keeps the tiles unless `startsOver` (the web process says which ones changed).
+    WEBCORE_EXPORT void setSize(const IntSize&, bool startsOver);
     WEBCORE_EXPORT void paintToTextureMapper(TextureMapper&, const FloatRect&, const TransformationMatrix&, float) override;
     WEBCORE_EXPORT void drawBorder(TextureMapper&, const Color&, float borderWidth, const FloatRect&, const TransformationMatrix&) override;
     WEBCORE_EXPORT void drawRepaintCounter(TextureMapper&, int repaintCount, const Color&, const FloatRect&, const TransformationMatrix&) override;

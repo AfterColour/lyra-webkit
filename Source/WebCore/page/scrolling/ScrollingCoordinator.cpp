@@ -82,7 +82,7 @@ bool ScrollingCoordinator::coordinatesScrollingForFrameView(const LocalFrameView
 
     Ref localFrame = frameView.frame();
     if (!localFrame->isMainFrame() && !m_page->settings().scrollingTreeIncludesFrames()
-#if PLATFORM(MAC) || USE(COORDINATED_GRAPHICS)
+#if PLATFORM(MAC) || USE(COORDINATED_GRAPHICS) || USE(GRAPHICS_LAYER_WC)
         && !m_page->settings().asyncFrameScrollingEnabled()
 #endif
     )

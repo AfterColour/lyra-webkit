@@ -280,7 +280,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                     layer->texmapLayer->setBackingStore(&backingStore);
                 }
                 auto& backingStore = *layer->backingStore;
-                backingStore.setSize(layerUpdate.background.backingStoreSize);
+                backingStore.setSize(layerUpdate.background.backingStoreSize, layerUpdate.background.startsOver);
                 layer->backingStoreSize = layerUpdate.background.backingStoreSize;
                 for (auto& tileUpdate : layerUpdate.background.tileUpdates) {
                     if (tileUpdate.willRemove)
@@ -695,6 +695,8 @@ std::optional<WebCore::FloatRect> WCScene::damageForUpdate(const WCUpdateInfo& u
         if (!background.hasBackingStore && !layer->backingStore && background.color == layer->backgroundColor)
             continue;
         if (!background.hasBackingStore || !layer->backingStore || background.backingStoreSize != layer->backingStoreSize)
+            return std::nullopt;
+        if (background.startsOver)
             return std::nullopt;
         for (auto& tileUpdate : background.tileUpdates) {
             if (tileUpdate.willRemove)

@@ -298,6 +298,9 @@ public:
     bool cssUnprefixedBackdropFilterEnabled() const override;
     void logFilledVisibleFreshTile(unsigned) override;
     bool needsPixelAligment() const override { return !m_isMainFrameRenderViewLayer; }
+#if USE(GRAPHICS_LAYER_WC)
+    bool shouldRepaintOnHeightChange(const GraphicsLayer&) const override;
+#endif
 
     OptionSet<ContentsFormat> screenContentsFormats() const override;
 

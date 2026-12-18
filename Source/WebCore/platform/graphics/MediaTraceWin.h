@@ -66,6 +66,8 @@ inline void mediaTraceTiming(const char* name, double milliseconds)
     static std::mutex lock;
     static Accumulator accumulators[32];
     double now = MonotonicTime::now().secondsSinceEpoch().milliseconds();
+    if (milliseconds > 20)
+        mediaTrace("slow", "%s took %.1f ms, ended at %.1f", name, milliseconds, now);
     Accumulator* accumulator = nullptr;
     {
         std::lock_guard guard(lock);

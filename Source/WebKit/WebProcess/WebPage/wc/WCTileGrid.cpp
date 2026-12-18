@@ -50,6 +50,14 @@ void WCTileGrid::Tile::addDirtyRect(const WebCore::IntRect& dirtyRect)
 void WCTileGrid::Tile::clearDirtyRect()
 {
     m_dirtyRect = { };
+    m_wasResized = false;
+}
+
+void WCTileGrid::Tile::resize(const WebCore::IntRect& rect)
+{
+    m_tileRect = rect;
+    m_dirtyRect = rect;
+    m_wasResized = true;
 }
 
 bool WCTileGrid::Tile::hasDirtyRect() const
@@ -57,10 +65,36 @@ bool WCTileGrid::Tile::hasDirtyRect() const
     return !m_dirtyRect.isEmpty();
 }
 
-void WCTileGrid::setSize(const WebCore::IntSize& size)
+void WCTileGrid::reset(const WebCore::IntSize& size)
 {
     m_size = size;
     m_tiles.clear();
+    m_wasReset = true;
+}
+
+// Lyra: a page changes its height all the time while it loads, and a feed whenever it gets more
+// posts. Dropping every tile then painted the whole window (and the screens around it) again each
+// time, though only the tiles at the old end are different.
+void WCTileGrid::setSize(const WebCore::IntSize& size)
+{
+    if (size.width() != m_size.width() || m_size.isEmpty() || size.isEmpty()) {
+        reset(size);
+        return;
+    }
+    m_size = size;
+    for (auto& iterator : m_tiles) {
+        auto rect = rectForTile(iterator.key);
+        // (A tile past the new end: the next setCoverageRect() removes it.)
+        if (!rect.isEmpty() && rect != iterator.value->tileRect())
+            iterator.value->resize(rect);
+    }
+}
+
+WebCore::IntRect WCTileGrid::rectForTile(TileIndex index) const
+{
+    WebCore::IntRect rect { index.x() * tilePixelSize().width(), index.y() * tilePixelSize().height(), tilePixelSize().width(), tilePixelSize().height() };
+    rect.intersect(WebCore::IntRect { { }, m_size });
+    return rect;
 }
 
 WebCore::IntRect WCTileGrid::tileRectFromPixelRect(const WebCore::IntRect& pixelRect)
@@ -109,23 +143,18 @@ void WCTileGrid::clearDirtyRects()
 bool WCTileGrid::ensureTile(TileIndex index)
 {
     auto addResult = m_tiles.ensure(index, [&]() {
-        int x1 = index.x() * tilePixelSize().width();
-        int y1 = index.y() * tilePixelSize().height();
-        int x2 = std::min(x1 + tilePixelSize().width(), m_size.width());
-        int y2 = std::min(y1 + tilePixelSize().height(), m_size.height());
-        WebCore::IntRect rect { x1, y1, x2 - x1, y2 - y1 };
-        ASSERT(WebCore::IntRect({ }, m_size).contains(rect));
-        return makeUnique<Tile>(rect);
+        return makeUnique<Tile>(rectForTile(index));
     });
     if (!addResult.isNewEntry)
         addResult.iterator->value->setWillRemove(false);
     return addResult.isNewEntry;
 }
 
-bool WCTileGrid::setCoverageRect(const WebCore::IntRect& coverage)
+bool WCTileGrid::setCoverageRect(const WebCore::IntRect& visible, const WebCore::IntRect& coverage, NOESCAPE const Function<bool()>& mayPaintAhead)
 {
     bool needsToPaint = false;
-    auto tileRect = tileRectFromPixelRect(coverage);
+    auto visibleTiles = tileRectFromPixelRect(visible);
+    auto tileRect = WebCore::unionRect(tileRectFromPixelRect(coverage), visibleTiles);
 
     for (auto& iterator : m_tiles) {
         if (!tileRect.contains(iterator.key)) {
@@ -133,11 +162,40 @@ bool WCTileGrid::setCoverageRect(const WebCore::IntRect& coverage)
             needsToPaint = true;
         }
     }
-    for (int y = tileRect.y(); y < tileRect.maxY(); y++) {
-        for (int x = tileRect.x(); x < tileRect.maxX(); x++) {
+    for (int y = visibleTiles.y(); y < visibleTiles.maxY(); y++) {
+        for (int x = visibleTiles.x(); x < visibleTiles.maxX(); x++) {
             if (ensureTile({ x, y }))
                 needsToPaint = true;
         }
+    }
+
+    // Lyra: the rest is painted ahead, a few tiles per frame, so that it delays neither the first
+    // picture of a page nor a frame of a scroll.
+    Vector<TileIndex, 32> ahead;
+    for (int y = tileRect.y(); y < tileRect.maxY(); y++) {
+        for (int x = tileRect.x(); x < tileRect.maxX(); x++) {
+            TileIndex index { x, y };
+            if (auto iterator = m_tiles.find(index); iterator != m_tiles.end())
+                iterator->value->setWillRemove(false);
+            else
+                ahead.append(index);
+        }
+    }
+    if (ahead.isEmpty())
+        return needsToPaint;
+    auto distance = [&](const TileIndex& index) {
+        int dx = std::max({ visibleTiles.x() - index.x(), index.x() - visibleTiles.maxX() + 1, 0 });
+        int dy = std::max({ visibleTiles.y() - index.y(), index.y() - visibleTiles.maxY() + 1, 0 });
+        return dx + dy;
+    };
+    std::ranges::stable_sort(ahead, [&](auto& a, auto& b) {
+        return distance(a) < distance(b);
+    });
+    for (auto& index : ahead) {
+        if (!mayPaintAhead())
+            break;
+        ensureTile(index);
+        needsToPaint = true;
     }
     return needsToPaint;
 }

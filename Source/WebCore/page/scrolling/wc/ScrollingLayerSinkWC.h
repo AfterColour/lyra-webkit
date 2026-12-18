@@ -31,6 +31,7 @@
 
 #include <WebCore/FloatPoint.h>
 #include <WebCore/PlatformLayerIdentifier.h>
+#include <WebCore/ScrollingHitTestLayersWC.h>
 #include <wtf/Function.h>
 #include <wtf/Lock.h>
 #include <wtf/MainThread.h>
@@ -85,6 +86,7 @@ public:
             return;
         Locker locker { m_lock };
         uint64_t sequence = ++m_sequence;
+        m_hitTestLayers.didMoveLayers(sequence, updates);
         if (isMainThread()) {
             for (auto& update : updates) {
                 auto index = m_mainThreadUpdates.findIf([&](auto& pending) {
@@ -101,6 +103,8 @@ public:
         if (m_sender)
             m_sender(sequence, WTF::move(updates));
     }
+
+    ScrollingHitTestLayersWC& hitTestLayers() { return m_hitTestLayers; }
 
     struct MainThreadUpdates {
         uint64_t sequence { 0 };
@@ -120,6 +124,7 @@ public:
 private:
     ScrollingLayerSinkWC() = default;
 
+    ScrollingHitTestLayersWC m_hitTestLayers;
     mutable Lock m_lock;
     Sender m_sender WTF_GUARDED_BY_LOCK(m_lock);
     uint64_t m_sequence WTF_GUARDED_BY_LOCK(m_lock) { 0 };

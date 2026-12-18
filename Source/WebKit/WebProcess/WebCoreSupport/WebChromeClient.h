@@ -325,7 +325,7 @@ private:
             VideoTrigger |
             PluginTrigger|
             CanvasTrigger |
-#if PLATFORM(COCOA) || USE(COORDINATED_GRAPHICS)
+#if PLATFORM(COCOA) || USE(COORDINATED_GRAPHICS) || USE(GRAPHICS_LAYER_WC)
             ScrollableNonMainFrameTrigger |
 #endif
 #if PLATFORM(IOS_FAMILY)

@@ -75,11 +75,11 @@ static void drawPlaceholder(TextureMapper& textureMapper, const FloatRect& rect,
     textureMapper.drawSolidColor(rect, transform, Color(SRGBA<float> { 0.5f, 0.5f, 0.5f, alpha }), true);
 }
 
-void TextureMapperSparseBackingStore::setSize(const IntSize& size)
+void TextureMapperSparseBackingStore::setSize(const IntSize& size, bool startsOver)
 {
-    if (m_size == size)
-        return;
     m_size = size;
+    if (!startsOver)
+        return;
     m_tiles.clear();
     m_missingSince.clear();
     m_placeholderShown.clear();

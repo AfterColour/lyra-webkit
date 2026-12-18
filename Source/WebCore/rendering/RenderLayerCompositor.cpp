@@ -4313,7 +4313,7 @@ bool RenderLayerCompositor::requiresCompositingForScrollableFrame(RequiresCompos
     if (isRootFrameCompositor())
         return false;
 
-#if PLATFORM(COCOA) || USE(COORDINATED_GRAPHICS)
+#if PLATFORM(COCOA) || USE(COORDINATED_GRAPHICS) || USE(GRAPHICS_LAYER_WC)
     if (!m_renderView->settings().asyncFrameScrollingEnabled())
         return false;
 #endif

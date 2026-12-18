@@ -54,6 +54,12 @@ public:
             WCTileUpdate tileUpdate;
             tileUpdate.index = entry.key;
             tileUpdate.willRemove = tile.willRemove();
+            if (!tileUpdate.willRemove && tile.wasResized()) {
+                WCTileUpdate removal;
+                removal.index = entry.key;
+                removal.willRemove = true;
+                update.background.tileUpdates.append(WTF::move(removal));
+            }
             if (tileUpdate.willRemove) {
                 update.background.tileUpdates.append(WTF::move(tileUpdate));
                 continue;
@@ -103,14 +109,21 @@ public:
         m_tileGrid.setSize(expandedIntSize(size));
     }
 
+    void reset(const FloatSize& size)
+    {
+        m_tileGrid.reset(expandedIntSize(size));
+    }
+
+    bool takeWasReset() { return m_tileGrid.takeWasReset(); }
+
     void setDirtyRect(const WebCore::FloatRect& rect)
     {
         m_tileGrid.addDirtyRect(enclosingIntRect(rect));
     }
 
-    bool updateCoverageRect(const FloatRect& rect)
+    bool updateCoverageRect(const FloatRect& visible, const FloatRect& coverage, NOESCAPE const Function<bool()>& mayPaintAhead)
     {
-        return m_tileGrid.setCoverageRect(enclosingIntRect(rect));
+        return m_tileGrid.setCoverageRect(enclosingIntRect(visible), enclosingIntRect(coverage), mayPaintAhead);
     }
 
     TiledBacking* tiledBacking() const { return const_cast<WCTiledBacking*>(this); };
@@ -320,7 +333,7 @@ void GraphicsLayerWC::setAnchorPoint(const FloatPoint3D& point)
 void GraphicsLayerWC::resyncWithNewCompositor()
 {
     // The new scene has no tiles: forget ours so that every tile is painted in full again.
-    m_tiledBacking->setSize(size());
+    m_tiledBacking->reset(size());
     OptionSet<WCLayerChange> everything {
         WCLayerChange::Children, WCLayerChange::MaskLayer, WCLayerChange::ReplicaLayer, WCLayerChange::Position,
         WCLayerChange::AnchorPoint, WCLayerChange::Size, WCLayerChange::BoundsOrigin, WCLayerChange::MasksToBounds,
@@ -342,7 +355,7 @@ void GraphicsLayerWC::setBackingStoreReleased(bool released)
     if (m_backingStoreReleased == released)
         return;
     m_backingStoreReleased = released;
-    m_tiledBacking->setSize(size());     // (no tiles kept: all of them are painted again when shown)
+    m_tiledBacking->reset(size());     // (no tiles kept: all of them are painted again when shown)
     noteLayerPropertyChanged(WCLayerChange::Background, DontScheduleFlush);
 }
 
@@ -350,9 +363,38 @@ void GraphicsLayerWC::setSize(const FloatSize& size)
 {
     if (size == m_size)
         return;
+    m_onlyHeightIsChanging = size.width() == m_size.width() && !m_size.isEmpty() && !size.isEmpty();
     GraphicsLayer::setSize(size);
+    m_onlyHeightIsChanging = false;
     m_tiledBacking->setSize(size);
     noteLayerPropertyChanged(WCLayerChange::Size);
+}
+
+bool GraphicsLayerWC::shouldRepaintOnSizeChange() const
+{
+    return drawsContent() && (!m_onlyHeightIsChanging || client().shouldRepaintOnHeightChange(*this));
+}
+
+void GraphicsLayerWC::deviceOrPageScaleFactorChanged()
+{
+    m_tiledBacking->reset(size());
+    noteLayerPropertyChanged(WCLayerChange::Background);
+}
+
+void GraphicsLayerWC::setEventRegion(EventRegion&& eventRegion)
+{
+    GraphicsLayer::setEventRegion(WTF::move(eventRegion));
+    if (m_observer)
+        m_observer->scrollingHitTestPropertiesChanged(*this);
+}
+
+void GraphicsLayerWC::setScrollingNodeID(std::optional<ScrollingNodeID> nodeID)
+{
+    if (nodeID == scrollingNodeID())
+        return;
+    GraphicsLayer::setScrollingNodeID(nodeID);
+    if (m_observer)
+        m_observer->scrollingHitTestPropertiesChanged(*this);
 }
 
 void GraphicsLayerWC::setBoundsOrigin(const FloatPoint& origin)
@@ -621,11 +663,7 @@ void GraphicsLayerWC::flushCompositingState(const FloatRect& passedVisibleRect)
     // passedVisibleRect doesn't contain the scrollbar area. Inflate it.
     FloatRect visibleRect = passedVisibleRect;
     visibleRect.inflate(20.f);
-    // Lyra: paint ahead of the viewport (a screen above and below, a quarter to the sides), so that
-    // scrolling mostly moves tiles that are already painted instead of painting new rows of tiles
-    // in every frame.
-    visibleRect.inflateX(std::max(20.f, passedVisibleRect.width() * 0.25f));
-    visibleRect.inflateY(std::max(20.f, passedVisibleRect.height()));
+    // (computeVisibleAndCoverageRect() adds what is painted ahead of scrolling.)
     TransformState state(TransformState::UnapplyInverseTransformDirection, FloatQuad(visibleRect), FloatQuad { visibleRect });
     recursiveCommitChanges(state);
 }
@@ -681,6 +719,7 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
         update.background.color = backgroundColor();
         if (drawsContent() && contentsAreVisible() && !m_backingStoreReleased) {
             update.background.hasBackingStore = true;
+            update.background.startsOver = m_tiledBacking->takeWasReset();
             update.background.backingStoreSize = WebCore::expandedIntSize(size() * deviceScaleFactor());
             if (m_tiledBacking->paintAndFlush(update)) {
                 incrementRepaintCount();
@@ -688,9 +727,10 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
             }
         } else {
             update.background.hasBackingStore = false;
+            update.background.startsOver = true;
             // The scene drops this layer's tiles (WCScene::update); when the layer draws again,
             // every tile must be painted in full, not only what got dirty since.
-            m_tiledBacking->setSize(size());
+            m_tiledBacking->reset(size());
         }
     }
     if (update.changes & WCLayerChange::SolidColor)
@@ -789,6 +829,18 @@ TransformationMatrix GraphicsLayerWC::layerTransform(const FloatPoint& position,
     return transform;
 }
 
+// Lyra: paint ahead of scrolling (a screen above and below, a quarter to the sides), so that it
+// mostly moves tiles that are already painted: in a frame and in anything else that scrolls.
+static FloatRect rectWithPaintAhead(const FloatRect& scrollportRect, const FloatRect& visiblePart)
+{
+    if (visiblePart.isEmpty())
+        return visiblePart;
+    FloatRect rect = visiblePart;
+    rect.inflateX(scrollportRect.width() * 0.25f);
+    rect.inflateY(scrollportRect.height());
+    return rect;
+}
+
 GraphicsLayerWC::VisibleAndCoverageRects GraphicsLayerWC::computeVisibleAndCoverageRect(TransformState& state, bool preserves3D) const
 {
     FloatPoint position = approximatePosition();
@@ -814,19 +866,31 @@ GraphicsLayerWC::VisibleAndCoverageRects GraphicsLayerWC::computeVisibleAndCover
     if (!applyWasClamped && !mapWasClamped)
         clipRectForSelf.intersect(clipRectForChildren);
 
-    if (masksToBounds()) {
-        ASSERT(accumulation == TransformState::FlattenTransform);
-        // Flatten, and replace the quad in the TransformState with one that is clipped to this layer's bounds.
-        if (state.isMappingSecondaryQuad())
-            state.reset(clipRectForSelf, clipRectForSelf);
-        else
-            state.reset(clipRectForSelf);
-    }
-
     FloatRect coverageRect = clipRectForSelf;
     auto quad = state.mappedSecondaryQuad(&mapWasClamped);
-    if (quad && !mapWasClamped && !applyWasClamped)
+    if (quad && !mapWasClamped && !applyWasClamped) {
         coverageRect = (*quad).boundingBox();
+        coverageRect.move(boundsOrigin.x(), boundsOrigin.y());
+    }
+
+    if (masksToBounds()) {
+        ASSERT(accumulation == TransformState::FlattenTransform);
+        // Flatten, and replace the quads in the TransformState with ones that are clipped to this layer's bounds.
+        FloatRect coverageForChildren = intersection(coverageRect, FloatRect(boundsOrigin, m_size));
+        bool clipsScrolledContents = children().containsIf([](auto& child) {
+            return child->type() == Type::ScrolledContents;
+        });
+        if (clipsScrolledContents)
+            coverageForChildren = rectWithPaintAhead(FloatRect(boundsOrigin, m_size), coverageForChildren);
+        if (state.isMappingSecondaryQuad())
+            state.reset(clipRectForSelf, FloatQuad { coverageForChildren });
+        else
+            state.reset(clipRectForSelf);
+    } else if (!boundsOrigin.isZero()) {
+        // Lyra: the scrolling proxy of a layer that scrolls with a box elsewhere in the tree (a sticky
+        // header, say) does not clip. Without this its contents counted as scrolled away.
+        state.move(LayoutSize { toFloatSize(-boundsOrigin) }, accumulation);
+    }
 
     return { clipRectForSelf, coverageRect, currentTransform };
 }
@@ -837,7 +901,12 @@ void GraphicsLayerWC::recursiveCommitChanges(const TransformState& state)
 
     bool accumulateTransform = accumulatesTransform(*this);
     VisibleAndCoverageRects rects = computeVisibleAndCoverageRect(localState, accumulateTransform);
-    bool needsToPaint = m_tiledBacking->updateCoverageRect(rects.coverageRect);
+    bool needsToPaint = false;
+    if (drawsContent() && contentsAreVisible() && !m_backingStoreReleased) {
+        needsToPaint = m_tiledBacking->updateCoverageRect(rects.visibleRect, rects.coverageRect, [&] {
+            return m_observer && m_observer->mayPaintTileAhead();
+        });
+    }
     if (needsToPaint)
         noteLayerPropertyChanged(WCLayerChange::Background, DontScheduleFlush);
 

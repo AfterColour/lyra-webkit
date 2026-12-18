@@ -103,6 +103,7 @@ struct WCLayerUpdateInfo {
     struct BackgroundChanges {
         WebCore::Color color;
         bool hasBackingStore;
+        bool startsOver; // Lyra: none of the tiles sent before is valid
         WebCore::IntSize backingStoreSize;
         Vector<WCTileUpdate> tileUpdates;
     } background { };

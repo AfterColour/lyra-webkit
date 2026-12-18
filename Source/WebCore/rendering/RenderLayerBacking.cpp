@@ -2050,7 +2050,12 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
         IntSize scrollSize;
         if (scrollableArea)
             scrollSize = IntSize(scrollableArea->scrollWidth(), scrollableArea->scrollHeight());
+#if USE(GRAPHICS_LAYER_WC)
+        bool onlyHeightChanged = scrollSize.width() == scrolledContentsLayer->size().width() && !shouldRepaintOnHeightChange(scrolledContentsLayer);
+        if ((scrollSize != scrolledContentsLayer->size() && !onlyHeightChanged) || paddingBoxOffsetChanged)
+#else
         if (scrollSize != scrolledContentsLayer->size() || paddingBoxOffsetChanged)
+#endif
             scrolledContentsLayer->setNeedsDisplay();
 
         scrolledContentsLayer->setSize(scrollSize);
@@ -4788,6 +4793,22 @@ void RenderLayerBacking::setRequiresOwnBackingStore(bool requiresOwnBacking)
         clearInteractionRegions();
 #endif
 }
+
+#if USE(GRAPHICS_LAYER_WC)
+// Lyra: a page or a list that only got longer (it loads, a feed gets more posts) keeps what is
+// painted: layout repaints what it moved, and the new part gets new tiles. Only a background image
+// that scrolls with the contents can depend on their height.
+bool RenderLayerBacking::shouldRepaintOnHeightChange(const GraphicsLayer& layer) const
+{
+    if (&layer == m_scrolledContentsLayer.get())
+        return Style::hasImageWithAttachment(renderer().style().backgroundLayers(), FillAttachment::LocalBackground);
+    if (&layer == m_graphicsLayer.get() && m_isMainFrameRenderViewLayer) {
+        CheckedPtr rootBackgroundRenderer = renderer().view().rendererForRootBackground();
+        return rootBackgroundRenderer && Style::hasImageInAnyLayer(rootBackgroundRenderer->style().backgroundLayers());
+    }
+    return true;
+}
+#endif
 
 void RenderLayerBacking::setContentsNeedDisplay(GraphicsLayer::ShouldClipToLayer shouldClip)
 {

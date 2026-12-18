@@ -273,11 +273,21 @@ void ScrollingTreeWC::applyLayerPositionsInternal()
     m_sink->send(WTF::move(updates));
 }
 
-RefPtr<ScrollingTreeNode> ScrollingTreeWC::scrollingNodeForPoint(FloatPoint)
+RefPtr<ScrollingTreeNode> ScrollingTreeWC::scrollingNodeForPoint(FloatPoint point)
 {
-    // Only frames scroll on the scrolling thread in this port (overflow scrolling and subframes
-    // stay on the main thread, which knows them through the event tracking regions).
-    return rootNode();
+    RefPtr rootScrollingNode = rootNode();
+    if (!is<ScrollingTreeFrameScrollingNode>(rootScrollingNode))
+        return rootScrollingNode;
+    auto* frameNode = static_cast<ScrollingTreeFrameScrollingNodeWC*>(rootScrollingNode.get());
+    auto rootContentsLayer = frameNode->rootContentsLayer();
+    if (!rootContentsLayer)
+        return rootScrollingNode;
+
+    auto pointInContentsLayer = point;
+    pointInContentsLayer.moveBy(frameNode->scrollOrigin());
+    if (RefPtr node = m_sink->hitTestLayers().scrollingNodeForPoint(*this, *rootContentsLayer, pointInContentsLayer))
+        return node;
+    return rootScrollingNode;
 }
 
 void ScrollingTreeWC::scrollingTreeNodeDidScroll(ScrollingTreeScrollingNode& node, ScrollingLayerPositionAction action)

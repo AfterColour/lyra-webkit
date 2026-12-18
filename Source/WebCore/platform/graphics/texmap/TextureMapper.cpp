@@ -1294,6 +1294,17 @@ BitmapTexture* TextureMapper::currentSurface()
     return data().currentSurface.get();
 }
 
+// Lyra: layout rounds to 1/64 px, so the edge of a clip that was snapped to a device pixel arrives as
+// 15.98. The scrolled contents then painted over the row before it, the border of their box.
+static IntRect deviceClipRect(const FloatQuad& quad)
+{
+    static constexpr float tolerance = 1.f / 16;
+    auto rect = quad.boundingBox();
+    if (rect.width() > 1 && rect.height() > 1)
+        rect.inflate(-tolerance);
+    return enclosingIntRect(rect);
+}
+
 bool TextureMapper::beginScissorClip(const TransformationMatrix& modelViewMatrix, const FloatRect& targetRect)
 {
     // 3D transforms are currently not supported in scissor clipping
@@ -1302,7 +1313,7 @@ bool TextureMapper::beginScissorClip(const TransformationMatrix& modelViewMatrix
         return false;
 
     FloatQuad quad = modelViewMatrix.projectQuad(targetRect);
-    IntRect rect = quad.enclosingBoundingBox();
+    IntRect rect = deviceClipRect(quad);
 
     // Only use scissors on rectilinear clips.
     if (!quad.isRectilinear() || rect.isEmpty())
@@ -1332,7 +1343,7 @@ bool TextureMapper::beginRoundedRectClip(const TransformationMatrix& modelViewMa
         return false;
 
     FloatQuad quad = modelViewMatrix.projectQuad(targetRect.rect());
-    IntRect rect = quad.enclosingBoundingBox();
+    IntRect rect = deviceClipRect(quad);
 
     clipStack().addRoundedRect(targetRect, modelViewMatrix.inverse().value());
     clipStack().intersect(rect);

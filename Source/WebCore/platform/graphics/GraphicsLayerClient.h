@@ -140,6 +140,11 @@ public:
 
     virtual bool needsPixelAligment() const { return false; }
 
+#if USE(GRAPHICS_LAYER_WC)
+    // Lyra: false if what the layer shows stays valid when only its height changes.
+    virtual bool shouldRepaintOnHeightChange(const GraphicsLayer&) const { return true; }
+#endif
+
     virtual bool needsIOSDumpRenderTreeMainFrameRenderViewLayerIsAlwaysOpaqueHack(const GraphicsLayer&) const { return false; }
 
     virtual void dumpProperties(const GraphicsLayer*, TextStream&, OptionSet<LayerTreeAsTextOptions>) const { }

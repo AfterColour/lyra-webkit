@@ -649,10 +649,12 @@ IntRect transformedBoundingBox(const TransformationMatrix& transform, FloatRect 
     };
 
     auto clipped = [&](const MinMax<double>& xMinMax, const MinMax<double>& yMinMax) -> IntRect {
-        int minX = std::max<double>(xMinMax.min, clip.x());
-        int minY = std::max<double>(yMinMax.min, clip.y());
-        int maxX = std::min<double>(xMinMax.max, clip.maxX());
-        int maxY = std::min<double>(yMinMax.max, clip.maxY());
+        // Lyra: the enclosing pixels. Cut off instead, a layer that ends at 676.99 (a 1 px border at
+        // 150% scaling) lost its last row and column whenever it needed a surface of its own.
+        int minX = std::floor(std::max<double>(xMinMax.min, clip.x()));
+        int minY = std::floor(std::max<double>(yMinMax.min, clip.y()));
+        int maxX = std::ceil(std::min<double>(xMinMax.max, clip.maxX()));
+        int maxY = std::ceil(std::min<double>(yMinMax.max, clip.maxY()));
         return { minX, minY, maxX - minX, maxY - minY };
     };
 

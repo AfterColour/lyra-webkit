@@ -58,6 +58,7 @@ if (ENABLE_ASYNC_SCROLLING)
     # Lyra: threaded scrolling for the WC compositor.
     list(APPEND WebCore_SOURCES
         page/scrolling/wc/ScrollingCoordinatorWC.cpp
+        page/scrolling/wc/ScrollingHitTestLayersWC.cpp
         page/scrolling/wc/ScrollingTreeNodesWC.cpp
         page/scrolling/wc/ScrollingTreeWC.cpp
     )
@@ -65,6 +66,7 @@ if (ENABLE_ASYNC_SCROLLING)
         "${WEBCORE_DIR}/page/scrolling/wc"
     )
     list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+        page/scrolling/wc/ScrollingHitTestLayersWC.h
         page/scrolling/wc/ScrollingLayerSinkWC.h
     )
 endif ()

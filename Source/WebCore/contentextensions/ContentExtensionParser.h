@@ -39,13 +39,17 @@ namespace ContentExtensions {
 
 class ContentExtensionRule;
 
-enum class CSSSelectorsAllowed : bool {
+enum class CSSSelectorsAllowed : uint8_t {
     No,
-    Yes
+    Yes,
+    // Lyra: rules with selectors are kept without looking at the selector (which needs the main
+    // thread); the caller drops those that are not valid (hasValidCSSSelector).
+    YesWithoutValidation
 };
 
 WEBCORE_EXPORT std::expected<Vector<ContentExtensionRule>, std::error_code> parseRuleList(const String&, CSSSelectorsAllowed);
 WEBCORE_EXPORT bool isValidCSSSelector(const String&);
+WEBCORE_EXPORT bool hasValidCSSSelector(const ContentExtensionRule&); // (or no selector)
 
 CSSParserContext contentExtensionCSSParserContext();
 

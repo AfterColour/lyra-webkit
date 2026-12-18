@@ -80,6 +80,8 @@ public:
     void getContentRuleListSource(WTF::String&& identifier, CompletionHandler<void(WTF::String&&)>);
 
 private:
+    void compileParsedRules(WTF::String&& filePath, WTF::String&& identifier, WTF::String&& json, Vector<WebCore::ContentExtensions::ContentExtensionRule>&&, CompletionHandler<void(RefPtr<API::ContentRuleList>, std::error_code)>&&);
+
     WTF::String defaultStorePath();
 
     const WTF::String m_storePath;

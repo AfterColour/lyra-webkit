@@ -55,3 +55,42 @@ ALWAYS_INLINE void initializeLLVMProfiling()
 } // namespace WTF
 
 #endif // ENABLE(LLVM_PROFILE_GENERATION) && PLATFORM(IOS_FAMILY)
+
+#if ENABLE(LLVM_PROFILE_GENERATION) && OS(WINDOWS)
+
+#include <cstdio>
+#include <cstdlib>
+#include <windows.h>
+
+extern "C" void __llvm_profile_set_filename(const char*);
+extern "C" int __llvm_profile_write_file(void);
+
+namespace WTF {
+
+// Each DLL has counters and a profile runtime of its own, so each one calls this (hence static).
+// WebKit's processes are often terminated rather than exited: a thread writes the counters to
+// <WEBKIT_PROFILE_DIR>\\<module>-<pid>.profraw every few seconds, always as a whole file.
+static inline void startWritingLLVMProfiles(const char* moduleName)
+{
+    static char temporaryPath[MAX_PATH];
+    static char path[MAX_PATH];
+    const char* directory = getenv("WEBKIT_PROFILE_DIR");
+    if (!directory || temporaryPath[0])
+        return;
+    snprintf(path, sizeof(path), "%s\\%s-%lu.profraw", directory, moduleName, ::GetCurrentProcessId());
+    snprintf(temporaryPath, sizeof(temporaryPath), "%s.tmp", path);
+    __llvm_profile_set_filename(temporaryPath);
+    HANDLE thread = ::CreateThread(nullptr, 0, [](void*) -> DWORD {
+        while (true) {
+            ::Sleep(10000);
+            if (!__llvm_profile_write_file())
+                ::MoveFileExA(temporaryPath, path, MOVEFILE_REPLACE_EXISTING);
+        }
+    }, nullptr, 0, nullptr);
+    if (thread)
+        ::CloseHandle(thread);
+}
+
+} // namespace WTF
+
+#endif // ENABLE(LLVM_PROFILE_GENERATION) && OS(WINDOWS)

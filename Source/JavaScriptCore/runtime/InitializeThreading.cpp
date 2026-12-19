@@ -63,7 +63,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 #if ENABLE(LLVM_PROFILE_GENERATION)
-#if PLATFORM(IOS_FAMILY)
+#if OS(WINDOWS)
+#include <wtf/LLVMProfilingUtils.h>
+#elif PLATFORM(IOS_FAMILY)
 #include <wtf/LLVMProfilingUtils.h>
 extern "C" char __llvm_profile_filename[] = "%t/WebKitPGO/JavaScriptCore_%m_pid%p%c.profraw";
 #else
@@ -89,6 +91,9 @@ void initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<void()>& opt
     static std::once_flag onceFlag;
 
     std::call_once(onceFlag, [&] {
+#if ENABLE(LLVM_PROFILE_GENERATION) && OS(WINDOWS)
+        WTF::startWritingLLVMProfiles("JavaScriptCore");
+#endif
         WTF::initialize();
         Options::initialize(optionsCustomizationCallback);
 

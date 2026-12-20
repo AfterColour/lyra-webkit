@@ -27,6 +27,7 @@
 #include "RuleFeature.h"
 #include "SelectorCompiler.h"
 #include "StyleRule.h"
+#include <wtf/BitSet.h>
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/ThreadSafeRefCounted.h>
@@ -89,12 +90,47 @@ public:
     typedef Vector<RuleData, 1> RuleDataVector;
     typedef HashMap<AtomString, std::unique_ptr<RuleDataVector>> AtomRuleMap;
 
+    // The character trigrams of an attribute value, ignoring ASCII case. Content blockers add hundreds of rules like
+    // a[href^="https://example.com/"]. Testing this filter first is much cheaper than matching each of the selectors.
+    class AttributeValueFilter {
+    public:
+        explicit AttributeValueFilter(StringView attributeValue);
+
+        // Two trigrams that the value of any matching attribute contains, or 0 if the selector doesn't tell.
+        static uint32_t selectorHash(const CSSSelector&);
+
+        bool mayMatch(uint32_t selectorHash) const
+        {
+            return !selectorHash || m_matchesAll || (m_bits.get(selectorHash & hashMask) && m_bits.get((selectorHash >> hashBits) & hashMask));
+        }
+
+    private:
+        static constexpr unsigned hashBits = 11;
+        static constexpr uint32_t hashMask = (1 << hashBits) - 1;
+        static constexpr uint32_t isValidHash = 1u << 31;
+        static constexpr unsigned maximumValueLength = 1024;
+
+        static uint32_t hashTrigram(StringView, unsigned position);
+
+        WTF::BitSet<1 << hashBits> m_bits;
+        bool m_matchesAll { false };
+    };
+
+    struct AttributeRules {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(AttributeRules);
+        RuleDataVector rules;
+        // Parallel to rules.
+        Vector<uint32_t> valueHashes;
+    };
+    using AttributeRuleMap = HashMap<AtomString, std::unique_ptr<AttributeRules>>;
+
     void addRule(const StyleRule&, unsigned selectorIndex, unsigned selectorListIndex);
     void addPageRule(StyleRulePage&);
     void setViewTransitionRule(StyleRuleViewTransition&);
     NODELETE RefPtr<StyleRuleViewTransition> viewTransitionRule() const;
 
     void addToRuleSet(const AtomString& key, AtomRuleMap&, const RuleData&);
+    void addToAttributeRules(const CSSSelector& attributeSelector, const RuleData&);
     void shrinkToFit();
 
     bool hasViewportDependentMediaQueries() const { return m_hasViewportDependentMediaQueries; }
@@ -105,7 +141,7 @@ public:
 
     const RuleDataVector* idRules(const AtomString& key) const LIFETIME_BOUND { return m_idRules.get(key); }
     const RuleDataVector* classRules(const AtomString& key) const LIFETIME_BOUND { return m_classRules.get(key); }
-    const RuleDataVector* attributeRules(const AtomString& key, bool isHTMLName) const LIFETIME_BOUND;
+    const AttributeRules* attributeRules(const AtomString& key, bool isHTMLName) const LIFETIME_BOUND;
     const RuleDataVector* tagRules(const AtomString& key, bool isHTMLName) const LIFETIME_BOUND;
     const RuleDataVector* userAgentPartRules(const AtomString& key) const LIFETIME_BOUND { return m_userAgentPartRules.get(key); }
     const RuleDataVector& linkPseudoClassRules() const LIFETIME_BOUND { return m_linkPseudoClassRules; }
@@ -137,6 +173,8 @@ public:
     unsigned ruleCount() const { return m_ruleCount; }
 
     bool hasAttributeRules() const { return !m_attributeLocalNameRules.isEmpty(); }
+    // SVG elements must synchronize their animated attributes before looking up these.
+    bool hasAnimatableAttributeRules() const { return m_hasAnimatableAttributeRules; }
     bool hasUserAgentPartRules() const { return !m_userAgentPartRules.isEmpty(); }
     bool hasHostPseudoClassRulesMatchingInShadowTree() const { return m_hasHostPseudoClassRulesMatchingInShadowTree; }
     bool hasRulesMatchingShadowHost() const { return !m_hostPseudoClassRules.isEmpty() || !m_shadowHostRulesInUniversalBucket.isEmpty(); }
@@ -226,8 +264,8 @@ private:
 
     AtomRuleMap m_idRules;
     AtomRuleMap m_classRules;
-    AtomRuleMap m_attributeLocalNameRules;
-    AtomRuleMap m_attributeLowercaseLocalNameRules;
+    AttributeRuleMap m_attributeLocalNameRules;
+    AttributeRuleMap m_attributeLowercaseLocalNameRules;
     AtomRuleMap m_tagLocalNameRules;
     AtomRuleMap m_tagLowercaseLocalNameRules;
     AtomRuleMap m_userAgentPartRules;
@@ -282,9 +320,10 @@ private:
 
     // For checking against re-entrancy.
     bool m_isBuilding { false };
+    bool m_hasAnimatableAttributeRules { false };
 };
 
-inline const RuleSet::RuleDataVector* RuleSet::attributeRules(const AtomString& key, bool isHTMLName) const
+inline const RuleSet::AttributeRules* RuleSet::attributeRules(const AtomString& key, bool isHTMLName) const
 {
     auto& rules = isHTMLName ? m_attributeLowercaseLocalNameRules : m_attributeLocalNameRules;
     return rules.get(key);

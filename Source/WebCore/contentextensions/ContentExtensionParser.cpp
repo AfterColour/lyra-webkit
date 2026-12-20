@@ -223,6 +223,12 @@ bool isValidCSSSelector(const String& selector)
     return !!CSSSelectorParser::parseSelectorList(selector, context);
 }
 
+bool hasValidCSSSelector(const ContentExtensionRule& rule)
+{
+    auto* action = std::get_if<CSSDisplayNoneSelectorAction>(&rule.action().data());
+    return !action || isValidCSSSelector(action->string);
+}
+
 WebCore::CSSParserContext contentExtensionCSSParserContext()
 {
     WebCore::CSSParserContext context(HTMLStandardMode);
@@ -246,7 +252,7 @@ static std::optional<std::expected<Action, std::error_code>> loadAction(const JS
     if (actionType == "block-cookies"_s)
         return Action { BlockCookiesAction() };
     if (actionType == "css-display-none"_s) {
-        ASSERT(selectorsAllowed == CSSSelectorsAllowed::Yes);
+        ASSERT(selectorsAllowed != CSSSelectorsAllowed::No);
         if (selectorsAllowed == CSSSelectorsAllowed::No) {
             // Skip css-display-none rules if CSS selectors aren't allowed.
             return std::nullopt;
@@ -255,7 +261,7 @@ static std::optional<std::expected<Action, std::error_code>> loadAction(const JS
         String selectorString = actionObject->getString("selector"_s);
         if (!selectorString)
             return makeUnexpected(ContentExtensionError::JSONInvalidCSSDisplayNoneActionType);
-        if (!isValidCSSSelector(selectorString))
+        if (selectorsAllowed != CSSSelectorsAllowed::YesWithoutValidation && !isValidCSSSelector(selectorString))
             return std::nullopt; // Skip rules with invalid selectors to be backwards-compatible.
         return Action { CSSDisplayNoneSelectorAction { { WTF::move(selectorString) } } };
     }

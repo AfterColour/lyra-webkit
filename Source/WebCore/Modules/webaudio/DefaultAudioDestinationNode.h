@@ -27,6 +27,7 @@
 
 #include "AudioDestinationNode.h"
 #include "AudioIOCallback.h"
+#include "PageVolumeGain.h"
 
 namespace WTF {
 class MediaTime;
@@ -56,6 +57,7 @@ public:
     void close(CompletionHandler<void()>&&);
 
     void setMuted(bool muted) { m_muted = muted; }
+    void setPageVolume(float volume) { m_pageVolumeGain.setVolume(volume); }
     bool isPlayingAudio() const { return m_isEffectivelyPlayingAudio; }
     NODELETE bool isConnected() const;
 
@@ -102,6 +104,7 @@ private:
     bool m_isEffectivelyPlayingAudio { false };
     bool m_isSilent { true };
     bool m_muted { false };
+    PageVolumeGain m_pageVolumeGain;
 };
 
 } // namespace WebCore

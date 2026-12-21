@@ -2545,6 +2545,10 @@ void WKPageSetPageNavigationClient(WKPageRef pageRef, const WKPageNavigationClie
             for (const auto& pair : borrow(results.results)) {
                 const String& listIdentifier = pair.first;
                 const auto& result = pair.second;
+                if (result.blockedLoad) {
+                    apiListIdentifiers.append(API::String::create(listIdentifier));
+                    apiNotifications.append(API::String::create("blocked-load"_s));
+                }
                 for (const String& notification : borrow(result.notifications)) {
                     apiListIdentifiers.append(API::String::create(listIdentifier));
                     apiNotifications.append(API::String::create(notification));

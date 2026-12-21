@@ -149,6 +149,7 @@ AudioContext::AudioContext(Document& document, const AudioContextOptions& contex
 
     // Initialize the destination node's muted state to match the page's current muted state.
     pageMutedStateDidChange();
+    pageVolumeDidChange();
 
     applyConstructorSinkId(contextOptions);
 
@@ -1005,6 +1006,14 @@ bool AudioContext::isSuspended() const
 bool AudioContext::isPlaying() const
 {
     return state() == State::Running;
+}
+
+void AudioContext::pageVolumeDidChange()
+{
+#if USE(GSTREAMER)
+    if (RefPtr document = this->document(); document && document->page())
+        destination().setPageVolume(document->page()->mediaVolume());
+#endif
 }
 
 void AudioContext::pageMutedStateDidChange()

@@ -152,6 +152,7 @@ public:
 
     virtual void visibilityAdjustmentStateDidChange() { }
     virtual void pageMutedStateDidChange() = 0;
+    virtual void pageVolumeDidChange() { }
 
 #if PLATFORM(IOS_FAMILY)
     virtual void sceneIdentifierDidChange() { }

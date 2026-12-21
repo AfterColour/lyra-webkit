@@ -1712,6 +1712,65 @@ void MediaPlayerPrivateGStreamer::loadingFailed(MediaPlayer::NetworkState networ
     m_eosTimerHandler.stop();
 }
 
+void MediaPlayerPrivateGStreamer::setPageVolume(float volume)
+{
+    m_pageVolumeGain->setVolume(volume);
+}
+
+template<typename T> static void applyPageVolume(PageVolumeGain& gain, std::span<uint8_t> data, size_t channels, float sampleRate, float fullScale)
+{
+    auto samples = unsafeMakeSpan(reinterpret_cast<T*>(data.data()), data.size() / sizeof(T));
+    if constexpr (std::is_same_v<T, float>) {
+        gain.process(channels, samples.size() / channels, sampleRate, [&](size_t channel, size_t frame) -> float& {
+            return samples[frame * channels + channel];
+        });
+    } else {
+        Vector<float> floats(samples.size(), [&](size_t i) { return samples[i] / fullScale; });
+        gain.process(channels, floats.size() / channels, sampleRate, [&](size_t channel, size_t frame) -> float& {
+            return floats[frame * channels + channel];
+        });
+        for (size_t i = 0; i < samples.size(); ++i)
+            samples[i] = clampTo<T>(std::round(static_cast<double>(floats[i]) * fullScale));
+    }
+}
+
+// The volume of the page is applied to the audio on its way into the sink: after the branch to
+// WebAudio (which has the volume of the page on its own output), whatever the sink does with the
+// volume of the element.
+static void installPageVolumeProbe(const GRefPtr<GstPad>& pad, Ref<ThreadSafePageVolumeGain> gain)
+{
+    gst_pad_add_probe(pad.get(), GST_PAD_PROBE_TYPE_BUFFER, [](GstPad* pad, GstPadProbeInfo* info, gpointer userData) -> GstPadProbeReturn {
+        auto& gain = *static_cast<ThreadSafePageVolumeGain*>(userData);
+        if (gain.isIdle())
+            return GST_PAD_PROBE_OK;
+        auto caps = adoptGRef(gst_pad_get_current_caps(pad));
+        GstAudioInfo audioInfo;
+        if (!caps || !gst_audio_info_from_caps(&audioInfo, caps.get()) || GST_AUDIO_INFO_LAYOUT(&audioInfo) != GST_AUDIO_LAYOUT_INTERLEAVED || !GST_AUDIO_INFO_CHANNELS(&audioInfo))
+            return GST_PAD_PROBE_OK;
+        auto format = GST_AUDIO_INFO_FORMAT(&audioInfo);
+        if (format != GST_AUDIO_FORMAT_F32 && format != GST_AUDIO_FORMAT_S16 && format != GST_AUDIO_FORMAT_S32)
+            return GST_PAD_PROBE_OK;
+
+        auto* buffer = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
+        GST_PAD_PROBE_INFO_DATA(info) = buffer;
+        GstMappedBuffer mapped(buffer, GST_MAP_READWRITE);
+        if (!mapped)
+            return GST_PAD_PROBE_OK;
+        size_t channels = GST_AUDIO_INFO_CHANNELS(&audioInfo);
+        float sampleRate = GST_AUDIO_INFO_RATE(&audioInfo);
+        auto data = mapped.mutableSpan<uint8_t>();
+        if (format == GST_AUDIO_FORMAT_F32)
+            applyPageVolume<float>(gain, data, channels, sampleRate, 1);
+        else if (format == GST_AUDIO_FORMAT_S16)
+            applyPageVolume<int16_t>(gain, data, channels, sampleRate, 32768);
+        else
+            applyPageVolume<int32_t>(gain, data, channels, sampleRate, 2147483648.f);
+        return GST_PAD_PROBE_OK;
+    }, &gain.leakRef(), [](gpointer userData) {
+        static_cast<ThreadSafePageVolumeGain*>(userData)->deref();
+    });
+}
+
 GstElement* MediaPlayerPrivateGStreamer::createAudioSink()
 {
     auto& quirksManager = GStreamerQuirksManager::singleton();
@@ -1742,6 +1801,10 @@ GstElement* MediaPlayerPrivateGStreamer::createAudioSink()
     RELEASE_ASSERT(audioSink);
     if (!audioSink)
         return nullptr;
+
+    m_pageVolumeGain->setVolume(player->pageVolume());
+    if (GRefPtr pad = adoptGRef(gst_element_get_static_pad(audioSink, "sink")))
+        installPageVolumeProbe(pad, m_pageVolumeGain);
 
 #if ENABLE(WEB_AUDIO)
     GstElement* audioSinkBin = gst_bin_new("audio-sink");

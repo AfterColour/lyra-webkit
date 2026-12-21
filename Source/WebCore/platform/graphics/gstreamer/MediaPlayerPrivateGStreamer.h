@@ -35,6 +35,7 @@
 #include "Logging.h"
 #include "MainThreadNotifier.h"
 #include "MediaPlayerPrivate.h"
+#include "PageVolumeGain.h"
 #include "PlatformLayer.h"
 #include "PlatformMediaResourceLoader.h"
 #include "TrackPrivateBaseGStreamer.h"
@@ -160,6 +161,7 @@ public:
     void setVolumeDouble(double) final;
     float volume() const final;
     void setMuted(bool) final;
+    void setPageVolume(float) final;
     MediaPlayer::NetworkState networkState() const final;
     MediaPlayer::ReadyState readyState() const final;
     void setPageIsVisible(bool visible) final { m_pageIsVisible = visible; }
@@ -450,6 +452,7 @@ protected:
     bool isSuspended() const { return m_isSuspended; };
 
     GRefPtr<GstElement> m_audioSink;
+    const Ref<ThreadSafePageVolumeGain> m_pageVolumeGain { ThreadSafePageVolumeGain::create() };
     // If m_videoSink is changed, change also the videoSink reference in m_videoSinkStatsDataMutex.
     // This is important to prevent access to a stale or cleared m_videoSink from a non-main thread
     // in updateVideoSinkStatistics(), while m_videoSink is being cleared from the main thread.

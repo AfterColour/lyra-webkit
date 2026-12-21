@@ -31,6 +31,7 @@
 
 #include "APIContextMenuClient.h"
 #include "WebContextMenuItem.h"
+#include "WKSharedAPICast.h"
 #include "WebContextMenuItemData.h"
 #include "WebPageProxy.h"
 #include "WebProcessProxy.h"
@@ -62,7 +63,7 @@ static void createMenuItem(const ContextMenuContextData &context, HMENU menu, co
     switch (data.type()) {
     case ContextMenuItemType::Action:
     case ContextMenuItemType::CheckableAction:
-        ::AppendMenu(menu, flags | MF_STRING, data.action(), data.title().wideCharacters().span().data());
+        ::AppendMenu(menu, flags | MF_STRING, toAPI(data.action()), data.title().wideCharacters().span().data());
         break;
     case ContextMenuItemType::Separator:
         ::AppendMenu(menu, flags | MF_SEPARATOR, data.action(), nullptr);

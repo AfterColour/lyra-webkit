@@ -541,6 +541,10 @@ public:
     NODELETE bool muted() const;
     void setMuted(bool);
 
+    // The volume of the page, 1 = unchanged, up to 3 (applied after the volume of the element).
+    float pageVolume() const { return m_pageVolume; }
+    void setPageVolume(float);
+
     bool hasClosedCaptions() const;
     void setClosedCaptionsVisible(bool closedCaptionsVisible);
 
@@ -875,6 +879,7 @@ private:
     IntSize m_presentationSize;
     Preload m_preload { Preload::Auto };
     double m_volume { 1 };
+    float m_pageVolume { 1 };
     bool m_pageIsVisible { false };
     bool m_visibleForCanvas { false };
     bool m_muted { false };

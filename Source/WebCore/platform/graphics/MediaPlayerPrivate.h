@@ -172,6 +172,7 @@ public:
 #endif
 
     virtual void setMuted(bool) { }
+    virtual void setPageVolume(float) { }
 
     virtual bool hasClosedCaptions() const { return false; }
     virtual void setClosedCaptionsVisible(bool) { }

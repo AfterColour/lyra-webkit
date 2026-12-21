@@ -1785,7 +1785,13 @@ void Page::logMediaDiagnosticMessage(const RefPtr<FormData>& formData) const
 
 void Page::setMediaVolume(float volume)
 {
-    if (!(volume >= 0 && volume <= 1))
+#if USE(GSTREAMER)
+    // Above 1 the audio is amplified (see PageVolumeGain).
+    constexpr float maximum = 3;
+#else
+    constexpr float maximum = 1;
+#endif
+    if (!(volume >= 0 && volume <= maximum))
         return;
 
     if (m_mediaVolume == volume)
@@ -1798,6 +1804,9 @@ void Page::setMediaVolume(float volume)
         element.mediaVolumeDidChange();
     });
 #endif
+    forEachDocument([] (Document& document) {
+        document.pageVolumeDidChange();
+    });
 }
 
 void Page::setZoomedOutPageScaleFactor(float scale)

@@ -296,8 +296,16 @@ void DefaultAudioDestinationNode::render(AudioBus& destinationBus, size_t number
 
     // The reason we are handling mute after the call to setIsSilent() is because the muted state does
     // not affect the audio destination node's effective playing state.
-    if (m_muted)
+    if (m_muted) {
         destinationBus.zero();
+        return;
+    }
+
+    if (!m_pageVolumeGain.isIdle() && !destinationBus.isSilent()) {
+        m_pageVolumeGain.process(destinationBus.numberOfChannels(), std::min(numberOfFrames, destinationBus.length()), sampleRate(), [&](size_t channel, size_t frame) -> float& {
+            return destinationBus.channel(channel)->mutableSpan()[frame];
+        });
+    }
 }
 
 void DefaultAudioDestinationNode::setIsSilent(bool isSilent)

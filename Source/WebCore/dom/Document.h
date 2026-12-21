@@ -1858,6 +1858,7 @@ public:
     NODELETE bool hasMutedAudioCaptureDevice() const;
 #endif
     void pageMutedStateDidChange();
+    void pageVolumeDidChange();
     void visibilityAdjustmentStateDidChange();
 #if PLATFORM(IOS_FAMILY)
     void sceneIdentifierDidChange();

@@ -6591,6 +6591,12 @@ void Document::voiceActivityDetected()
 }
 #endif
 
+void Document::pageVolumeDidChange()
+{
+    for (Ref audioProducer : m_audioProducers)
+        audioProducer->pageVolumeDidChange();
+}
+
 void Document::pageMutedStateDidChange()
 {
     for (Ref audioProducer : m_audioProducers)

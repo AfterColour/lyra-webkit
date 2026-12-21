@@ -1059,7 +1059,8 @@ LRESULT WebView::onMenuCommand(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
     ::GetMenuItemInfo(hMenu, index, TRUE, &menuItemInfo);
 
     String title(buffer.span().data(), menuItemInfo.cch);
-    ContextMenuAction action = static_cast<ContextMenuAction>(menuItemInfo.wID);
+    // The menu holds the public tags, so that a menu built by the embedder works here too.
+    ContextMenuAction action = toImpl(static_cast<WKContextMenuItemTag>(menuItemInfo.wID));
     bool enabled = !(menuItemInfo.fState & MFS_DISABLED);
     bool checked = menuItemInfo.fState & MFS_CHECKED;
     WebContextMenuItemData item(ContextMenuItemType::Action, action, WTF::move(title), enabled, checked);

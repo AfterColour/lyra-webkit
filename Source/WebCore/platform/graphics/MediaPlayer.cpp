@@ -1089,6 +1089,14 @@ bool MediaPlayer::muted() const
     return m_muted;
 }
 
+void MediaPlayer::setPageVolume(float volume)
+{
+    if (m_pageVolume == volume)
+        return;
+    m_pageVolume = volume;
+    protect(m_private)->setPageVolume(volume);
+}
+
 void MediaPlayer::setMuted(bool muted)
 {
     m_muted = muted;

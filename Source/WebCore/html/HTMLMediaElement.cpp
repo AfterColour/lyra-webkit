@@ -7578,6 +7578,11 @@ void HTMLMediaElement::mediaVolumeDidChange()
         return;
 
     INFO_LOG(LOGIDENTIFIER);
+#if USE(GSTREAMER)
+    RefPtr page = document().page();
+    if (RefPtr player = m_player; player && page)
+        player->setPageVolume(page->mediaVolume());
+#endif
     updateVolume();
 }
 
@@ -8929,6 +8934,10 @@ void HTMLMediaElement::createMediaPlayer() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     player->setVolumeLocked(m_volumeLocked);
     player->setMuted(effectiveMuted());
     RefPtr page = document().page();
+#if USE(GSTREAMER)
+    if (page)
+        player->setPageVolume(page->mediaVolume());
+#endif
     player->setPageIsVisible(!m_elementIsHidden);
     player->setViewportVisibility(viewportVisibility());
     player->setInFullscreenOrPictureInPicture(isInFullscreenOrPictureInPicture());
@@ -10354,6 +10363,11 @@ double HTMLMediaElement::effectiveVolume() const
     RefPtr page = document().page();
     double pageMultiplier = page ? page->mediaVolume() : 1;
     double mediaControllerMultiplier = m_mediaController ? protect(m_mediaController)->volume() : 1;
+
+#if USE(GSTREAMER)
+    // The player applies it to the finished audio (MediaPlayer::setPageVolume).
+    pageMultiplier = 1;
+#endif
 
 #if ENABLE(WEB_AUDIO)
     // Don't apply the page volume multiplier when attached to a MediaElementSourceNode

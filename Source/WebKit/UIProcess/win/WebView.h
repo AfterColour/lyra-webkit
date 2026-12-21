@@ -180,6 +180,7 @@ private:
 
     HWND m_window { nullptr };
     HWND m_compositingWindow { nullptr };
+    bool m_willPresentAgain { false };
     HWND m_topLevelParentWindow { nullptr };
     HWND m_toolTipWindow { nullptr };
     WTF::String m_toolTip;

@@ -391,6 +391,14 @@ void GPUProcess::resume()
 {
 }
 
+#if USE(GRAPHICS_LAYER_WC)
+void GPUProcess::presentWindowAgain(uint64_t nativeWindow)
+{
+    for (Ref connection : copyToVector(m_webProcessConnections.values()))
+        connection->presentWindowAgain(nativeWindow);
+}
+#endif
+
 GPUConnectionToWebProcess* GPUProcess::webProcessConnection(WebCore::ProcessIdentifier identifier) const
 {
     return m_webProcessConnections.get(identifier);

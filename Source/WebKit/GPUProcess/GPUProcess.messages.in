@@ -43,6 +43,10 @@ messages -> GPUProcess : AuxiliaryProcess {
     AddSession(PAL::SessionID sessionID, struct WebKit::GPUProcessSessionParameters parameters)
     RemoveSession(PAL::SessionID sessionID)
 
+#if USE(GRAPHICS_LAYER_WC)
+    PresentWindowAgain(uint64_t nativeWindow)
+#endif
+
 #if ENABLE(MEDIA_STREAM)
     SetMockCaptureDevicesEnabled(bool isEnabled)
     SetOrientationForMediaCapture(WebCore::IntDegrees orientation);

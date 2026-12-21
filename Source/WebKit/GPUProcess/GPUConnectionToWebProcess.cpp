@@ -567,6 +567,12 @@ void GPUConnectionToWebProcess::releaseWCLayerTreeHost(WebKit::WCLayerTreeHostId
     m_remoteWCLayerTreeHostMap.remove(identifier);
 }
 
+void GPUConnectionToWebProcess::presentWindowAgain(uint64_t nativeWindow)
+{
+    for (Ref host : copyToVector(m_remoteWCLayerTreeHostMap.values()))
+        host->presentWindowAgain(nativeWindow);
+}
+
 #if USE(GSTREAMER)
 void GPUConnectionToWebProcess::getWCVideoAdapterLUID(CompletionHandler<void(int64_t)>&& completionHandler)
 {

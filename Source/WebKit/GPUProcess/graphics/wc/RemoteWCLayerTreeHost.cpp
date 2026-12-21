@@ -62,6 +62,7 @@ RemoteWCLayerTreeHost::RemoteWCLayerTreeHost(GPUConnectionToWebProcess& connecti
     : m_connectionToWebProcess(connectionToWebProcess)
     , m_webProcessIdentifier(connectionToWebProcess.webProcessIdentifier())
     , m_identifier(identifier)
+    , m_nativeWindow(nativeWindow)
     , m_sharedSceneContextHolder(connectionToWebProcess.gpuProcess().sharedSceneContext().ensureHolderForWindow(nativeWindow))
 {
     m_connectionToWebProcess->messageReceiverMap().addMessageReceiver(Messages::RemoteWCLayerTreeHost::messageReceiverName(), m_identifier.toUInt64(), *this);
@@ -112,6 +113,17 @@ void RemoteWCLayerTreeHost::updateScrollingLayers(uint64_t sequence, Vector<WCSc
     m_scene->willApplyScrollingLayerUpdates();
     remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get(), sequence, updates = WTF::move(updates)]() mutable {
         scene->applyScrollingLayerUpdates(sequence, WTF::move(updates));
+    });
+}
+
+// Lyra: the frame is no longer on the screen (WebView::CompositingWindowProc). Only the scene that the
+// window shows draws.
+void RemoteWCLayerTreeHost::presentWindowAgain(uint64_t nativeWindow)
+{
+    if (nativeWindow != m_nativeWindow)
+        return;
+    remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get()] {
+        scene->requestRecomposite();
     });
 }
 

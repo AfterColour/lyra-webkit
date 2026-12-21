@@ -164,6 +164,7 @@ public:
 
 #if USE(GRAPHICS_LAYER_WC)
     WCSharedSceneContextHolder& sharedSceneContext() LIFETIME_BOUND { return m_sharedSceneContext; }
+    void presentWindowAgain(uint64_t nativeWindow);
 #endif
 
     void tryExitIfUnusedAndUnderMemoryPressure();

@@ -216,23 +216,37 @@ std::unique_ptr<PlatformDisplayWin> PlatformDisplayWin::create()
         const char* value = std::getenv("MYBROWSER_SOFTWARE_RENDERING");
         return value && *value == '1';
     }();
-    EGLint attributes[] = {
+    // For tests: MYBROWSER_TEST_FEATURE_LEVEL=10_1 or 10_0 is a graphics card without Direct3D 11,
+    // "none" one that cannot be used at all.
+    static const char* const testFeatureLevel = std::getenv("MYBROWSER_TEST_FEATURE_LEVEL");
+    auto createDisplay = [](bool software) -> RefPtr<GLDisplay> {
+        if (!software && testFeatureLevel && !strcmp(testFeatureLevel, "none"))
+            return nullptr;
         // Disable debug layers that makes some tests fail because
         // ANGLE fills uninitialized buffers with
         // kDebugColorInitClearValue in debug builds.
-        EGL_PLATFORM_ANGLE_DEBUG_LAYERS_ENABLED_ANGLE,
-        EGL_FALSE,
-        EGL_PLATFORM_ANGLE_TYPE_ANGLE,
-        EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
-        EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
-        EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE,
-        EGL_NONE,
+        Vector<EGLint> attributes {
+            EGL_PLATFORM_ANGLE_DEBUG_LAYERS_ENABLED_ANGLE, EGL_FALSE,
+            EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
+        };
+        if (software)
+            attributes.appendList({ EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE });
+        else if (testFeatureLevel) {
+            attributes.appendList({ EGL_PLATFORM_ANGLE_MAX_VERSION_MAJOR_ANGLE, 10,
+                EGL_PLATFORM_ANGLE_MAX_VERSION_MINOR_ANGLE, !strcmp(testFeatureLevel, "10_1") ? 1 : 0 });
+        }
+        attributes.append(EGL_NONE);
+        return GLDisplay::create(eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, attributes.span().data()));
     };
-    if (!software)
-        attributes[2] = EGL_NONE;
-    else
+    if (software)
         WTFLogAlways("GPU: software rendering (WARP)");
-    auto glDisplay = GLDisplay::create(eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, attributes));
+    auto glDisplay = createDisplay(software);
+    if (!glDisplay && !software) {
+        // Lyra: no Direct3D device on the graphics card (an old card or a broken driver). Pages drawn
+        // by the software rasterizer are slower, but without a display there would be none at all.
+        WTFLogAlways("GPU: no EGL display on the graphics card (%s); software rendering (WARP)", GLContext::lastErrorString());
+        glDisplay = createDisplay(true);
+    }
     if (!glDisplay) {
         WTFLogAlways("Could not create EGL display: %s. Aborting...", GLContext::lastErrorString());
         CRASH();

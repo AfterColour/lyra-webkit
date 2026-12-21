@@ -204,6 +204,9 @@ void GPUProcessConnection::didClose(IPC::Connection&)
         client.gpuProcessConnectionDidClose(protectedThis);
     });
     m_clients.clear();
+#if USE(GRAPHICS_LAYER_WC)
+    webProcess->closeRenderingBackends(m_connection);
+#endif
 }
 
 void GPUProcessConnection::didReceiveInvalidMessage(IPC::Connection&, IPC::MessageName, const Vector<uint32_t>&)

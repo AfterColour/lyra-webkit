@@ -1688,6 +1688,22 @@ void WebProcess::gpuProcessConnectionDidClose(IPC::Connection& connection)
         gpuProcessConnection->close();
 }
 
+void WebProcess::gpuProcessConnectionLost(GPUProcessConnectionIdentifier identifier)
+{
+    assertIsMainRunLoop();
+    if (RefPtr gpuProcessConnection = m_gpuProcessConnection; gpuProcessConnection && gpuProcessConnection->identifier() == identifier)
+        gpuProcessConnection->close();
+}
+
+// The stream connection of a rendering backend does not notice when its GPU process never got it, and
+// a frame waiting for that process would hold the page until the timeout.
+void WebProcess::closeRenderingBackends(IPC::Connection& connection)
+{
+    assertIsMainRunLoop();
+    for (Ref page : copyToVector(m_pageMap.values()))
+        page->closeRenderingBackend(connection);
+}
+
 void WebProcess::gpuProcessConnectionDidBecomeUnresponsive()
 {
     assertIsMainRunLoop();

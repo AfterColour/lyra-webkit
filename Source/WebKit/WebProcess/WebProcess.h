@@ -28,6 +28,7 @@
 #include "AuxiliaryProcess.h"
 #include "CacheModel.h"
 #include "EventDispatcher.h"
+#include "GPUProcessConnectionIdentifier.h"
 #include "IdentifierTypes.h"
 #include "NetworkProcessConnection.h"
 #include "RemoteSnapshotIdentifier.h"
@@ -329,6 +330,8 @@ public:
     NODELETE Seconds gpuProcessTimeoutDuration() const;
     void gpuProcessConnectionClosed();
     void gpuProcessConnectionDidClose(IPC::Connection&);
+    void gpuProcessConnectionLost(GPUProcessConnectionIdentifier);
+    void closeRenderingBackends(IPC::Connection&);
     void gpuProcessConnectionDidBecomeUnresponsive();
 
 #if PLATFORM(COCOA) && USE(LIBWEBRTC)

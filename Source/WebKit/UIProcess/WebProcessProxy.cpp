@@ -1717,7 +1717,11 @@ void WebProcessProxy::gpuProcessDidFinishLaunching()
 void WebProcessProxy::gpuProcessExited(ProcessTerminationReason reason)
 {
     WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "gpuProcessExited: reason=%" PUBLIC_LOG_STRING, processTerminationReasonToString(reason).characters());
-    m_gpuProcessConnectionIdentifier = std::nullopt;
+    // Lyra: a connection the web process asked for while the GPU process was already dying (or that
+    // failed to start) was never handed over: nobody closes its other end, and the web process would
+    // wait on it forever with empty pages. So it is told.
+    if (auto identifier = std::exchange(m_gpuProcessConnectionIdentifier, std::nullopt))
+        send(Messages::WebProcess::GPUProcessConnectionLost(*identifier), 0);
     for (Ref page : pages())
         page->gpuProcessExited(reason);
 }

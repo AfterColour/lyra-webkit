@@ -1778,6 +1778,12 @@ void WebPage::gpuProcessConnectionDidBecomeAvailable(GPUProcessConnection& gpuPr
 #endif
 }
 
+void WebPage::closeRenderingBackend(IPC::Connection& connection)
+{
+    if (RefPtr renderingBackend = m_remoteRenderingBackendProxy)
+        renderingBackend->gpuProcessConnectionDidClose(connection);
+}
+
 void WebPage::gpuProcessConnectionWasDestroyed()
 {
 #if PLATFORM(COCOA)

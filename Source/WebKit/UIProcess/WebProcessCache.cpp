@@ -426,6 +426,10 @@ void WebProcessCache::updateCapacity(WebProcessPool& processPool)
             maxProcesses = 10;
         size_t memorySize = WTF::ramSizeDisregardingJetsamLimit();
 #else
+#if OS(ANDROID)
+        // Android ends the whole app when the memory runs out, however much of it only waits for a site to come back.
+        maxProcesses = 2;
+#endif
         size_t memorySize = WTF::ramSize();
 #endif
         WEBPROCESSCACHE_RELEASE_LOG("memory size %zu bytes", 0, memorySize);

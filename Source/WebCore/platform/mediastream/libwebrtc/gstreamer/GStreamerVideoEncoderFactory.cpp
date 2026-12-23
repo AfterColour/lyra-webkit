@@ -190,7 +190,9 @@ public:
             }
         }
         m_frameRate = std::min(60.0, parameters.framerate_fps);
-        static_cast<GStreamerVideoEncoder&>(*m_internalEncoder).setBitRateAllocation(WTF::move(bitRateAllocation), *m_frameRate);
+        // In step with encodeSync() below, on the same thread: a frame whose caps do not have the frame rate that the encoder
+        // was set to does not negotiate, and libwebrtc then takes the encoder for a broken one, and turns to another codec.
+        static_cast<GStreamerVideoEncoder&>(*m_internalEncoder).setBitRateAllocationSync(WTF::move(bitRateAllocation), *m_frameRate);
     }
 
     int32_t InitEncode(const webrtc::VideoCodec* codecSettings, const webrtc::VideoEncoder::Settings&) final

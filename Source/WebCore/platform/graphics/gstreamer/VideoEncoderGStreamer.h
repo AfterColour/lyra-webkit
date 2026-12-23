@@ -48,6 +48,7 @@ public:
 
     bool encodeSync(RawFrame&&, bool shouldGenerateKeyFrame);
     Ref<GenericPromise> setBitRateAllocation(RefPtr<WebKitVideoEncoderBitRateAllocation>&&, double frameRate);
+    void setBitRateAllocationSync(RefPtr<WebKitVideoEncoderBitRateAllocation>&&, double frameRate);
 
 private:
     const Ref<GStreamerInternalVideoEncoder> m_internalEncoder;

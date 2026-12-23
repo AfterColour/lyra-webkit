@@ -190,6 +190,11 @@ Ref<GenericPromise> GStreamerVideoEncoder::setBitRateAllocation(RefPtr<WebKitVid
     });
 }
 
+void GStreamerVideoEncoder::setBitRateAllocationSync(RefPtr<WebKitVideoEncoderBitRateAllocation>&& allocation, double frameRate)
+{
+    m_internalEncoder->setBitRateAllocation(WTF::move(allocation), frameRate);
+}
+
 void GStreamerVideoEncoder::reset()
 {
     GST_DEBUG_OBJECT(m_internalEncoder->harness()->element(), "Resetting");

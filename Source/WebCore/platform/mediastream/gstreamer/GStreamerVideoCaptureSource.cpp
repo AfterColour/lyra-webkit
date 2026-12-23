@@ -170,6 +170,15 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&
     , m_deviceType(CaptureDevice::DeviceType::Camera)
 {
     initializeVideoCaptureSourceDebugCategory();
+#if OS(ANDROID)
+    if (auto* gstDevice = m_capturer->gstDevice()) {
+        GUniquePtr<GstStructure> properties(gst_device_get_properties(gstDevice));
+        if (auto facing = gstStructureGetString(properties.get(), "facing"_s)) {
+            m_deviceFacingMode = RealtimeMediaSourceSettings::videoFacingModeEnum(String(facing.span()));
+            setFacingMode(*m_deviceFacingMode);
+        }
+    }
+#endif
     m_capturer->addObserver(*this);
 
     auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
@@ -281,7 +290,7 @@ const RealtimeMediaSourceCapabilities& GStreamerVideoCaptureSource::capabilities
     capabilities.setDeviceId(hashedId());
     updateCapabilities(capabilities);
 
-    capabilities.addFacingMode(VideoFacingMode::Unknown);
+    capabilities.addFacingMode(m_deviceFacingMode.value_or(VideoFacingMode::Unknown));
 
     m_capabilities = WTF::move(capabilities);
 

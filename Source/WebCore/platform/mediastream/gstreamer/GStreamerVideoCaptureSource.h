@@ -87,6 +87,7 @@ private:
 
     const RefPtr<GStreamerVideoCapturer> m_capturer;
     CaptureDevice::DeviceType m_deviceType;
+    std::optional<VideoFacingMode> m_deviceFacingMode;
 
     std::optional<VideoPreset> m_currentPreset;
 };

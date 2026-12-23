@@ -24,6 +24,7 @@
 #if ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
 #include "GStreamerCaptureDeviceManager.h"
 
+#include "AndroidCaptureDeviceProvider.h"
 #include "GStreamerCommon.h"
 #include "GStreamerMockDeviceProvider.h"
 #include "GStreamerRemoteCapture.h"
@@ -95,6 +96,9 @@ GStreamerCaptureDeviceManager::GStreamerCaptureDeviceManager()
     std::call_once(onceFlag, [] {
         GST_DEBUG_CATEGORY_INIT(webkitGStreamerCaptureDeviceManagerDebugCategory, "webkitcapturedevicemanager", 0, "WebKit Capture Device Manager");
         gst_device_provider_register(nullptr, "mock-device-provider", GST_RANK_PRIMARY, GST_TYPE_MOCK_DEVICE_PROVIDER);
+#if USE(LIBWEBRTC) && OS(ANDROID)
+        gst_device_provider_register(nullptr, "webkit-android-device-provider", GST_RANK_PRIMARY, webkit_android_device_provider_get_type());
+#endif
     });
 
     RealtimeMediaSourceCenter::singleton().addDevicesChangedObserver(*this);

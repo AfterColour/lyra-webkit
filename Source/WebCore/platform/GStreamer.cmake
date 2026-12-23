@@ -123,6 +123,13 @@ if (ENABLE_VIDEO)
         list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES
             ${GSTREAMER_CODECPARSERS_INCLUDE_DIRS}
         )
+        if (ANDROID)
+            # AndroidCameraSource.cpp
+            list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES
+                "${THIRDPARTY_DIR}/libwebrtc/Source/third_party/libyuv/include"
+            )
+            list(APPEND WebCore_LIBRARIES camera2ndk mediandk)
+        endif ()
         if (NOT USE_GSTREAMER_FULL)
             list(APPEND WebCore_LIBRARIES
                 ${GSTREAMER_CODECPARSERS_LIBRARIES}

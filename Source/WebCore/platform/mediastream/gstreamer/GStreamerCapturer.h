@@ -97,6 +97,7 @@ public:
     void setInterrupted(bool);
 
     CaptureDevice::DeviceType deviceType() const { return m_deviceType; }
+    GstDevice* gstDevice() const { return m_device ? m_device->device() : nullptr; }
     const String& devicePersistentId() const { return m_device ? m_device->persistentId() : emptyString(); }
 
     void stopDevice(bool disconnectSignals);

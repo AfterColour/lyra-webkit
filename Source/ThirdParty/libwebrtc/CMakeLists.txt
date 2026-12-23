@@ -48,7 +48,8 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
     endif ()
 endmacro()
 
-if (NOT APPLE AND NOT WIN32)
+# Android has neither: the task queue is the stdlib one, and capture goes through GStreamer.
+if (NOT APPLE AND NOT WIN32 AND NOT ANDROID)
     find_package(LibEvent)
     if (NOT LIBEVENT_FOUND)
         message(FATAL_ERROR "libevent is needed for USE_LIBWEBRTC.")
@@ -2531,22 +2532,26 @@ else ()
         Source/third_party/libyuv/source/scale.cc
         Source/third_party/libyuv/source/scale_neon.cc
         Source/third_party/libyuv/source/scale_neon64.cc
-
-        Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
-        Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
-        Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
-        Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
     )
 
-    find_package(LibPulse)
-    if (NOT LIBPULSE_FOUND)
-        message(STATUS "libpulse is not found, not building support.")
-    else()
+    if (NOT ANDROID)
         list(APPEND webrtc_SOURCES
-            Source/webrtc/modules/audio_device/linux/audio_device_pulse_linux.cc
-            Source/webrtc/modules/audio_device/linux/audio_mixer_manager_pulse_linux.cc
-            Source/webrtc/modules/audio_device/linux/pulseaudiosymboltable_linux.cc
+            Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
+            Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
+            Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
+            Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
         )
+
+        find_package(LibPulse)
+        if (NOT LIBPULSE_FOUND)
+            message(STATUS "libpulse is not found, not building support.")
+        else()
+            list(APPEND webrtc_SOURCES
+                Source/webrtc/modules/audio_device/linux/audio_device_pulse_linux.cc
+                Source/webrtc/modules/audio_device/linux/audio_mixer_manager_pulse_linux.cc
+                Source/webrtc/modules/audio_device/linux/pulseaudiosymboltable_linux.cc
+            )
+        endif ()
     endif ()
 endif ()
 
@@ -2757,11 +2762,13 @@ elseif (NOT WIN32)
         SCTP_PROCESS_LEVEL_LOCKS
         SCTP_SIMPLE_ALLOCATOR
         SCTP_USE_OPENSSL_SHA1
-        WEBRTC_ENABLE_LINUX_ALSA
         WEBRTC_LINUX
         __Userspace__
         __Userspace_os_Linux
     )
+    if (NOT ANDROID)
+        target_compile_definitions(webrtc PRIVATE WEBRTC_ENABLE_LINUX_ALSA)
+    endif ()
 endif ()
 
 if (WTF_CPU_ARM)
@@ -2837,7 +2844,9 @@ elseif (WIN32)
         amstrmid crypt32 d3d11 dmoguids dxgi iphlpapi msdmo ole32 oleaut32 secur32 strmiids
         winmm wmcodecdspuuid ws2_32)
 else ()
-    target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+    if (NOT ANDROID)
+        target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+    endif ()
     target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
 endif ()
 
@@ -3956,8 +3965,24 @@ if (WTF_CPU_X86_64)
     target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C>:-mavx2>)
 elseif (WTF_CPU_ARM64)
     add_library(vpx OBJECT ${vpx_SOURCES})
-    target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=armv8.2-a+dotprod>)
-    target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C>:-march=armv8.2-a+dotprod>)
+    if (ANDROID)
+        # Phones with ARMv8.0 processors are in use: only the functions that libvpx picks at run
+        # time may have the newer instructions.
+        foreach (_source IN LISTS vpx_SOURCES)
+            if (_source MATCHES "_neon_dotprod\\.c$")
+                set_source_files_properties(${_source} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod")
+            elseif (_source MATCHES "_neon_i8mm\\.c$")
+                set_source_files_properties(${_source} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm")
+            elseif (_source MATCHES "_sve\\.c$")
+                set_source_files_properties(${_source} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm+sve")
+            elseif (_source MATCHES "_sve2\\.c$")
+                set_source_files_properties(${_source} PROPERTIES COMPILE_OPTIONS "-march=armv9-a+sve2")
+            endif ()
+        endforeach ()
+    else ()
+        target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=armv8.2-a+dotprod>)
+        target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C>:-march=armv8.2-a+dotprod>)
+    endif ()
 endif ()
 
 target_include_directories(vpx PRIVATE ${vpx_INCLUDE_DIRECTORIES})

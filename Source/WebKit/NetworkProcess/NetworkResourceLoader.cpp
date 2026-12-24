@@ -2095,7 +2095,7 @@ void NetworkResourceLoader::willSendRedirectedRequest(ResourceRequest&& request,
                 if (!protectedThis || action == 1)
                     return completionHandler({ });   // cancelled: the load fails
                 if (action == 2 && !redirectURL.isEmpty()) {
-                    URL target { redirectURL };
+                    URL target { redirectURL.impl() };
                     if (target.isValid() && target.protocolIsInHTTPFamily())
                         redirectRequest.setURL(WTF::move(target));
                 }

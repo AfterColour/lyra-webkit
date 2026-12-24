@@ -118,7 +118,7 @@ bool NetworkDataTaskCurl::openLocalFileThroughUIProcessIfNeeded()
     if (!url.protocolIsFile() || !m_webPageProxyID || m_curlRequest->hasFileHandle())
         return false;
 
-    auto path = url.fileSystemPath();
+    String path = url.fileSystemPath();
     HANDLE file = ::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
         ::CloseHandle(file);

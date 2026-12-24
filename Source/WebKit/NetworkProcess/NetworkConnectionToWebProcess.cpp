@@ -774,7 +774,7 @@ void NetworkConnectionToWebProcess::scheduleResourceLoad(NetworkResourceLoadPara
                     return;
                 }
                 if (action == 2 && !redirectURL.isEmpty()) {
-                    URL target { redirectURL };
+                    URL target { redirectURL.impl() };
                     if (target.isValid() && target.protocolIsInHTTPFamily())
                         loadParameters.request.setURL(WTF::move(target));
                 }

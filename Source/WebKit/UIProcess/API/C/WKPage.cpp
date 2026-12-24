@@ -2849,7 +2849,7 @@ void WKPageEvaluateJavaScriptInFrameInWorld(WKPageRef pageRef, WKFrameInfoRef fr
         if (!callback)
             return;
         if (result)
-            callback(toAPI(result->toAPI().get()), nullptr, context);
+            callback(toAPI(toAPIObject(WTF::move(*result)).get()), nullptr, context);
         else
             callback(nullptr, nullptr, context);
     });

@@ -68,6 +68,18 @@ bool WKWebsitePoliciesGetGlobalPrivacyControlEnabled(WKWebsitePoliciesRef websit
     return toImpl(websitePolicies)->globalPrivacyControlEnabled().value_or(false);
 }
 
+void WKWebsitePoliciesSetFingerprintingProtectionsEnabled(WKWebsitePoliciesRef websitePolicies, bool enabled)
+{
+    auto protections = toImpl(websitePolicies)->advancedPrivacyProtections();
+    protections.set(WebCore::AdvancedPrivacyProtections::FingerprintingProtections, enabled);
+    toImpl(websitePolicies)->setAdvancedPrivacyProtections(protections);
+}
+
+bool WKWebsitePoliciesGetFingerprintingProtectionsEnabled(WKWebsitePoliciesRef websitePolicies)
+{
+    return toImpl(websitePolicies)->advancedPrivacyProtections().contains(WebCore::AdvancedPrivacyProtections::FingerprintingProtections);
+}
+
 WK_EXPORT WKDictionaryRef WKWebsitePoliciesCopyCustomHeaderFields(WKWebsitePoliciesRef)
 {
     return nullptr;

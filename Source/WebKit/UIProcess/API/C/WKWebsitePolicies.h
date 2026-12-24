@@ -63,6 +63,10 @@ WK_EXPORT void WKWebsitePoliciesSetContentBlockersEnabled(WKWebsitePoliciesRef, 
 WK_EXPORT bool WKWebsitePoliciesGetGlobalPrivacyControlEnabled(WKWebsitePoliciesRef);
 WK_EXPORT void WKWebsitePoliciesSetGlobalPrivacyControlEnabled(WKWebsitePoliciesRef, bool);
 
+// Noise in what the page reads back from canvases and audio, and the view's size for the screen's.
+WK_EXPORT bool WKWebsitePoliciesGetFingerprintingProtectionsEnabled(WKWebsitePoliciesRef);
+WK_EXPORT void WKWebsitePoliciesSetFingerprintingProtectionsEnabled(WKWebsitePoliciesRef, bool);
+
 WK_EXPORT WKDictionaryRef WKWebsitePoliciesCopyCustomHeaderFields(WKWebsitePoliciesRef) WK_C_API_DEPRECATED;
 WK_EXPORT void WKWebsitePoliciesSetCustomHeaderFields(WKWebsitePoliciesRef, WKDictionaryRef) WK_C_API_DEPRECATED;
 

@@ -401,6 +401,11 @@ static void addParametersShared(const LocalFrame* frame, NetworkResourceLoadPara
         parameters.isClearSiteDataHeaderEnabled = document->settings().clearSiteDataHTTPHeaderEnabled();
         parameters.isClearSiteDataExecutionContextEnabled = document->settings().clearSiteDataExecutionContextsSupportEnabled();
         parameters.globalPrivacyControlEnabled = document->settings().globalPrivacyControlEnabled().value_or(false);
+#if PLATFORM(WIN)
+        // The settings are those of the page being left: a navigation goes by its own policies.
+        if (isMainFrameNavigation && policySourceDocumentLoader)
+            parameters.globalPrivacyControlEnabled = policySourceDocumentLoader->globalPrivacyControlEnabled().value_or(false);
+#endif
         parameters.clientAddressSpace = document->ipAddressSpace();
         parameters.clientIsSecureContext = document->isSecureContext();
         if (document->settings().localNetworkAccessEnabled()) {

@@ -2398,7 +2398,12 @@ WebsiteDataStoreParameters WebsiteDataStore::parameters()
 #endif
 
     bool shouldIncludeLocalhostInResourceLoadStatistics = false;
+#if PLATFORM(WIN)
+    // Sites that are not known to track keep what they stored, however long ago they were used.
+    auto firstPartyWebsiteDataRemovalMode = WebCore::FirstPartyWebsiteDataRemovalMode::None;
+#else
     auto firstPartyWebsiteDataRemovalMode = WebCore::FirstPartyWebsiteDataRemovalMode::AllButCookies;
+#endif
     WebCore::RegistrableDomain standaloneApplicationDomain;
     HashSet<WebCore::RegistrableDomain> appBoundDomains;
 #if ENABLE(APP_BOUND_DOMAINS)

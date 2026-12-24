@@ -467,7 +467,18 @@ static bool openFolderToNetworkProcess(const wchar_t* path)
         return false;
     if (!hasAllowEntry(sid, path, access) && !grantAccess(sid, path, access, SUB_CONTAINERS_AND_OBJECTS_INHERIT))
         return false;
-    return hasLowIntegrityLabel(path) || lowerIntegrityLabel(path);
+    if (hasLowIntegrityLabel(path) || lowerIntegrityLabel(path))
+        return true;
+    // A label takes the right to change the owner, which a user's folder outside of the profile (application
+    // data moved to another drive) does not give its owner. The owner may grant it.
+    HANDLE processToken;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &processToken))
+        return false;
+    auto ownToken = Win32Handle::adopt(processToken);
+    auto user = tokenInformation(ownToken.get(), TokenUser);
+    if (user.isEmpty())
+        return false;
+    return grantAccess(reinterpret_cast<TOKEN_USER*>(user.mutableSpan().data())->User.Sid, path, WRITE_OWNER, SUB_CONTAINERS_AND_OBJECTS_INHERIT) && lowerIntegrityLabel(path);
 }
 
 static std::wstring wideString(const String& string)

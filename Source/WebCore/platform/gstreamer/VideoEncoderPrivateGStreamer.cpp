@@ -723,7 +723,12 @@ static void webkit_video_encoder_class_init(WebKitVideoEncoderClass* klass)
         }, [](GstElement* encoder, LatencyMode mode) {
             switch (mode) {
             case REALTIME_LATENCY_MODE:
+#if OS(ANDROID)
+                // Apps have no preset files. The speed is the one libwebrtc takes for phones.
+                g_object_set(encoder, "deadline", G_GINT64_CONSTANT(1), "cpu-used", -8, "lag-in-frames", 0, "threads", 2, nullptr);
+#else
                 gst_preset_load_preset(GST_PRESET(encoder), "Profile Realtime");
+#endif
                 break;
             case QUALITY_LATENCY_MODE:
                 g_object_set(encoder, "threads", NUMBER_OF_THREADS, "cpu-used", NUMBER_OF_THREADS, "deadline", 0, "lag-in-frames", 25, nullptr);

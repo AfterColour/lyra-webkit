@@ -2646,6 +2646,14 @@ FindOverlayInUIProcessEnabled:
   condition: PLATFORM(MAC)
   defaultValue: false
 
+FingerprintingProtectionsEnabled:
+  type: bool
+  status: internal
+  humanReadableName: "Fingerprinting Protections"
+  humanReadableDescription: "Add noise to what pages read back from canvases and audio, hide the size of the screen, and ask sites not to sell or share data"
+  webKitLegacyExposed: false
+  defaultValue: false
+
 FixedFontFamily:
   type: String
   status: embedder

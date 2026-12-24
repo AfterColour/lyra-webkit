@@ -401,6 +401,11 @@ static void addParametersShared(const LocalFrame* frame, NetworkResourceLoadPara
         parameters.isClearSiteDataHeaderEnabled = document->settings().clearSiteDataHTTPHeaderEnabled();
         parameters.isClearSiteDataExecutionContextEnabled = document->settings().clearSiteDataExecutionContextsSupportEnabled();
         parameters.globalPrivacyControlEnabled = document->settings().globalPrivacyControlEnabled().value_or(false);
+#if PLATFORM(GTK) || PLATFORM(WPE)
+        // A navigation is requested by the document before it, which can have been loaded without the policy.
+        if (isMainFrameNavigation)
+            parameters.globalPrivacyControlEnabled = document->settings().fingerprintingProtectionsEnabled();
+#endif
         parameters.clientAddressSpace = document->ipAddressSpace();
         parameters.clientIsSecureContext = document->isSecureContext();
         if (document->settings().localNetworkAccessEnabled()) {

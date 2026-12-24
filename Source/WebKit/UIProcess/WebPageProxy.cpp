@@ -12829,6 +12829,15 @@ void WebPageProxy::decidePolicyForNavigationAction(Ref<WebProcessProxy>&& proces
 
 void WebPageProxy::adjustAdvancedPrivacyProtectionsIfNeeded(API::WebsitePolicies& policies, const URL& destinationURL)
 {
+#if PLATFORM(GTK) || PLATFORM(WPE)
+    // The policies may be those of the view, which its navigations share, so this also takes back what an earlier one set.
+    bool protectFromFingerprinting = protect(preferences())->fingerprintingProtectionsEnabled();
+    auto fingerprintingPolicies = policies.advancedPrivacyProtections();
+    fingerprintingPolicies.set(AdvancedPrivacyProtections::FingerprintingProtections, protectFromFingerprinting);
+    policies.setAdvancedPrivacyProtections(fingerprintingPolicies);
+    policies.setGlobalPrivacyControlEnabled(protectFromFingerprinting);
+#endif
+
     if (!protect(websiteDataStore())->trackingPreventionEnabled())
         return;
 

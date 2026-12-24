@@ -44,6 +44,7 @@
 #include "TextRun.h"
 #include <algorithm>
 #include <unicode/utf16.h>
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Ref.h>
@@ -75,9 +76,9 @@ public:
         return adoptRef(*new RenderedFont(WTF::move(metadata)));
     }
 
-    const InspectorFontMetadata& metadata() const { return m_metadata; }
+    const InspectorFontMetadata& metadata() const LIFETIME_BOUND { return m_metadata; }
 
-    const CharacterSet& characters() const { return m_characters; }
+    const CharacterSet& characters() const LIFETIME_BOUND { return m_characters; }
     void addCharacter(char32_t character) { m_characters.add(character); }
 
 private:
@@ -119,7 +120,7 @@ static Ref<Inspector::Protocol::CSS::Font> buildObjectForFont(const InspectorFon
         result->setUrl(metadata.url);
 
     auto variationAxes = JSON::ArrayOf<Inspector::Protocol::CSS::FontVariationAxis>::create();
-    for (const auto& variationAxis : metadata.variationAxes) {
+    for (const auto& variationAxis : borrow(metadata.variationAxes)) {
         auto axis = Inspector::Protocol::CSS::FontVariationAxis::create()
             .setTag(variationAxis.tag())
             .setMinimumValue(variationAxis.minimumValue())
@@ -154,7 +155,7 @@ static RefPtr<JSON::ArrayOf<Inspector::Protocol::CSS::CharacterRange>> buildChar
     Vector<char32_t> sortedCharacters(ReserveCapacityTag { }, characters.size());
     for (auto character : characters)
         sortedCharacters.append(character);
-    std::sort(sortedCharacters.begin(), sortedCharacters.end());
+    std::ranges::sort(borrow(sortedCharacters).get());
     if (sortedCharacters.isEmpty())
         return nullptr;
 
@@ -189,7 +190,7 @@ static RefPtr<JSON::ArrayOf<Inspector::Protocol::CSS::Font>> buildRenderedFonts(
         return nullptr;
 
     auto result = JSON::ArrayOf<Inspector::Protocol::CSS::Font>::create();
-    for (const auto& renderedFont : renderedFonts) {
+    for (const auto& renderedFont : borrow(renderedFonts)) {
         auto protocolFont = buildObjectForFont(renderedFont->metadata());
 
         if (auto characterRanges = buildCharacterRanges(renderedFont->characters()))
@@ -204,7 +205,7 @@ class InspectorFontUsageRecorder final : public GraphicsContext {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(InspectorFontUsageRecorder);
 public:
     const RenderedFonts& renderedFonts() const { return m_renderedFonts; }
-    const CharacterSet& missingCharacters() const { return m_missingCharacters; }
+    const CharacterSet& missingCharacters() const LIFETIME_BOUND { return m_missingCharacters; }
 
 private:
     Ref<RenderedFont> ensureRenderedFont(const Font& font)
@@ -227,33 +228,19 @@ private:
         return m_renderedFonts.add(font, renderedFont.releaseNonNull()).iterator->value.copyRef();
     }
 
-    FloatSize recordFontUsage(const FontCascade& font, const TextRun& run, const FloatPoint& point, unsigned from, std::optional<unsigned> to, FontCascade::CustomFontNotReadyAction customFontNotReadyAction)
-    {
-        unsigned destination = to.value_or(run.length());
-        auto glyphBuffer = font.layoutText(font.codePath(run, from, to), run, from, destination).glyphBuffer;
-        glyphBuffer.flatten();
+    bool drawsText() const final { return true; }
 
-        recordFontUsage(run, glyphBuffer, from, destination, customFontNotReadyAction);
-
-        if (glyphBuffer.isEmpty())
-            return { };
-
-        FloatPoint startPoint = point + WebCore::size(glyphBuffer.initialAdvance());
-        font.drawGlyphBuffer(*this, glyphBuffer, startPoint, customFontNotReadyAction);
-        return startPoint - point;
-    }
-
-    void recordFontUsage(const TextRun& run, const GlyphBuffer& glyphBuffer, unsigned from, unsigned to, FontCascade::CustomFontNotReadyAction customFontNotReadyAction)
+    void willDrawGlyphsForText(StringView text, const GlyphBuffer& glyphBuffer, unsigned from, unsigned to, bool usesFallbackForFontsNotReady) final
     {
         if (from >= to)
             return;
 
         Vector<unsigned> glyphIndexes(ReserveCapacityTag { }, glyphBuffer.size());
         for (unsigned i = 0; i < glyphBuffer.size(); ++i) {
-            if (auto offset = glyphBuffer.checkedStringOffsetAt(i, run.length()); offset && unsignedCast(*offset) < to)
+            if (auto offset = glyphBuffer.checkedStringOffsetAt(i, text.length()); offset && unsignedCast(*offset) < to)
                 glyphIndexes.append(i);
         }
-        std::sort(glyphIndexes.begin(), glyphIndexes.end(), [&](unsigned a, unsigned b) {
+        std::ranges::sort(borrow(glyphIndexes).get(), [&](unsigned a, unsigned b) {
             return glyphBuffer.uncheckedStringOffsetAt(a) < glyphBuffer.uncheckedStringOffsetAt(b);
         });
 
@@ -282,7 +269,7 @@ private:
                 unsigned glyphIndex = glyphIndexes[i];
 
                 Ref font = glyphBuffer.fontAt(glyphIndex);
-                if (font->isInterstitial() && font->visibility() != Font::Visibility::Visible && customFontNotReadyAction != FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady)
+                if (font->isInterstitial() && font->visibility() != Font::Visibility::Visible && !usesFallbackForFontsNotReady)
                     continue;
 
                 auto glyph = glyphBuffer.glyphAt(glyphIndex);
@@ -296,18 +283,18 @@ private:
                 if (U_IS_SURROGATE(character))
                     character = replacementCharacter;
 
-                for (const auto& font : renderedFonts)
+                for (const auto& font : borrow(renderedFonts))
                     ensureRenderedFont(font)->addCharacter(character);
 
                 if (isMissing)
                     m_missingCharacters.add(character);
             };
 
-            if (run.is8Bit()) {
+            if (text.is8Bit()) {
                 for (unsigned offset = clusterStart; offset < clusterEnd; ++offset)
-                    collectCharacter(run.span8()[offset]);
+                    collectCharacter(text.span8()[offset]);
             } else {
-                auto characters = run.span16();
+                auto characters = text.span16();
                 for (size_t offset = clusterStart; offset < clusterEnd;) {
                     char32_t character;
                     U16_NEXT(characters, offset, clusterEnd, character);
@@ -373,21 +360,8 @@ private:
 
     void drawRaisedEllipse(const FloatRect&, const Color&, const Color&) final { }
 
-    FloatSize drawText(const FontCascade& font, const TextRun& run, const FloatPoint& point, unsigned from = 0, std::optional<unsigned> to = std::nullopt) final
-    {
-        return recordFontUsage(font, run, point, from, to, FontCascade::CustomFontNotReadyAction::DoNotPaintIfFontNotReady);
-    }
-
     void drawGlyphs(const Font&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode) final { }
     void drawDisplayList(const DisplayList::DisplayList&, ControlFactory&) final { }
-
-    void drawEmphasisMarks(const FontCascade&, const TextRun&, const AtomString&, const FloatPoint&, unsigned = 0, std::optional<unsigned> = std::nullopt) final { }
-    void drawBidiText(const FontCascade& font, const TextRun& run, const FloatPoint& point, FontCascade::CustomFontNotReadyAction customFontNotReadyAction = FontCascade::CustomFontNotReadyAction::DoNotPaintIfFontNotReady) final
-    {
-        auto currentPoint = point;
-        for (auto& subrun : visuallyOrderedSubruns(run))
-            currentPoint.move(recordFontUsage(font, subrun, currentPoint, 0, std::nullopt, customFontNotReadyAction));
-    }
 
     void drawDotsForDocumentMarker(const FloatRect&, DocumentMarkerLineStyle) final { }
 

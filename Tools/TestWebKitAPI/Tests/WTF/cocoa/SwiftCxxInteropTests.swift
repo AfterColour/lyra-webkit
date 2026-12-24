@@ -811,4 +811,68 @@ struct SwiftCxxInteropTests {
     }
 }
 
+// MARK: - WTF::String conversions
+
+struct WTFStringConversionTests {
+    @Test(arguments: ["", "hello", "caf\u{E9}", "\u{1F389} party", "a\0b"])
+    func convertsToAndFromSwiftString(_ string: Swift.String) throws {
+        let converted = WTF.String(string)
+
+        #expect(!converted.isNull())
+        #expect(Int(converted.length()) == string.utf16.count)
+        #expect(Swift.String(converted) == string)
+        #expect(try Swift.String(strict: converted) == string)
+    }
+
+    @Test
+    func nullStringConvertsToNil() throws {
+        #expect(Swift.String(WTF.String()) == nil)
+        #expect(try Swift.String(strict: WTF.String()) == nil)
+    }
+
+    @Test
+    func unpairedSurrogateBecomesReplacementCharacter() {
+        // A Swift string can't hold an unpaired surrogate, so make the WTF string from an NSString.
+        let string = WTF.String(unsafe NSString(characters: [0xD800, 0x61], length: 2) as CFString)
+
+        #expect(Swift.String(string) == "\u{FFFD}a")
+    }
+
+    @Test
+    func strictConversionThrowsForUnpairedSurrogate() {
+        let string = WTF.String(unsafe NSString(characters: [0xD800], length: 1) as CFString)
+
+        #expect(throws: WTF.UTF8ConversionError.Invalid) {
+            try Swift.String(strict: string)
+        }
+    }
+
+    @Test
+    func initializesFromStringLiteral() {
+        let string: WTF.String = "caf\u{E9}"
+
+        #expect(Swift.String(string) == "caf\u{E9}")
+    }
+
+    @Test
+    func initializesFromNilLiteral() {
+        let string: WTF.String = nil
+
+        #expect(string.isNull())
+    }
+
+    #if compiler(>=6.5) && (HAVE_SWIFT_STDLIB_6_2 || !WTF_PLATFORM_COCOA)
+    @Test(arguments: ["", "hello", "caf\u{E9}", "\u{1F389} party", "a\0b"])
+    func createsStringImplFromSwiftString(_ string: Swift.String) {
+        let impl = WTF.StringImpl(string)
+        // Read before a closure captures impl, which adds a reference.
+        let refCount = impl.refCount()
+
+        #expect(impl.isStatic() || refCount == 1)
+        #expect(Int(impl.length()) == string.utf16.count)
+        #expect(Swift.String(WTF.String(impl)) == string)
+    }
+    #endif
+}
+
 #endif // compiler(>=6.4)

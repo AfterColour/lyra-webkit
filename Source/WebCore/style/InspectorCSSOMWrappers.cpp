@@ -92,18 +92,18 @@ void InspectorCSSOMWrappers::collect(ListType* listType)
             collect(uncheckedDowncast<CSSStartingStyleRule>(cssRule.get()));
             break;
         case StyleRuleType::Style:
-            m_styleRuleToCSSOMWrapperMap.add(&uncheckedDowncast<CSSStyleRule>(*cssRule).styleRule(), uncheckedDowncast<CSSStyleRule>(*cssRule));
+            m_styleRuleToCSSOMWrapperMap.add(uncheckedDowncast<CSSStyleRule>(*cssRule).styleRule(), uncheckedDowncast<CSSStyleRule>(*cssRule));
 
             // Eagerly collect rules nested in this style rule.
             collect(uncheckedDowncast<CSSStyleRule>(cssRule.get()));
             break;
         case StyleRuleType::NestedDeclarations: {
             auto& nestedDecl = uncheckedDowncast<CSSNestedDeclarations>(*cssRule);
-            m_nestedDeclarationsRuleToCSSOMWrapperMap.add(&nestedDecl.nestedDeclarationsRule(), nestedDecl);
+            m_nestedDeclarationsRuleToCSSOMWrapperMap.add(nestedDecl.nestedDeclarationsRule(), nestedDecl);
             break;
         }
         case StyleRuleType::Keyframes:
-            m_keyframesRuleToCSSOMWrapperMap.add(&uncheckedDowncast<CSSKeyframesRule>(*cssRule).keyframesRule(), uncheckedDowncast<CSSKeyframesRule>(*cssRule));
+            m_keyframesRuleToCSSOMWrapperMap.add(uncheckedDowncast<CSSKeyframesRule>(*cssRule).keyframesRule(), uncheckedDowncast<CSSKeyframesRule>(*cssRule));
             break;
         default:
             break;
@@ -122,13 +122,13 @@ void InspectorCSSOMWrappers::collectFromStyleSheetContents(StyleSheetContents* s
 
 void InspectorCSSOMWrappers::collectFromStyleSheets(const Vector<Ref<CSSStyleSheet>>& sheets)
 {
-    for (auto& sheet : sheets)
+    for (Ref sheet : sheets)
         collect(sheet.ptr());
 }
 
 void InspectorCSSOMWrappers::maybeCollectFromStyleSheets(const Vector<Ref<CSSStyleSheet>>& sheets)
 {
-    for (auto& sheet : sheets) {
+    for (Ref sheet : sheets) {
         if (!m_styleSheetCSSOMWrapperSet.contains(sheet)) {
             m_styleSheetCSSOMWrapperSet.add(sheet.copyRef());
             collect(sheet.ptr());

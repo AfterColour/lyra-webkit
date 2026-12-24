@@ -38,6 +38,8 @@ list(APPEND WebKit_SOURCES
 
     NetworkProcess/Classifier/WebResourceLoadStatisticsStore.cpp
 
+    Platform/Module.cpp
+
     Platform/IPC/unix/ArgumentCodersUnix.cpp
     Platform/IPC/unix/ConnectionUnix.cpp
     Platform/IPC/unix/IPCSemaphoreUnix.cpp
@@ -67,7 +69,7 @@ list(APPEND WebKit_SOURCES
 
     UIProcess/API/C/playstation/WKContextConfigurationPlayStation.cpp
     UIProcess/API/C/playstation/WKPagePrivatePlayStation.cpp
-    UIProcess/API/C/playstation/WKRunloop.cpp
+    UIProcess/API/C/playstation/WKRunLoop.cpp
     UIProcess/API/C/playstation/WKView.cpp
 
     UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp
@@ -174,7 +176,7 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
 
     UIProcess/API/C/playstation/WKContextConfigurationPlayStation.h
     UIProcess/API/C/playstation/WKPagePrivatePlayStation.h
-    UIProcess/API/C/playstation/WKRunloop.h
+    UIProcess/API/C/playstation/WKRunLoop.h
     UIProcess/API/C/playstation/WKView.h
     UIProcess/API/C/playstation/WKViewClient.h
 )

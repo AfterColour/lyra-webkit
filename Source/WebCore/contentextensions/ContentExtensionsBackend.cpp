@@ -50,6 +50,7 @@
 #include "Settings.h"
 #include "UserContentController.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
@@ -156,7 +157,7 @@ auto ContentExtensionsBackend::actionsFromContentRuleList(const ContentExtension
 
         // ...and iterate in reverse order to properly deal with IgnorePreviousRules.
         for (auto i = actionsStruct.actions.size(); i; i--) {
-            auto action = actionsStruct.actions[i - 1];
+            auto action = copy(actionsStruct.actions[i - 1]);
             if (std::holds_alternative<IgnorePreviousRulesAction>(action.data())) {
                 actionsStruct.sawIgnorePreviousRules = true;
                 actionsStruct.actions.removeAt(0, i);
@@ -200,7 +201,7 @@ auto ContentExtensionsBackend::actionsForResourceLoad(const ResourceLoadInfo& re
 void ContentExtensionsBackend::forEach(NOESCAPE const Function<void(const String&, ContentExtension&)>& apply) const
 {
     for (auto& pair : m_contentExtensions)
-        apply(pair.key, pair.value);
+        apply(pair.key, protect(pair.value));
 }
 
 StyleSheetContents* ContentExtensionsBackend::globalDisplayNoneStyleSheet(const String& identifier) const
@@ -224,10 +225,10 @@ std::optional<String> customTrackerBlockingMessageForConsole(const ContentRuleLi
 
     auto trackerBlockingMessage = "Blocked connection to known tracker"_s;
     if (!requestURL.isEmpty() && !documentURL.isEmpty())
-        return makeString(trackerBlockingMessage, ' ', requestURL.string(), " in frame displaying "_s, documentURL.string());
+        return makeString(trackerBlockingMessage, ' ', protect(requestURL.string()), " in frame displaying "_s, protect(documentURL.string()));
 
     if (!requestURL.isEmpty())
-        return makeString(trackerBlockingMessage, ' ', requestURL.string());
+        return makeString(trackerBlockingMessage, ' ', protect(requestURL.string()));
 
     return trackerBlockingMessage;
 #else
@@ -245,7 +246,7 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
     URL frameURL;
     bool mainFrameContext = false;
     RequestMethod requestMethod = readRequestMethod(initiatingDocumentLoader.request().httpMethod()).value_or(RequestMethod::None);
-    auto requestId = WTF::UUID::createVersion4Weak().toString();
+    String requestId = WTF::UUID::createVersion4Weak().toString();
     double frameId;
     double parentFrameId;
 
@@ -275,10 +276,10 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
     if (page.httpsUpgradeEnabled())
         makeSecureIfNecessary(results, url, redirectFrom);
     results.results.reserveInitialCapacity(actions.size());
-    for (const auto& actionsFromContentRuleList : actions) {
+    for (const auto& actionsFromContentRuleList : borrow(actions)) {
         const String& contentRuleListIdentifier = actionsFromContentRuleList.contentRuleListIdentifier;
         ContentRuleListResults::Result result;
-        for (const auto& action : actionsFromContentRuleList.actions) {
+        for (const auto& action : borrow(actionsFromContentRuleList.actions)) {
             WTF::switchOn(action.data(), [&](const BlockLoadAction&) {
                 if (results.summary.redirected)
                     return;
@@ -316,7 +317,8 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
 
                 // Only the highest priority redirect applies, but same-priority redirects that only remove query parameters compose.
                 if (results.summary.redirected) {
-                    auto& [winningAction, winningBaseURL] = results.summary.redirectActions.first();
+                    Borrow redirectActions { results.summary.redirectActions };
+                    auto& [winningAction, winningBaseURL] = redirectActions->first();
                     if (redirectAction.priority != winningAction.priority || winningBaseURL != extensionBaseURL || !redirectAction.onlyRemovesQueryParameters() || !winningAction.onlyRemovesQueryParameters())
                         return;
                 }
@@ -373,7 +375,7 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
         if (results.summary.madeHTTPS) {
             ASSERT(url.protocolIs("http"_s) || url.protocolIs("ws"_s));
             String newProtocol = url.protocolIs("http"_s) ? "https"_s : "wss"_s;
-            currentDocument->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Info, makeString("Promoted URL from "_s, url.string(), " to "_s, newProtocol));
+            currentDocument->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Info, makeString("Promoted URL from "_s, protect(url.string()), " to "_s, newProtocol));
         }
 
         if (results.shouldBlock()) {
@@ -381,7 +383,7 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
             if (auto message = customTrackerBlockingMessageForConsole(results, url, mainDocumentURL))
                 consoleMessage = WTF::move(*message);
             else
-                consoleMessage = makeString("Content blocker prevented frame displaying "_s, mainDocumentURL.string(), " from loading a resource from "_s, url.string());
+                consoleMessage = makeString("Content blocker prevented frame displaying "_s, protect(mainDocumentURL.string()), " from loading a resource from "_s, protect(url.string()));
             currentDocument->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Info, WTF::move(consoleMessage));
 
             // Quirk for content-blocker interference with Google's anti-flicker optimization (rdar://problem/45968770).
@@ -406,8 +408,8 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForPingL
 
     ContentRuleListResults results;
     makeSecureIfNecessary(results, url);
-    for (const auto& actionsFromContentRuleList : actions) {
-        for (const auto& action : actionsFromContentRuleList.actions) {
+    for (const auto& actionsFromContentRuleList : borrow(actions)) {
+        for (const auto& action : borrow(actionsFromContentRuleList.actions)) {
             WTF::visit(WTF::makeVisitor([&](const BlockLoadAction&) {
                 results.summary.blockedLoad = true;
             }, [&](const BlockCookiesAction&) {
@@ -469,7 +471,7 @@ void applyResultsToRequestIfCrossOriginRedirect(ContentRuleListResults&& results
         return;
 
     URL url = request.url();
-    for (auto& pair : results.summary.redirectActions)
+    for (auto& pair : borrow(results.summary.redirectActions))
         pair.first.modifyURL(url, pair.second);
 
     if (RegistrableDomain { request.url() } == RegistrableDomain { url })
@@ -491,11 +493,11 @@ void applyResultsToRequest(ContentRuleListResults&& results, Page* page, Resourc
     std::ranges::sort(results.summary.modifyHeadersActions, std::ranges::greater { }, &ModifyHeadersAction::priority);
 
     HashMap<String, ModifyHeadersAction::ModifyHeadersOperationType> headerNameToFirstOperationApplied;
-    for (auto& action : results.summary.modifyHeadersActions)
+    for (auto& action : borrow(results.summary.modifyHeadersActions))
         action.applyToRequest(request, headerNameToFirstOperationApplied);
 
     if (redirectURL.isEmpty()) {
-        for (auto& pair : results.summary.redirectActions)
+        for (auto& pair : borrow(results.summary.redirectActions))
             pair.first.applyToRequest(request, pair.second);
     } else
         request.setURL(URL { redirectURL });

@@ -31,6 +31,7 @@ JSApplePayCouponCodeUpdate.cpp
 JSApplePayDateComponents.cpp
 JSApplePayDateComponentsRange.cpp
 JSApplePayDeferredPaymentRequest.cpp
+JSApplePayDelegateSessionUpdate.cpp
 JSApplePayDisbursementRequest.cpp
 JSApplePayDetailsUpdateBase.cpp
 JSApplePayError.cpp
@@ -225,8 +226,7 @@ loader/cocoa/PrivateClickMeasurementCocoa.mm @nonARC
 loader/cocoa/ResourceLoaderCocoa.mm @nonARC
 loader/cocoa/SubresourceLoaderCocoa.mm @nonARC
 loader/images/cocoa/ImageAdapterCocoa.mm @nonARC
-loader/images/pdf/PDFDocumentImage.cpp
-loader/images/pdf/mac/PDFDocumentImageMac.mm @nonARC
+loader/images/pdf/PDFDocumentImage.mm @nonARC
 loader/ios/LegacyPreviewLoader.mm @nonARC
 page/CaptionUserPreferencesMediaAF.cpp
 page/cocoa/CaptionUserPreferencesMediaAFCocoa.mm @nonARC
@@ -307,6 +307,7 @@ platform/cf/MediaAccessibilitySoftLink.cpp
 platform/cf/RunLoopObserverCF.cpp
 platform/cf/SharedBufferCF.cpp
 platform/cocoa/AppleVisualEffect.cpp
+platform/cocoa/CFDataSegment.mm @nonARC
 platform/cocoa/ContentFilterUnblockHandlerCocoa.mm @nonARC @no-unify-when(bundle<=8)
 platform/cocoa/CoreLocationGeolocationProvider.mm @nonARC
 platform/cocoa/CoreVideoSoftLink.cpp
@@ -320,6 +321,7 @@ platform/cocoa/LoggingCocoa.mm @nonARC
 platform/cocoa/LowPowerModeNotifier.mm @nonARC
 platform/cocoa/MIMETypeRegistryCocoa.mm @nonARC
 platform/cocoa/MediaUtilities.cpp
+platform/cocoa/MediaPlayerSoftLink.mm @nonARC
 platform/cocoa/MediaRemoteSoftLink.mm @nonARC
 platform/cocoa/NetworkExtensionContentFilter.mm @nonARC
 platform/cocoa/NSURLUtilities.mm @nonARC
@@ -370,6 +372,7 @@ platform/gamepad/mac/LogitechGamepad.cpp
 platform/gamepad/mac/MultiGamepadProvider.mm @nonARC
 platform/gamepad/mac/StadiaHIDGamepad.cpp
 platform/graphics/MediaPlaybackTargetPicker.cpp
+platform/graphics/MediaPlayerPrivateWirelessPlayback.mm @nonARC
 platform/graphics/avfoundation/AVTrackPrivateAVFObjCImpl.mm @nonARC @no-unify-when(bundle<=8)
 platform/graphics/avfoundation/AudioSourceProviderAVFObjC.mm @nonARC @no-unify-when(bundle<=8)
 platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm @nonARC
@@ -421,6 +424,7 @@ platform/graphics/ca/PlatformCALayer.mm @nonARC
 platform/graphics/ca/TileController.mm @nonARC
 platform/graphics/ca/TileCoverageMap.cpp
 platform/graphics/ca/TileGrid.cpp
+platform/graphics/ca/TilePaintQueue.cpp
 platform/graphics/ca/TransformationMatrixCA.cpp
 platform/graphics/ca/cocoa/GraphicsLayerAsyncContentsDisplayDelegateCocoa.mm @nonARC
 platform/graphics/ca/cocoa/PlatformCAAnimationCocoa.mm @nonARC
@@ -502,7 +506,7 @@ platform/graphics/cocoa/TextTrackRepresentationCocoa.mm @nonARC
 platform/graphics/cocoa/TransformationMatrixCocoa.cpp
 platform/graphics/cocoa/UnrealizedCoreTextFont.cpp
 platform/graphics/cocoa/VP9UtilitiesCocoa.mm @nonARC @no-unify // Includes libwebrtc headers with macro pollution.
-platform/graphics/cocoa/VideoTargetFactory.mm @nonARC @no-unify-when(bundle<=8)
+platform/graphics/cocoa/VideoTargetCocoa.mm @nonARC @no-unify // Includes WebCore-Swift.h.
 platform/graphics/cocoa/WebActionDisablingCALayerDelegate.mm @nonARC
 platform/graphics/cocoa/WebCoreCALayerExtras.mm @nonARC
 platform/graphics/cocoa/WebCoreDecompressionSession.mm @nonARC
@@ -512,14 +516,14 @@ platform/graphics/cocoa/VideoTrackPrivateWebM.cpp
 platform/graphics/cocoa/WebLayer.mm @nonARC
 platform/graphics/cocoa/controls/ApplePayButtonCocoa.mm @nonARC
 platform/graphics/cocoa/controls/ControlFactoryCocoa.mm @nonARC
-platform/graphics/coretext/ComplexTextControllerCoreText.mm @nonARC
 platform/graphics/coretext/DrawGlyphsRecorder.cpp
-platform/graphics/coretext/FontCascadeCoreText.cpp @header:RenderStyleGetters
 platform/graphics/coretext/FontCoreText.cpp
 platform/graphics/coretext/FontCustomPlatformDataCoreText.cpp
 platform/graphics/coretext/FontPlatformDataCoreText.cpp
 platform/graphics/coretext/GlyphPageCoreText.cpp
 platform/graphics/coretext/SimpleFontDataCoreText.cpp
+platform/graphics/coretext/TextMatrixCoreText.cpp
+platform/graphics/coretext/TextShaperCoreText.mm @nonARC
 platform/graphics/cv/CVUtilities.mm @nonARC
 platform/graphics/cv/ImageTransferSessionVT.mm @nonARC
 platform/graphics/cv/PixelBufferConformerCV.cpp
@@ -579,6 +583,7 @@ platform/graphics/mac/controls/TextFieldMac.mm @nonARC
 platform/graphics/mac/controls/ToggleButtonMac.mm @nonARC
 platform/graphics/mac/controls/WebControlView.mm @nonARC
 platform/graphics/opentype/OpenTypeCG.cpp
+platform/graphics/re/DynamicContentScalingCommandsContext.mm @nonARC
 platform/graphics/re/DynamicContentScalingResourceCache.mm @nonARC
 platform/image-decoders/avif/AVIFImageDecoder.cpp
 platform/image-decoders/avif/AVIFImageReader.cpp
@@ -604,6 +609,7 @@ platform/ios/PlatformPasteboardIOS.mm @nonARC
 platform/ios/PlatformScreenIOS.mm @nonARC
 platform/ios/PlaybackSessionInterfaceTVOS.cpp
 platform/ios/PreviewConverterIOS.mm @nonARC
+platform/ios/PreviewConverterMethodOverrides.mm @nonARC
 platform/ios/QuickLook.mm @nonARC
 platform/ios/ScrollAnimatorIOS.mm @nonARC
 platform/ios/ScrollViewIOS.mm @nonARC
@@ -666,7 +672,6 @@ platform/mac/UserAgentMac.mm @nonARC
 platform/mac/ValidationBubbleMac.mm @nonARC
 platform/mac/VideoPresentationInterfaceMac.mm @nonARC
 platform/mac/WebCoreFullScreenPlaceholderView.mm @nonARC
-platform/mac/WebCoreFullScreenWarningView.mm @nonARC
 platform/mac/WebCoreFullScreenWindow.mm @nonARC
 platform/mac/WebCoreNSFontManagerExtras.mm @nonARC
 platform/mac/WebPlaybackControlsManager.mm @nonARC
@@ -691,6 +696,7 @@ platform/mediastream/cocoa/IncomingAudioMediaStreamTrackRendererUnit.cpp
 platform/mediastream/cocoa/MediaStreamTrackAudioSourceProviderCocoa.cpp
 platform/mediastream/cocoa/MockAudioCaptureUnit.mm @nonARC
 platform/mediastream/cocoa/MockRealtimeVideoSourceCocoa.mm @nonARC
+platform/mediastream/cocoa/MockScreenCaptureKit.mm @nonARC
 platform/mediastream/cocoa/RealtimeIncomingAudioSourceCocoa.cpp
 platform/mediastream/cocoa/RealtimeIncomingVideoSourceCocoa.mm @nonARC
 platform/mediastream/cocoa/RealtimeMediaSourceCenterCocoa.cpp
@@ -751,6 +757,7 @@ platform/video-codecs/cocoa/GPUVideoDecoder.mm @nonARC
 platform/video-codecs/cocoa/GPUVideoDecoderVTB.mm @nonARC
 platform/xr/cocoa/PlatformXRPose.cpp
 rendering/AttachmentLayout.mm @nonARC
+rendering/cocoa/LocalizedDateWidthCache.mm @nonARC
 rendering/cocoa/RenderThemeCocoa.mm @nonARC
 rendering/ios/RenderThemeIOS.mm @nonARC
 rendering/mac/RenderThemeMac.mm @nonARC

@@ -63,11 +63,11 @@
     if (!webView)
         return NO;
 
-    RefPtr webFrameProxy = WebKit::WebFrameProxy::webFrame(_frameHandle->_frameHandle->frameID());
+    RefPtr webFrameProxy = WebKit::WebFrameProxy::webFrame([_frameHandle _frameHandle].frameID());
     if (!webFrameProxy)
         return NO;
 
-    webFrameProxy->loadURL(URL { _urlString });
+    webFrameProxy->loadURL(URL { _urlString.impl() });
     return YES;
 }
 

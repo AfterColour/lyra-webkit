@@ -80,7 +80,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SQLStatement);
 
 SQLStatement::SQLStatement(Database& database, const String& statement, Vector<SQLValue>&& arguments, RefPtr<SQLStatementCallback>&& callback, RefPtr<SQLStatementErrorCallback>&& errorCallback, int permissions)
-    : m_statement(statement.isolatedCopy())
+    : m_statement(statement)
     , m_arguments(WTF::move(arguments))
     , m_statementCallbackWrapper(WTF::move(callback), &database.document())
     , m_statementErrorCallbackWrapper(WTF::move(errorCallback), &database.document())
@@ -118,7 +118,7 @@ bool SQLStatement::execute(Database& db)
 
     auto statement = database->prepareStatementSlow(m_statement);
     if (!statement) {
-        LOG(StorageAPI, "Unable to verify correctness of statement %s - error %i (%s)", makeUTF8CString(m_statement), database->lastError(), database->lastErrorMsg());
+        LOG(StorageAPI, "Unable to verify correctness of statement %s - error %i (%s)", m_statement, database->lastError(), database->lastErrorMsg());
         if (database->lastError() == SQLITE_INTERRUPT)
             m_error = SQLError::create(SQLError::DATABASE_ERR, "could not prepare statement"_s, database->lastError(), "interrupted"_s);
         else
@@ -142,7 +142,7 @@ bool SQLStatement::execute(Database& db)
         }
 
         if (result != SQLITE_OK) {
-            LOG(StorageAPI, "Failed to bind value index %i to statement for query '%s'", i + 1, makeUTF8CString(m_statement));
+            LOG(StorageAPI, "Failed to bind value index %i to statement for query '%s'", i + 1, m_statement);
             m_error = SQLError::create(SQLError::DATABASE_ERR, "could not bind value"_s, result, database->lastErrorMsg());
             return false;
         }

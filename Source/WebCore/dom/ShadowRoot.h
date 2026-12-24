@@ -160,14 +160,15 @@ public:
         return m_referenceTarget.isNull() ? nullptr : getElementById(m_referenceTarget);
     }
 
+    void beginParsingChildren() { clearIsParsingChildrenFinished(); }
+    void finishParsingChildren();
+
 private:
     ShadowRoot(Document&, ShadowRootMode, SlotAssignmentMode, ShadowRootDelegatesFocus, Clonable, ShadowRootSerializable, ShadowRootAvailableToElementInternals, RefPtr<CustomElementRegistry>&&, ShadowRootKeepsCustomElementRegistryNull, const AtomString& referenceTarget);
     ShadowRoot(Document&, std::unique_ptr<SlotAssignment>&&);
 
     Node::NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
     void removingSteps(RemovalType, ContainerNode& insertionPoint) override;
-
-    void childrenChanged(const ChildChange&) override;
 
     ExceptionOr<void> replaceChildrenWithMarkup(const String&, OptionSet<ParserContentPolicy>);
 

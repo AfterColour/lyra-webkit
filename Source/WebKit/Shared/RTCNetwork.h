@@ -27,6 +27,7 @@
 
 #if USE(LIBWEBRTC)
 
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/LibWebRTCMacros.h>
 #include <optional>
 #include <wtf/Forward.h>
@@ -58,15 +59,14 @@ struct IPAddress {
     struct UnspecifiedFamily { };
 
     IPAddress() = default;
-    explicit IPAddress(const webrtc::IPAddress&);
-    explicit IPAddress(const struct sockaddr&);
+    WEBKIT_SHARED_EXPORT explicit IPAddress(const webrtc::IPAddress&);
+    WEBKIT_SHARED_EXPORT explicit IPAddress(const struct sockaddr&);
     explicit IPAddress(Variant<UnspecifiedFamily, uint32_t, std::array<uint32_t, 4>> value)
         : value(value)
     {
     }
 
-    IPAddress isolatedCopy() const { return *this; }
-    webrtc::IPAddress rtcAddress() const;
+    WEBKIT_SHARED_EXPORT webrtc::IPAddress rtcAddress() const;
 
     bool isUnspecified() const { return std::holds_alternative<UnspecifiedFamily>(value); }
 
@@ -79,22 +79,21 @@ struct InterfaceAddress {
     {
     }
 
-    webrtc::InterfaceAddress rtcAddress() const;
-    InterfaceAddress isolatedCopy() const { return *this; }
+    WEBKIT_SHARED_EXPORT webrtc::InterfaceAddress rtcAddress() const;
 
     IPAddress address;
     int ipv6Flags;
 };
 
 struct SocketAddress {
-    explicit SocketAddress(const webrtc::SocketAddress&);
+    WEBKIT_SHARED_EXPORT explicit SocketAddress(const webrtc::SocketAddress&);
     explicit SocketAddress(uint16_t port, int scopeID, String&& hostname, std::optional<IPAddress> ipAddress)
         : port(port)
         , scopeID(scopeID)
         , hostname(WTF::move(hostname))
         , ipAddress(ipAddress) { }
 
-    webrtc::SocketAddress rtcAddress() const;
+    WEBKIT_SHARED_EXPORT webrtc::SocketAddress rtcAddress() const;
 
     uint16_t port;
     int scopeID;
@@ -110,10 +109,9 @@ struct RTCNetwork {
     using InterfaceAddress = WebRTCNetwork::InterfaceAddress;
 
     RTCNetwork() = default;
-    explicit RTCNetwork(String&& name, String&& description, IPAddress prefix, int prefixLength, int type, uint16_t id, int preference, bool active, bool ignored, int scopeID, Vector<InterfaceAddress>&& ips);
-    RTCNetwork isolatedCopy() const;
+    WEBKIT_SHARED_EXPORT explicit RTCNetwork(String&& name, String&& description, IPAddress prefix, int prefixLength, int type, uint16_t id, int preference, bool active, bool ignored, int scopeID, Vector<InterfaceAddress>&& ips);
 
-    std::unique_ptr<webrtc::Network> value() const;
+    WEBKIT_SHARED_EXPORT std::unique_ptr<webrtc::Network> value() const;
 
     String name;
     String description;
@@ -129,5 +127,9 @@ struct RTCNetwork {
 };
 
 }
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::WebRTCNetwork::IPAddress> = true;
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::WebRTCNetwork::InterfaceAddress> = true;
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::RTCNetwork> = true;
 
 #endif // USE(LIBWEBRTC)

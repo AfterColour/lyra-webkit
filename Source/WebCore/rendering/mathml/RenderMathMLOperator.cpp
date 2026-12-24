@@ -303,29 +303,12 @@ void RenderMathMLOperator::updateTokenContent()
         updateMathOperator();
 }
 
-void RenderMathMLOperator::updateFromElement()
-{
-    updateTokenContent();
-    resetStretchSize();
-}
-
 bool RenderMathMLOperator::useMathOperator() const
 {
     // We use the MathOperator class to handle the following cases:
     // 1) Stretchy and large operators, since they require special painting.
     // 2) The minus sign, since it can be obtained from a hyphen in the DOM.
     return isStretchy() || (singleCharCodePoint() && isLargeOperatorInDisplayStyle()) || singleCharCodePoint() == minusSign;
-}
-
-void RenderMathMLOperator::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderMathMLBlock::styleDidChange(diff, oldStyle);
-    m_mathOperator.reset(protect(style()));
-    resetStretchSize();
-
-    // MathML displaystyle can affect isLargeOperatorInDisplayStyle()
-    if (oldStyle && style().mathStyle() != oldStyle->mathStyle() && !isAnonymous())
-        updateTokenContent();
 }
 
 LayoutUnit RenderMathMLOperator::verticalStretchedOperatorShift() const

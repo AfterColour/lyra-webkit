@@ -48,6 +48,7 @@
 #include "NetworkResourceLoader.h"
 #include "NetworkResourceLoaderMessages.h"
 #include "NetworkSchemeRegistry.h"
+#include "NetworkScriptSourceProfiler.h"
 #include "NetworkSession.h"
 #include "NetworkSocketChannel.h"
 #include "NetworkSocketChannelMessages.h"
@@ -55,11 +56,13 @@
 #include "NetworkStorageSession.h"
 #include "NetworkTransportSession.h"
 #include "NetworkTransportSessionMessages.h"
+#include "NetworkValidationProcedures.h"
 #include "NotificationManagerMessageHandlerMessages.h"
 #include "PreconnectRequest.h"
 #include "PreconnectTask.h"
 #include "RTCDataChannelRemoteManagerProxy.h"
 #include "RemoteWorkerType.h"
+#include "SecurityFlags.h"
 #include "ServiceWorkerFetchTaskMessages.h"
 #include "WebErrors.h"
 #include "WebResourceLoaderMessages.h"
@@ -80,6 +83,7 @@
 #include "WebSharedWorkerServerToContextConnection.h"
 #include "WebSharedWorkerServerToContextConnectionMessages.h"
 #include "WebsiteDataStoreParameters.h"
+#include <WebCore/BlobURL.h>
 #include <WebCore/CacheValidation.h>
 #include <WebCore/ClientOrigin.h>
 #include <WebCore/Cookie.h>
@@ -91,6 +95,7 @@
 #include <WebCore/HTTPCookieAcceptPolicy.h>
 #include <WebCore/LogInitialization.h>
 #include <WebCore/LoginStatus.h>
+#include <WebCore/NetworkClientSettings.h>
 #include <WebCore/Quirks.h>
 #include <WebCore/ResourceError.h>
 #include <WebCore/ResourceLoadObserver.h>
@@ -139,12 +144,24 @@
 #include <WebCore/ExceptionData.h>
 #endif
 
+#if HAVE(IMAGEIO_CODEC_COMPARISON_TELEMETRY_HANDLER)
+#include <wtf/SoftLinking.h>
+#include <wtf/darwin/XPCExtras.h>
+#include <wtf/spi/darwin/XPCSPI.h>
+
+SOFT_LINK_PRIVATE_FRAMEWORK_OPTIONAL(CoreAnalytics)
+SOFT_LINK_OPTIONAL(CoreAnalytics, analytics_send_event_lazy, bool, __cdecl, (const char* eventName, xpc_object_t (^eventPayloadBuilder)(void)))
+#endif
+
 #define CONNECTION_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG(channel, "%p - [webProcessIdentifier=%" PRIu64 "] NetworkConnectionToWebProcess::" fmt, this, this->webProcessIdentifier().toUInt64(), ##__VA_ARGS__)
 #define CONNECTION_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%p - [webProcessIdentifier=%" PRIu64 "] NetworkConnectionToWebProcess::" fmt, this, this->webProcessIdentifier().toUInt64(), ##__VA_ARGS__)
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, this->connection())
 #define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, this->connection(), completion)
 #define MESSAGE_CHECK_WITH_RETURN_VALUE(assertion, returnValue) MESSAGE_CHECK_WITH_RETURN_VALUE_BASE(assertion, this->connection(), returnValue)
+
+#define EXTRACT_WITH_MESSAGE_CHECK(name, untrusted, ...) \
+    EXTRACT_WITH_MESSAGE_CHECK_BASE(this->connection(), name, untrusted, (void)0, __VA_ARGS__)
 
 namespace WebKit {
 using namespace WebCore;
@@ -178,6 +195,10 @@ NetworkConnectionToWebProcess::NetworkConnectionToWebProcess(WebCore::ProcessIde
 #endif
 {
     RELEASE_ASSERT(RunLoop::isMain());
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    NetworkScriptSourceProfiler::sharedPreferencesDidChange(m_sharedPreferencesForWebProcess);
+#endif
 
     RELEASE_LOG(Process, "%p - NetworkConnectionToWebProcess::NetworkConnectionToWebProcess: Create connection for web process core identifier %" PRIu64, this, webProcessIdentifier.toUInt64());
 
@@ -241,7 +262,7 @@ NetworkConnectionToWebProcess::~NetworkConnectionToWebProcess()
     closeAllEntangledMessagePorts();
 
     auto completionHandlers = std::exchange(m_messageBatchDeliveryCompletionHandlers, { });
-    for (auto& completionHandler : completionHandlers.values())
+    for (auto& completionHandler : borrow(completionHandlers).values())
         completionHandler();
 
 #if HAVE(COOKIE_CHANGE_LISTENER_API)
@@ -333,7 +354,7 @@ bool NetworkConnectionToWebProcess::dispatchMessage(IPC::Connection& connection,
     if (decoder.messageReceiverName() == Messages::NetworkSocketChannel::messageReceiverName()) {
         // FIXME: Replace this with message endpoint enablement check after root cause of rdar://problem/142320806 is fixed.
         if (!m_sharedPreferencesForWebProcess.webSocketEnabled) {
-            CONNECTION_RELEASE_LOG_ERROR(IPC, "dispatchMessage: ignoring message '%s' as webSocketEnabled is false (version=%" PRIu64 ")", IPC::description(decoder.messageName()).characters(), m_sharedPreferencesForWebProcess.version);
+            CONNECTION_RELEASE_LOG_ERROR(IPC, "dispatchMessage: ignoring message '%s' as webSocketEnabled is false (version=%" PRIu64 ")", IPC::description(decoder.messageName()), m_sharedPreferencesForWebProcess.version);
             ASSERT_NOT_REACHED();
             return true;
         }
@@ -508,15 +529,24 @@ void NetworkConnectionToWebProcess::closeAllEntangledMessagePorts()
 
 void NetworkConnectionToWebProcess::didClose(IPC::Connection& connection)
 {
+    m_isClosed = true;
+
     closeAllEntangledMessagePorts();
 
-    if (RefPtr connection = std::exchange(m_swContextConnection, nullptr))
-        connection->stop();
+    // Stop the ServiceWorker context connection before unregistering clients so unloading clients
+    // do not target the closing connection, then recreate it only if other processes still need it.
+    RefPtr swContextConnection = std::exchange(m_swContextConnection, nullptr);
+    bool removedSWContextConnection = swContextConnection && swContextConnection->stop(WebCore::SWServer::ShouldCreateReplacementConnection::No);
+    unregisterSWConnection();
+    if (removedSWContextConnection) {
+        if (RefPtr server = swContextConnection->server(); server && server->needsContextConnectionForRegistrableDomain(swContextConnection->registrableDomain()))
+            server->createContextConnection(swContextConnection->site(), swContextConnection->serviceWorkerPageIdentifier(), swContextConnection->crossOriginEmbedderPolicyValue());
+    }
 
+    // Unregister SharedWorker clients before tearing down m_sharedWorkerContextConnection so
+    // removeContextConnection does not spawn a replacement process for this closing process.
+    unregisterSharedWorkerConnection();
     m_sharedWorkerContextConnection = nullptr;
-
-    // Protect ourself as we might be otherwise be deleted during this function.
-    Ref<NetworkConnectionToWebProcess> protector(*this);
 
     // Deferred fetches have to go out before the loaders below are aborted.
     sendAllDeferredFetches();
@@ -557,9 +587,6 @@ void NetworkConnectionToWebProcess::didClose(IPC::Connection& connection)
     }
 #endif
 
-    unregisterSWConnection();
-    unregisterSharedWorkerConnection();
-
 #if ENABLE(APPLE_PAY_REMOTE_UI)
     m_paymentCoordinator = nullptr;
 #endif
@@ -567,7 +594,7 @@ void NetworkConnectionToWebProcess::didClose(IPC::Connection& connection)
 
 void NetworkConnectionToWebProcess::didReceiveInvalidMessage(IPC::Connection&, IPC::MessageName messageName, const Vector<uint32_t>&)
 {
-    RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, "Received an invalid message %s from WebContent process %" PRIu64 ", requesting for it to be terminated.", description(messageName), m_webProcessIdentifier.toUInt64());
+    RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, "Received an invalid message %s (%u) from WebContent process %" PRIu64 ", requesting for it to be terminated.", description(messageName), static_cast<unsigned>(messageName), m_webProcessIdentifier.toUInt64());
     protect(NetworkProcess::singleton().parentProcessConnection())->send(Messages::NetworkProcessProxy::TerminateWebProcess(m_webProcessIdentifier, messageName), 0);
 }
 
@@ -589,7 +616,7 @@ void NetworkConnectionToWebProcess::createSocketChannel(const ResourceRequest& r
         return;
     }
     if (RegistrableDomain(request.firstPartyForCookies()).isEmpty()) {
-        CONNECTION_RELEASE_LOG(Loading, "createSocketChannel: forcing EphemeralStateless because Web process is not allowed to use firstPartyForCookies %" SENSITIVE_LOG_STRING " for url %" SENSITIVE_LOG_STRING, makeUTF8CString(request.firstPartyForCookies().string()), makeUTF8CString(request.url().string()));
+        CONNECTION_RELEASE_LOG(Loading, "createSocketChannel: forcing EphemeralStateless because Web process is not allowed to use firstPartyForCookies %" SENSITIVE_LOG_STRING " for url %" SENSITIVE_LOG_STRING, request.firstPartyForCookies(), request.url());
         storedCredentialsPolicy = WebCore::StoredCredentialsPolicy::EphemeralStateless;
     }
 
@@ -670,7 +697,7 @@ void NetworkConnectionToWebProcess::scheduleResourceLoad(NetworkResourceLoadPara
 {
     bool allowCookieAccess = NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, loadParameters.request.firstPartyForCookies());
     if (!allowCookieAccess) [[unlikely]]
-        RELEASE_LOG_ERROR(Loading, "scheduleResourceLoad: Web process does not have cookie access to url %" SENSITIVE_LOG_STRING " for request %" SENSITIVE_LOG_STRING, makeUTF8CString(loadParameters.request.firstPartyForCookies().string()), makeUTF8CString(loadParameters.request.url().string()));
+        RELEASE_LOG_ERROR(Loading, "scheduleResourceLoad: Web process does not have cookie access to url %" SENSITIVE_LOG_STRING " for request %" SENSITIVE_LOG_STRING, loadParameters.request.firstPartyForCookies(), loadParameters.request.url());
 
     MESSAGE_CHECK(allowCookieAccess);
     if (!NetworkProcess::singleton().allowsWebPageProxyIdentifier(m_webProcessIdentifier, loadParameters.webPageProxyID)) {
@@ -800,8 +827,9 @@ void NetworkConnectionToWebProcess::scheduleResourceLoad(NetworkResourceLoadPara
     loader->startWithServiceWorker();
 }
 
-void NetworkConnectionToWebProcess::completeQueuedExistingLoaderResume(Ref<NetworkResourceLoader>&& loader, NetworkResourceLoadParameters&& loadParameters)
+void NetworkConnectionToWebProcess::completeQueuedExistingLoaderResume(Ref<NetworkResourceLoader>&& loaderMoveIn, NetworkResourceLoadParameters&& loadParameters)
 {
+    const Ref loader = WTF::move(loaderMoveIn);
     auto identifier = loadParameters.identifier;
     ASSERT(identifier);
     m_networkResourceLoaders.add(*identifier, loader.copyRef());
@@ -952,7 +980,7 @@ void NetworkConnectionToWebProcess::sendAllDeferredFetches()
     // A document that goes away without deactivating, including when its process disappears,
     // still has to have its deferred fetches sent.
     auto deferredFetches = std::exchange(m_deferredFetches, { });
-    for (auto& [reservationIdentifier, parameters] : deferredFetches) {
+    for (auto& [reservationIdentifier, parameters] : borrow(deferredFetches)) {
         CONNECTION_RELEASE_LOG(Loading, "sendAllDeferredFetches: (reservationIdentifier=%" PRIu64 ")", reservationIdentifier.toUInt64());
         scheduleResourceLoad(NetworkResourceLoadParameters { *parameters }, std::nullopt);
         releaseBlobURLsForDeferredFetch(reservationIdentifier, parameters.get());
@@ -1019,15 +1047,46 @@ void NetworkConnectionToWebProcess::recordLocalNetworkAccessFrame(FrameIdentifie
     m_localNetworkAccessFrameRecords.set(frameID, WTF::move(record));
 }
 
+void NetworkConnectionToWebProcess::addPendingClientSettings(WTF::UUID resultingClientIdentifier, NetworkClientSettings&& settings)
+{
+    m_pendingClientSettings.set({ resultingClientIdentifier, m_webProcessIdentifier }, makeUniqueRef<NetworkClientSettings>(WTF::move(settings)));
+}
+
+void NetworkConnectionToWebProcess::removePendingClientSettings(WTF::UUID resultingClientIdentifier)
+{
+    m_pendingClientSettings.remove({ resultingClientIdentifier, m_webProcessIdentifier });
+}
+
+void NetworkConnectionToWebProcess::documentCommitted(WTF::UUID resultingClientIdentifier, WTF::UUID documentIdentifier)
+{
+    auto settings = m_pendingClientSettings.take({ resultingClientIdentifier, m_webProcessIdentifier });
+    if (!settings)
+        return;
+    m_clientSettings.add({ documentIdentifier, m_webProcessIdentifier }, makeUniqueRefFromNonNullUniquePtr(WTF::move(settings)));
+}
+
+void NetworkConnectionToWebProcess::documentDestroyed(WTF::UUID identifier)
+{
+    ScriptExecutionContextIdentifier key { identifier, m_webProcessIdentifier };
+    m_pendingClientSettings.remove(key);
+    m_clientSettings.remove(key);
+}
+
+void NetworkConnectionToWebProcess::clientSettingsForTesting(WTF::UUID documentIdentifier, CompletionHandler<void(std::optional<SecurityOriginData>&&, PolicyContainer&&)>&& completionHandler)
+{
+    auto iterator = m_clientSettings.find({ documentIdentifier, m_webProcessIdentifier });
+    if (iterator == m_clientSettings.end())
+        return completionHandler(std::nullopt, { });
+    completionHandler(SecurityOriginData { iterator->value->origin }, PolicyContainer { iterator->value->policyContainer });
+}
+
 auto NetworkConnectionToWebProcess::localNetworkAccessFrameRecord(FrameIdentifier frameID, std::optional<FrameIdentifier> parentFrameID) const -> std::optional<LocalNetworkAccessFrameRecord>
 {
-    if (auto iterator = m_localNetworkAccessFrameRecords.find(frameID); iterator != m_localNetworkAccessFrameRecords.end())
-        return iterator->value;
+    if (auto record = m_localNetworkAccessFrameRecords.getOptional(frameID))
+        return record;
     if (!parentFrameID)
         return std::nullopt;
-    if (auto iterator = m_localNetworkAccessFrameRecords.find(*parentFrameID); iterator != m_localNetworkAccessFrameRecords.end())
-        return iterator->value;
-    return std::nullopt;
+    return m_localNetworkAccessFrameRecords.getOptional(*parentFrameID);
 }
 
 void NetworkConnectionToWebProcess::prefetchDNS(const String& hostname)
@@ -1141,7 +1200,14 @@ bool NetworkConnectionToWebProcess::consumeDownloadAuthorization(DownloadID down
 
 void NetworkConnectionToWebProcess::startDownload(DownloadID downloadID, const ResourceRequest& request, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedTopOrigin, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections, const String& suggestedName, FromDownloadAttribute fromDownloadAttribute, std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::PageIdentifier> pageID)
 {
-    auto topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+    std::optional<WebCore::SecurityOriginData> topOrigin;
+    if (SecurityFlags::radar194000394()) {
+        EXTRACT_WITH_MESSAGE_CHECK(checkedTopOrigin, untrustedTopOrigin, ProcessMayClaimFirstPartyForCookies { NetworkProcess::singleton(), m_webProcessIdentifier, ShouldCheckWithoutSiteIsolation::No });
+        // DownloadManager looks up a blob URL in the partition topOrigin names, and without one it skips the partition check.
+        MESSAGE_CHECK(checkedTopOrigin || !request.url().protocolIsBlob());
+        topOrigin = WTF::move(checkedTopOrigin);
+    } else
+        topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::DisabledBySecurityFlag);
 
     if (!consumeDownloadAuthorization(downloadID))
         return;
@@ -1159,7 +1225,15 @@ void NetworkConnectionToWebProcess::loadCancelledDownloadRedirectRequestInFrame(
 
 void NetworkConnectionToWebProcess::convertMainResourceLoadToDownload(std::optional<WebCore::ResourceLoaderIdentifier> mainResourceLoadIdentifier, DownloadID downloadID, const ResourceRequest& request, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedTopOrigin, const ResourceResponse& response, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain)
 {
-    auto topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+    std::optional<WebCore::SecurityOriginData> topOrigin;
+    if (SecurityFlags::radar194000394()) {
+        EXTRACT_WITH_MESSAGE_CHECK(checkedTopOrigin, untrustedTopOrigin, ProcessMayClaimFirstPartyForCookies { NetworkProcess::singleton(), m_webProcessIdentifier, ShouldCheckWithoutSiteIsolation::No });
+        // Only a new download uses topOrigin, when there is no load to convert.
+        // DownloadManager looks up a blob URL in the partition topOrigin names, and without one it skips the partition check.
+        MESSAGE_CHECK(mainResourceLoadIdentifier || checkedTopOrigin || !request.url().protocolIsBlob());
+        topOrigin = WTF::move(checkedTopOrigin);
+    } else
+        topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::DisabledBySecurityFlag);
 
     RELEASE_ASSERT(RunLoop::isMain());
 
@@ -1189,6 +1263,72 @@ void NetworkConnectionToWebProcess::registerURLSchemesAsCORSEnabled(Vector<Strin
     for (auto&& scheme : borrow(schemes))
         registry->registerURLSchemeAsCORSEnabled(connection(), WTF::move(scheme));
 }
+
+#if HAVE(IMAGEIO_CODEC_COMPARISON_TELEMETRY_HANDLER)
+// WebContent process sandbox blocks analyticsd, so WCP intercepts and forwards ImageIO's codec
+// comparison telemetry here to redirect it to Networking process, which then sends it to CoreAnalytics.
+void NetworkConnectionToWebProcess::sendImageIOCodecComparisonTelemetry(String&& eventName, Vector<KeyValuePair<String, Variant<bool, int64_t, double, String>>>&& payload)
+{
+    if (m_sessionID.isEphemeral())
+        return;
+
+    static constexpr auto eventNamePrefix = "com.apple.imageio.codec-comparison."_s;
+    static constexpr unsigned maximumStringLength = 128;
+    // Strings are passed to C APIs, so an embedded NUL would truncate them (and make distinct keys collide).
+    auto isValidString = [](const String& string) {
+        return string.length() <= maximumStringLength && !string.contains('\0');
+    };
+    if (!eventName.startsWith(eventNamePrefix) || !isValidString(eventName) || !eventName.containsOnlyASCII()) {
+        CONNECTION_RELEASE_LOG_ERROR(IPC, "sendImageIOCodecComparisonTelemetry: Ignoring event with unexpected name");
+        return;
+    }
+
+    static constexpr size_t maximumPayloadSize = 64;
+    if (payload.size() > maximumPayloadSize) {
+        CONNECTION_RELEASE_LOG_ERROR(IPC, "sendImageIOCodecComparisonTelemetry: Ignoring event with %zu payload entries", payload.size());
+        return;
+    }
+
+    for (auto& [key, value] : payload) {
+        bool hasValidKey = !key.isEmpty() && isValidString(key);
+        bool hasValidValue = WTF::switchOn(value, [&](const String& string) {
+            return isValidString(string);
+        }, [&](double doubleValue) {
+            return std::isfinite(doubleValue);
+        }, [](const auto&) {
+            // Nothing to validate for the other types.
+            return true;
+        });
+        if (!hasValidKey || !hasValidValue) {
+            CONNECTION_RELEASE_LOG_ERROR(IPC, "sendImageIOCodecComparisonTelemetry: Ignoring event with invalid payload entry");
+            return;
+        }
+    }
+
+    auto sendEvent = analytics_send_event_lazyPtr();
+    if (!sendEvent)
+        return;
+
+    // analytics_send_event_lazy() calls the builder synchronously, if at all, so it is safe for it to refer to the payload on the stack.
+    auto* payloadPointer = &payload;
+    sendEvent(makeUTF8CString(eventName).legacyCStringPointer(), ^xpc_object_t {
+        xpc_object_t dictionary = xpc_dictionary_create_empty();
+        for (auto& [key, value] : *payloadPointer) {
+            auto keyUTF8 = makeUTF8CString(key);
+            WTF::switchOn(value, [&](bool boolValue) {
+                xpc_dictionary_set_bool(dictionary, keyUTF8.legacyCStringPointer(), boolValue);
+            }, [&](int64_t integerValue) {
+                xpc_dictionary_set_int64(dictionary, keyUTF8.legacyCStringPointer(), integerValue);
+            }, [&](double doubleValue) {
+                xpc_dictionary_set_double(dictionary, keyUTF8.legacyCStringPointer(), doubleValue);
+            }, [&](const String& stringValue) {
+                xpcDictionarySetString(dictionary, keyUTF8, makeUTF8CString(stringValue));
+            });
+        }
+        return dictionary;
+    });
+}
+#endif
 
 static bool shouldTreatAsSameSite(const URL& firstParty, const URL& url)
 {
@@ -1226,7 +1366,7 @@ auto NetworkConnectionToWebProcess::validateCookieAccess(ASCIILiteral messageNam
     // Deliberately not a MESSAGE_CHECK: a process can legitimately send a stale page identifier during page
     // teardown, and terminating it for that would be a regression.
     if (!NetworkProcess::singleton().allowsWebPageProxyIdentifier(m_webProcessIdentifier, webPageProxyID)) {
-        CONNECTION_RELEASE_LOG_ERROR(IPC, "%" PUBLIC_LOG_STRING ": dropping request from process %" PRIu64 " for pageID not in allow-list", messageName.characters(), m_webProcessIdentifier.toUInt64());
+        CONNECTION_RELEASE_LOG_ERROR(IPC, "%" PUBLIC_LOG_STRING ": dropping request from process %" PRIu64 " for pageID not in allow-list", messageName, m_webProcessIdentifier.toUInt64());
         return CookieAccess::Disallow;
     }
 
@@ -1236,12 +1376,12 @@ auto NetworkConnectionToWebProcess::validateCookieAccess(ASCIILiteral messageNam
     // firstParty is not enough: under site isolation, a cross-site iframe's process is allowed its embedder as a
     // first party, so it could otherwise name the embedder's URL and get the embedder's own cookies.
     if (allowUnhostedURL == AllowUnhostedURL::No && !hostsDomain(RegistrableDomain { url })) {
-        CONNECTION_RELEASE_LOG_ERROR(IPC, "%" PUBLIC_LOG_STRING ": Rejecting cookie access for a site this process does not host", messageName.characters());
+        CONNECTION_RELEASE_LOG_ERROR(IPC, "%" PUBLIC_LOG_STRING ": Rejecting cookie access for a site this process does not host", messageName);
         return CookieAccess::Disallow;
     }
 
     if (sameSiteInfo && sameSiteInfo->isSameSite && !shouldTreatAsSameSite(firstParty, url)) {
-        CONNECTION_RELEASE_LOG_ERROR(IPC, "%" PUBLIC_LOG_STRING ": Rejecting cookie access due to invalid sameSiteInfo", messageName.characters());
+        CONNECTION_RELEASE_LOG_ERROR(IPC, "%" PUBLIC_LOG_STRING ": Rejecting cookie access due to invalid sameSiteInfo", messageName);
         return CookieAccess::Disallow;
     }
 
@@ -1521,13 +1661,13 @@ void NetworkConnectionToWebProcess::cookieEnabledStateMayHaveChanged()
 
 bool NetworkConnectionToWebProcess::isFilePathAllowed(const String& inputPath)
 {
-    auto path = FileSystem::lexicallyNormal(inputPath);
-    auto parentPath = FileSystem::parentPath(path);
+    String path = FileSystem::lexicallyNormal(inputPath.impl());
+    String parentPath = FileSystem::parentPath(path.impl());
     while (parentPath != path) {
         if (m_allowedFilePaths.contains(path))
             return true;
         path = parentPath;
-        parentPath = FileSystem::parentPath(path);
+        parentPath = FileSystem::parentPath(path.impl());
     }
     return false;
 }
@@ -1580,7 +1720,14 @@ void NetworkConnectionToWebProcess::registerInternalBlobURL(const URL& url, Vect
 void NetworkConnectionToWebProcess::registerBlobURL(const URL& url, const URL& srcURL, PolicyContainer&& policyContainer, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedTopOrigin)
 {
     MESSAGE_CHECK(!url.isEmpty());
-    auto topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+    std::optional<WebCore::SecurityOriginData> topOrigin;
+    if (SecurityFlags::radar194000394()) {
+        EXTRACT_WITH_MESSAGE_CHECK(checkedTopOrigin, untrustedTopOrigin, ProcessMayClaimFirstPartyForCookies { NetworkProcess::singleton(), m_webProcessIdentifier, ShouldCheckWithoutSiteIsolation::No });
+        // BlobRegistryImpl does not check the partition of a public blob URL without a top origin.
+        MESSAGE_CHECK(BlobURL::isInternalURL(url) || checkedTopOrigin);
+        topOrigin = WTF::move(checkedTopOrigin);
+    } else
+        topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::DisabledBySecurityFlag);
 
     CheckedPtr session = networkSession();
     if (!session)
@@ -1623,7 +1770,14 @@ void NetworkConnectionToWebProcess::registerInternalBlobURLForSlice(const URL& u
 void NetworkConnectionToWebProcess::unregisterBlobURL(const URL& url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedTopOrigin)
 {
     MESSAGE_CHECK(!url.isEmpty());
-    auto topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+    std::optional<WebCore::SecurityOriginData> topOrigin;
+    if (SecurityFlags::radar194000394()) {
+        EXTRACT_WITH_MESSAGE_CHECK(checkedTopOrigin, untrustedTopOrigin, ProcessMayClaimFirstPartyForCookies { NetworkProcess::singleton(), m_webProcessIdentifier, ShouldCheckWithoutSiteIsolation::No });
+        // BlobRegistryImpl does not check the partition of a public blob URL without a top origin.
+        MESSAGE_CHECK(BlobURL::isInternalURL(url) || checkedTopOrigin);
+        topOrigin = WTF::move(checkedTopOrigin);
+    } else
+        topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::DisabledBySecurityFlag);
 
     CheckedPtr session = networkSession();
     if (!session)
@@ -1636,6 +1790,9 @@ void NetworkConnectionToWebProcess::unregisterBlobURL(const URL& url, IPC::Untru
 void NetworkConnectionToWebProcess::registerBlobURLHandle(const URL& url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedTopOrigin)
 {
     MESSAGE_CHECK(!url.isEmpty());
+    // FIXME: Validate this. ProcessMayClaimFirstPartyForCookies cannot be used yet since it would break a legitimate scenario
+    // when a navigation to a blob URL ends up in a new process but the navigated frame's process names the initiator's top
+    // origin (from the old process). See PolicyChecker::extendBlobURLLifetimeIfNecessary.
     auto topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
 
     CheckedPtr session = networkSession();
@@ -1649,6 +1806,9 @@ void NetworkConnectionToWebProcess::registerBlobURLHandle(const URL& url, IPC::U
 void NetworkConnectionToWebProcess::unregisterBlobURLHandle(const URL& url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedTopOrigin)
 {
     MESSAGE_CHECK(!url.isEmpty());
+    // FIXME: Validate this. ProcessMayClaimFirstPartyForCookies cannot be used yet since it would break a legitimate scenario
+    // when a navigation to a blob URL ends up in a new process but the navigated frame's process names the initiator's top
+    // origin (from the old process). See PolicyChecker::extendBlobURLLifetimeIfNecessary.
     auto topOrigin = WTF::move(untrustedTopOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
 
     CheckedPtr session = networkSession();
@@ -1661,6 +1821,10 @@ void NetworkConnectionToWebProcess::unregisterBlobURLHandle(const URL& url, IPC:
 
 bool NetworkConnectionToWebProcess::ownsBlobURL(const URL& url) const
 {
+    ASSERT(!url.isEmpty());
+    if (url.isEmpty())
+        return false;
+
     return m_blobURLs.contains({ url, std::nullopt }) || m_blobURLHandles.contains({ url, std::nullopt });
 }
 
@@ -1707,11 +1871,11 @@ void NetworkConnectionToWebProcess::userFileInfo(const String& path, CompletionH
 {
     if (!isFilePathAllowed(path))
         return completionHandler(false, false, false, std::nullopt);
-    auto type = FileSystem::fileType(path);
+    auto type = FileSystem::fileType(path.impl());
     if (!type)
         return completionHandler(false, false, false, std::nullopt);
-    bool isDirectory = FileSystem::fileTypeFollowingSymlinks(path) == FileSystem::FileType::Directory;
-    completionHandler(true, isDirectory, *type == FileSystem::FileType::SymbolicLink, FileSystem::fileModificationTime(path));
+    bool isDirectory = FileSystem::fileTypeFollowingSymlinks(path.impl()) == FileSystem::FileType::Directory;
+    completionHandler(true, isDirectory, *type == FileSystem::FileType::SymbolicLink, FileSystem::fileModificationTime(path.impl()));
 }
 
 void NetworkConnectionToWebProcess::userFileChildren(const String& path, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
@@ -1719,7 +1883,7 @@ void NetworkConnectionToWebProcess::userFileChildren(const String& path, Complet
     Vector<String> directories;
     Vector<String> files;
     if (isFilePathAllowed(path)) {
-        FileSystem::traverseDirectory(path, [&](const String& name, FileSystem::FileType type) {
+        FileSystem::traverseDirectory(path.impl(), [&](const String& name, FileSystem::FileType type) {
             if (type == FileSystem::FileType::Directory)
                 directories.append(name);
             else if (type == FileSystem::FileType::Regular)
@@ -1739,7 +1903,7 @@ void NetworkConnectionToWebProcess::writeBlobsToTemporaryFilesForIndexedDB(const
 
     Vector<Ref<BlobDataFileReference>> fileReferences;
     for (auto& url : borrow(blobURLs))
-        fileReferences.appendVector(session->blobRegistry().filesInBlob({ { }, url }));
+        fileReferences.appendVector(session->blobRegistry().filesInBlob({ { }, url.impl() }));
 
     for (auto& file : borrow(fileReferences))
         file->prepareForFileAccess();
@@ -1777,7 +1941,7 @@ void NetworkConnectionToWebProcess::generalStoragePathForTesting(CompletionHandl
 
 void NetworkConnectionToWebProcess::allowAccessToFile(const String& path)
 {
-    m_allowedFilePaths.add(FileSystem::lexicallyNormal(path));
+    m_allowedFilePaths.add(FileSystem::lexicallyNormal(path.impl()));
 }
 
 void NetworkConnectionToWebProcess::setCaptureExtraNetworkLoadMetricsEnabled(bool enabled)
@@ -2096,7 +2260,7 @@ void NetworkConnectionToWebProcess::establishSharedWorkerContextConnection(WebPa
 
 void NetworkConnectionToWebProcess::establishSharedWorkerServerConnection()
 {
-    if (m_sharedWorkerConnection)
+    if (m_sharedWorkerConnection || m_isClosed)
         return;
 
     CheckedPtr session = networkSession();
@@ -2121,9 +2285,9 @@ void NetworkConnectionToWebProcess::closeSharedWorkerContextConnection()
 void NetworkConnectionToWebProcess::unregisterSharedWorkerConnection()
 {
     CONNECTION_RELEASE_LOG(SharedWorker, "unregisterSharedWorkerConnection:");
-    if (RefPtr connection = m_sharedWorkerConnection.get()) {
+    if (RefPtr connection = std::exchange(m_sharedWorkerConnection, nullptr)) {
         if (CheckedPtr server = connection->server())
-            server->removeConnection(m_sharedWorkerConnection->webProcessIdentifier());
+            server->removeConnection(connection->webProcessIdentifier());
     }
 }
 
@@ -2144,13 +2308,18 @@ WebSharedWorkerServerConnection* NetworkConnectionToWebProcess::sharedWorkerConn
 
 void NetworkConnectionToWebProcess::unregisterSWConnection()
 {
-    if (RefPtr swServer = m_swConnection ? m_swConnection->server() : nullptr)
-        swServer->removeConnection(m_swConnection->identifier());
+    auto connection = std::exchange(m_swConnection, nullptr);
+    if (!connection)
+        return;
+
+    auto identifier = connection->identifier();
+    if (RefPtr swServer = connection->server())
+        swServer->removeConnection(identifier);
 }
 
 void NetworkConnectionToWebProcess::establishSWServerConnection()
 {
-    if (m_swConnection)
+    if (m_swConnection || m_isClosed)
         return;
 
     CheckedPtr session = networkSession();
@@ -2349,10 +2518,16 @@ void NetworkConnectionToWebProcess::didDeliverMessagePortMessages(MessageBatchId
 
 void NetworkConnectionToWebProcess::postMessageToRemote(MessageWithMessagePorts&& message, const MessagePortIdentifier& port, Vector<URL>&& blobURLs)
 {
+    for (auto& url : borrow(blobURLs))
+        MESSAGE_CHECK(!url.isEmpty());
+
     CheckedRef registry = NetworkProcess::singleton().messagePortChannelRegistry();
     RefPtr channel = registry->existingChannelContainingPort(port);
-    if (!channel)
+    if (!channel) {
+        // The message is dropped, so the ports it carries will never be entangled.
+        registry->didDropMessageFromProcess(WTF::move(message.transferredPorts), m_webProcessIdentifier);
         return;
+    }
 
     // The caller must own at least one port belonging to this channel.
     auto otherPort = (channel->port1() == port) ? channel->port2() : channel->port1();
@@ -2551,6 +2726,9 @@ bool NetworkConnectionToWebProcess::compressionDictionaryEnabled()
 void NetworkConnectionToWebProcess::updateSharedPreferencesForWebProcess(SharedPreferencesForWebProcess&& sharedPreferencesForWebProcess)
 {
     m_sharedPreferencesForWebProcess = WTF::move(sharedPreferencesForWebProcess);
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    NetworkScriptSourceProfiler::sharedPreferencesDidChange(m_sharedPreferencesForWebProcess);
+#endif
     if (CheckedPtr session = networkSession())
         session->storageManager().updateSharedPreferencesForConnection(m_connection, m_sharedPreferencesForWebProcess);
 }
@@ -2558,11 +2736,35 @@ void NetworkConnectionToWebProcess::updateSharedPreferencesForWebProcess(SharedP
 #if ENABLE(CONTENT_EXTENSIONS)
 void NetworkConnectionToWebProcess::shouldOffloadIFrameForHost(const String& host, CompletionHandler<void(bool)>&& completionHandler)
 {
-    CONNECTION_RELEASE_LOG(ResourceMonitoring, "shouldOffloadIFrameForHost: (host=%" SENSITIVE_LOG_STRING ")", makeUTF8CString(host));
+    CONNECTION_RELEASE_LOG(ResourceMonitoring, "shouldOffloadIFrameForHost: (host=%" SENSITIVE_LOG_STRING ")", host);
     if (CheckedPtr session = networkSession())
         protect(session->resourceMonitorThrottler())->tryAccess(host, ContinuousApproximateTime::now(), WTF::move(completionHandler));
     else
         completionHandler(false);
+}
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+void NetworkConnectionToWebProcess::profileScriptSources(Vector<ProfiledScriptSource>&& sources)
+{
+    MESSAGE_CHECK(!m_sessionID.isEphemeral());
+
+    if (!sharedPreferencesForWebProcessValue().scriptSourceProfilingEnabled)
+        return;
+
+    MESSAGE_CHECK(sources.size() <= maximumProfiledScriptSourcesPerMessage);
+    size_t characters = 0;
+    for (auto& source : sources) {
+        MESSAGE_CHECK(source.originalSize >= source.source.length());
+        MESSAGE_CHECK(!source.source.isEmpty() && source.source.length() <= maximumProfiledSourceLength());
+        MESSAGE_CHECK(source.sourceURL.length() <= maximumProfiledURLLength());
+        MESSAGE_CHECK(source.pageURL.length() <= maximumProfiledURLLength());
+        MESSAGE_CHECK(source.frameURL.length() <= maximumProfiledURLLength());
+        characters += source.sourceURL.length() + source.source.length() + source.pageURL.length() + source.frameURL.length();
+        MESSAGE_CHECK(characters <= maximumProfiledScriptSourceCharactersPerMessage());
+    }
+
+    NetworkScriptSourceProfiler::profileIfAllowed(*this, WTF::move(sources));
 }
 #endif
 
@@ -2574,6 +2776,29 @@ void NetworkConnectionToWebProcess::webProcessAuditTokenForTesting(CompletionHan
     if (m_webProcessAuditToken)
         values = Vector<uint32_t>(std::span<const uint32_t> { m_webProcessAuditToken->val });
     completionHandler(WTF::move(values));
+}
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+void NetworkConnectionToWebProcess::profiledScriptSourcesForTesting(CompletionHandler<void(String&&)>&& completionHandler)
+{
+    m_isKeepingProfiledScriptsForTesting = true;
+    StringBuilder builder;
+    builder.append('[');
+    bool isFirst = true;
+    for (auto& json : std::exchange(m_profiledScriptsForTesting, { })) {
+        if (!std::exchange(isFirst, false))
+            builder.append(',');
+        builder.append(json);
+    }
+    builder.append(']');
+    completionHandler(String { builder.toString() });
+}
+
+void NetworkConnectionToWebProcess::keepProfiledScriptForTesting(String&& json)
+{
+    if (m_isKeepingProfiledScriptsForTesting && m_profiledScriptsForTesting.size() < 1000)
+        m_profiledScriptsForTesting.append(WTF::move(json));
 }
 #endif
 
@@ -2610,3 +2835,4 @@ void NetworkConnectionToWebProcess::removeSyntheticParkedLoaderForTesting(Networ
 #undef MESSAGE_CHECK_COMPLETION
 #undef MESSAGE_CHECK
 #undef MESSAGE_CHECK_WITH_RETURN_VALUE
+#undef EXTRACT_WITH_MESSAGE_CHECK

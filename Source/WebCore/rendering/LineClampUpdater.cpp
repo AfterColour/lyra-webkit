@@ -32,10 +32,10 @@
 #include "RenderBlockFlow.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderBoxInlines.h"
-#include "RenderButton.h"
 #include "RenderChildIterator.h"
 #include "RenderMultiColumnFlow.h"
 #include "RenderObjectInlines.h"
+#include "RenderTextControl.h"
 #include "RenderView.h"
 #include "StyleDisplay.h"
 #include "StyleMaximumLines.h"
@@ -61,17 +61,21 @@ static bool shouldTrimEndAtClampPoint(const RenderBlock& blockContainer, bool pa
 
 static bool canBeLineClampContainer(const RenderBlock& blockContainer)
 {
+    // A text control's inner editor is how WebKit renders the control, not block content of the box: line-clamp on a <textarea> or
+    // <input> leaves its rows as they are.
+    if (is<RenderTextControl>(blockContainer))
+        return false;
+    // A fieldset's content goes in its anonymous fieldset content box, which is flow-root (or flex or grid), so the fieldset has no
+    // lines of its own to clamp. WebKit lays out that content in the fieldset itself.
+    // https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements
+    if (blockContainer.isFieldset())
+        return false;
     if (auto* blockFlow = dynamicDowncast<RenderBlockFlow>(blockContainer)) {
         // "If the box is a multicol container, the behavior is the same as continue: auto."
         // https://drafts.csswg.org/css-overflow-4/#continue
         return !blockFlow->multiColumnFlow();
     }
-    // "max-lines applies to block containers" (https://drafts.csswg.org/css-overflow-4/#max-lines), and a flex container is none.
-    // A button is, though, unless its display is flex or grid: it is expected to "behave as 'inline-block'" or "'flow-root'"
-    // (https://html.spec.whatwg.org/multipage/rendering.html#button-layout). RenderButton is a flex box that lays out the content
-    // of a button that way. <button> only gets a RenderButton when its display is not flex or grid, but <input type=button> (and
-    // submit and reset) always does, so the display has to be checked.
-    return is<RenderButton>(blockContainer) && !blockContainer.style().display().isFlexibleOrGridFormattingContextBox();
+    return false;
 }
 
 bool LineClampUpdater::shouldDiscardOverflow(const RenderBlock& blockContainer)
@@ -87,7 +91,12 @@ static bool isSkippedOverWhileCountingLineBoxes(const RenderBlock& block)
     // https://drafts.csswg.org/css-overflow-4/#max-lines
     if (block.establishesIndependentFormattingContext())
         return true;
-    // So are the contents of flex containers (e.g. a <button>), table cells and table captions. A flex container with its own line-clamp is a line-clamp container, so its flex items still get its line clamp, just not the one of a line-clamp container around it.
+    // An inline-block "establishes a new formatting context", and "unless otherwise specified, however, establishing a new formatting
+    // context creates an independent formatting context." Its line box is counted, not its lines.
+    // https://drafts.csswg.org/css-display-3/#independent-formatting-context
+    if (block.isNonReplacedAtomicInlineLevelBox())
+        return true;
+    // So are the contents of flex containers, table cells and table captions. A flex container with its own line-clamp is a line-clamp container, so its flex items still get its line clamp, just not the one of a line-clamp container around it.
     if (block.isRenderFlexibleBox() || block.isRenderTableCell() || block.isRenderTableCaption())
         return true;
     // A ruby annotation belongs to the line of its base: it is clamped with that line, not line by line on its own.
@@ -434,6 +443,7 @@ static void clearNeedsLayout(RenderObject& renderer, const RenderBox& invisibleB
 {
     // Descendants first: a block expects the out-of-flow boxes it is the containing block for to be clean by the time it is.
     if (CheckedPtr element = dynamicDowncast<RenderElement>(renderer)) {
+        element->setIsForceHiddenByLineClamp(true);
         for (CheckedRef child : childrenOfType<RenderObject>(*element)) {
             if (isInsideInvisibleBox(child, invisibleBox)) {
                 clearNeedsLayout(child, invisibleBox);

@@ -30,7 +30,6 @@
 #include "CacheStorageProvider.h"
 #include "DocumentLoader.h"
 #include "DocumentSettingsValues.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FetchLoader.h"
 #include "FetchLoaderClient.h"
@@ -50,8 +49,10 @@
 #include "Settings.h"
 #include "SocketProvider.h"
 #include "StorageConnection.h"
+#include "TaskSource.h"
 #include "WebRTCProvider.h"
 #include "WorkerGlobalScope.h"
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/MainThread.h>
 #include <wtf/RunLoop.h>
@@ -99,7 +100,7 @@ ServiceWorkerThreadProxy::~ServiceWorkerThreadProxy()
     allServiceWorkerThreadProxies().remove(*this);
 
     auto functionalEventTasks = WTF::move(m_ongoingFunctionalEventTasks);
-    for (auto& callback : functionalEventTasks.values())
+    for (auto& callback : borrow(functionalEventTasks).values())
         callback(false);
 
     m_serviceWorkerThread->clearProxies();
@@ -107,8 +108,8 @@ ServiceWorkerThreadProxy::~ServiceWorkerThreadProxy()
 
 void ServiceWorkerThreadProxy::setLastNavigationWasAppInitiated(bool wasAppInitiated)
 {
-    if (m_document->loader())
-        m_document->loader()->setLastNavigationWasAppInitiated(wasAppInitiated);
+    if (RefPtr documentLoader = m_document->loader())
+        documentLoader->setLastNavigationWasAppInitiated(wasAppInitiated);
 }
 
 bool ServiceWorkerThreadProxy::lastNavigationWasAppInitiated()
@@ -139,7 +140,7 @@ void ServiceWorkerThreadProxy::postTaskToLoader(ScriptExecutionContext::Task&& t
 
 void ServiceWorkerThreadProxy::postMessageToDebugger(const String& message)
 {
-    RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, message = message.isolatedCopy()]() mutable {
+    RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, message = String { message }] mutable {
         // FIXME: Handle terminated case.
         m_inspectorProxy.sendMessageFromWorkerToFrontend(WTF::move(message));
     });
@@ -198,7 +199,7 @@ void ServiceWorkerThreadProxy::notifyNetworkStateChange(bool isOnline)
     postTaskForModeToWorkerOrWorkletGlobalScope([isOnline] (ScriptExecutionContext& context) {
         auto& globalScope = downcast<WorkerGlobalScope>(context);
         globalScope.setIsOnline(isOnline);
-        protect(globalScope.eventLoop())->queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
+        globalScope.queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
             globalScope->dispatchEvent(Event::create(isOnline ? eventNames().onlineEvent : eventNames().offlineEvent, Event::CanBubble::No, Event::IsCancelable::No));
         });
     }, WorkerRunLoop::defaultMode());
@@ -222,7 +223,7 @@ static inline bool isValidFetch(const ResourceRequest& request, const FetchOptio
     }
 
     String origin = request.httpOrigin();
-    URL url { origin.isEmpty() ? referrer : origin };
+    URL url { (origin.isEmpty() ? referrer : origin).impl() };
     if (url.protocolIsInHTTPFamily() && !protocolHostAndPortAreEqual(url, serviceWorkerURL)) {
         RELEASE_LOG_ERROR(ServiceWorker, "Should not intercept a non navigation load that is not originating from a same-origin context as the service worker URL");
         ASSERT(url.host() == serviceWorkerURL.host());
@@ -241,7 +242,7 @@ void ServiceWorkerThreadProxy::startFetch(SWServerConnectionIdentifier connectio
         protectedThis->thread().startFetchEventMonitoring();
     });
 
-    postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, connectionIdentifier, client = WTF::move(client), request = request.isolatedCopy(), referrer = WTF::move(referrer).isolatedCopy(), options = WTF::move(options).isolatedCopy(), fetchIdentifier, isServiceWorkerNavigationPreloadEnabled, clientIdentifier = WTF::move(clientIdentifier).isolatedCopy(), resultingClientIdentifier = WTF::move(resultingClientIdentifier).isolatedCopy()] (auto& context) mutable {
+    postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, connectionIdentifier, client = WTF::move(client), request = request.isolatedCopy(), referrer = WTF::move(referrer), options = WTF::move(options), fetchIdentifier, isServiceWorkerNavigationPreloadEnabled, clientIdentifier = WTF::move(clientIdentifier), resultingClientIdentifier = WTF::move(resultingClientIdentifier)](auto& context) mutable {
         if (!isValidFetch(request, options, downcast<ServiceWorkerGlobalScope>(context).contextData().scriptURL, referrer)) {
             client->didNotHandle();
             return;
@@ -312,7 +313,7 @@ void ServiceWorkerThreadProxy::fireMessageEvent(MessageWithMessagePorts&& messag
         protectedThis->thread().willPostTaskToFireMessageEvent();
     });
 
-    thread().runLoop().postTask([this, protectedThis = Ref { *this }, message = WTF::move(message), sourceData = crossThreadCopy(WTF::move(sourceData)), messageDispatched = WTF::move(messageDispatched)](auto&) mutable {
+    thread().runLoop().postTask([this, protectedThis = Ref { *this }, message = WTF::move(message), sourceData = WTF::move(sourceData), messageDispatched = WTF::move(messageDispatched)](auto&) mutable {
         thread().queueTaskToPostMessage(WTF::move(message), WTF::move(sourceData), WTF::move(messageDispatched));
     });
 }
@@ -347,7 +348,7 @@ void ServiceWorkerThreadProxy::didSaveScriptsToDisk(ScriptBuffer&& script, HashM
 {
     ASSERT(!isMainThread());
 
-    thread().runLoop().postTask([script = crossThreadCopy(WTF::move(script)), importedScripts = crossThreadCopy(WTF::move(importedScripts))](auto& context) mutable {
+    thread().runLoop().postTask([script = WTF::move(script), importedScripts = WTF::move(importedScripts)](auto& context) mutable {
         downcast<ServiceWorkerGlobalScope>(context).didSaveScriptsToDisk(WTF::move(script), WTF::move(importedScripts));
     });
 }
@@ -367,9 +368,9 @@ void ServiceWorkerThreadProxy::firePushEvent(std::optional<Vector<uint8_t>>&& da
     if (proposedPayload)
         payloadCopy = *proposedPayload;
 
-    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, data = crossThreadCopy(WTF::move(data)), proposedPayload = crossThreadCopy(WTF::move(proposedPayload))](auto&) mutable {
+    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, data = WTF::move(data), proposedPayload = WTF::move(proposedPayload)](auto&) mutable {
         thread().queueTaskToFirePushEvent(WTF::move(data), WTF::move(proposedPayload), [this, protectedThis = Ref { *this }, identifier](bool result, std::optional<NotificationPayload> resultPayload) mutable {
-            callOnMainThread([this, protectedThis = Ref { *this }, identifier, result, resultPayload = crossThreadCopy(WTF::move(resultPayload))]() mutable {
+            callOnMainThread([this, protectedThis = Ref { *this }, identifier, result, resultPayload = WTF::move(resultPayload)] mutable {
                 if (auto callback = m_ongoingNotificationPayloadFunctionalEventTasks.take(identifier))
                     callback(result, WTF::move(resultPayload));
                 if (m_ongoingNotificationPayloadFunctionalEventTasks.isEmpty())
@@ -386,7 +387,7 @@ void ServiceWorkerThreadProxy::firePushSubscriptionChangeEvent(std::optional<Pus
     ASSERT(isMainThread());
 
     thread().willPostTaskToFirePushSubscriptionChangeEvent();
-    thread().runLoop().postTask([this, protectedThis = Ref { *this }, newSubscriptionData = crossThreadCopy(WTF::move(newSubscriptionData)), oldSubscriptionData = crossThreadCopy(WTF::move(oldSubscriptionData))](auto&) mutable {
+    thread().runLoop().postTask([this, protectedThis = Ref { *this }, newSubscriptionData = WTF::move(newSubscriptionData), oldSubscriptionData = WTF::move(oldSubscriptionData)](auto&) mutable {
         thread().queueTaskToFirePushSubscriptionChangeEvent(WTF::move(newSubscriptionData), WTF::move(oldSubscriptionData));
     });
 }
@@ -402,7 +403,7 @@ void ServiceWorkerThreadProxy::fireNotificationEvent(NotificationData&& data, No
     auto identifier = ++m_functionalEventTasksCounter;
     ASSERT(!m_ongoingFunctionalEventTasks.contains(identifier));
     m_ongoingFunctionalEventTasks.add(identifier, WTF::move(callback));
-    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, data = WTF::move(data).isolatedCopy(), eventType](auto&) mutable {
+    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, data = WTF::move(data), eventType](auto&) mutable {
         thread().queueTaskToFireNotificationEvent(WTF::move(data), eventType, [this, protectedThis = Ref { *this }, identifier](bool result) mutable {
             callOnMainThread([this, protectedThis = Ref { *this }, identifier, result]() mutable {
                 if (auto callback = m_ongoingFunctionalEventTasks.take(identifier))
@@ -429,7 +430,7 @@ void ServiceWorkerThreadProxy::fireBackgroundFetchEvent(BackgroundFetchInformati
     auto identifier = ++m_functionalEventTasksCounter;
     ASSERT(!m_ongoingFunctionalEventTasks.contains(identifier));
     m_ongoingFunctionalEventTasks.add(identifier, WTF::move(callback));
-    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, info = crossThreadCopy(WTF::move(info))](auto&) mutable {
+    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, info = WTF::move(info)](auto&) mutable {
         thread().queueTaskToFireBackgroundFetchEvent(WTF::move(info), [this, protectedThis = Ref { *this }, identifier](bool result) mutable {
             callOnMainThread([this, protectedThis = Ref { *this }, identifier, result]() mutable {
                 if (auto callback = m_ongoingFunctionalEventTasks.take(identifier))
@@ -451,7 +452,7 @@ void ServiceWorkerThreadProxy::fireBackgroundFetchClickEvent(BackgroundFetchInfo
     auto identifier = ++m_functionalEventTasksCounter;
     ASSERT(!m_ongoingFunctionalEventTasks.contains(identifier));
     m_ongoingFunctionalEventTasks.add(identifier, WTF::move(callback));
-    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, info = crossThreadCopy(WTF::move(info))](auto&) mutable {
+    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, info = WTF::move(info)](auto&) mutable {
         thread().queueTaskToFireBackgroundFetchClickEvent(WTF::move(info), [this, protectedThis = Ref { *this }, identifier](bool result) mutable {
             callOnMainThread([this, protectedThis = Ref { *this }, identifier, result]() mutable {
                 if (auto callback = m_ongoingFunctionalEventTasks.take(identifier))

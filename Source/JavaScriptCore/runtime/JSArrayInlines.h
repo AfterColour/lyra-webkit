@@ -54,16 +54,21 @@ inline JSArray* JSArray::tryCreate(VM& vm, Structure* structure, unsigned initia
             return nullptr;
 
         unsigned vectorLength = Butterfly::optimalContiguousVectorLength(outOfLineStorage, vectorLengthHint);
-        void* temp = vm.auxiliarySpace().allocate(
-            vm,
-            Butterfly::totalSize(0, outOfLineStorage, true, vectorLength * sizeof(EncodedJSValue)),
-            nullptr, AllocationFailureMode::ReturnNull);
+        size_t butterflySize = Butterfly::totalSize(0, outOfLineStorage, true, vectorLength * sizeof(EncodedJSValue));
+        void* temp;
+        bool alreadyZeroed = false;
+        if (!hasDouble(indexingType) && butterflySize > MarkedSpace::largeCutoff) [[unlikely]] {
+            temp = vm.auxiliarySpace().tryAllocateZeroedLarge(vm, butterflySize, nullptr);
+            alreadyZeroed = true;
+        } else
+            temp = vm.auxiliarySpace().allocate(vm, butterflySize, nullptr, AllocationFailureMode::ReturnNull);
         if (!temp)
             return nullptr;
         butterfly = Butterfly::fromBase(temp, 0, outOfLineStorage);
         butterfly->setVectorLength(vectorLength);
         butterfly->setPublicLength(initialLength);
-        Butterfly::clearRange(indexingType, butterfly, 0, vectorLength);
+        if (!alreadyZeroed)
+            Butterfly::clearRange(indexingType, butterfly, 0, vectorLength);
     } else {
         ASSERT(
             indexingType == ArrayWithSlowPutArrayStorage
@@ -88,6 +93,21 @@ inline JSArray* JSArray::create(VM& vm, Structure* structure, unsigned initialLe
     JSArray* result = JSArray::tryCreate(vm, structure, initialLength);
     RELEASE_ASSERT_RESOURCE_AVAILABLE(result, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
     return result;
+}
+
+template<typename StoreFunctor>
+inline bool JSArray::tryAppendBeyondVectorLengthWithoutStructureChange(VM& vm, int32_t index, const StoreFunctor& store)
+{
+    ASSERT(hasInt32(indexingType()) || hasDouble(indexingType()) || hasContiguous(indexingType()));
+    if (index < 0)
+        return false;
+    unsigned i = static_cast<unsigned>(index);
+    if (i >= MIN_SPARSE_ARRAY_INDEX || isCopyOnWrite(indexingMode()) || i != butterfly()->publicLength())
+        return false;
+    if (!ensureLength(vm, i + 1))
+        return false;
+    store(butterfly(), i);
+    return true;
 }
 
 inline Structure* JSArray::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype, IndexingType indexingType)
@@ -160,7 +180,7 @@ inline bool JSArray::canFastCopy(JSArray* otherArray) const
 inline bool JSArray::canFastAppend(JSArray* otherArray) const
 {
     // Append can modify itself, thus, we cannot do fast-append if |this| and otherArray are the same.
-    if (otherArray == this)
+    if (otherArray == this || hasFrozenCopyOnWriteButterfly())
         return false;
     return canFastCopy(otherArray);
 }
@@ -235,6 +255,11 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+        return;
+    }
 
     ensureWritable(vm);
 

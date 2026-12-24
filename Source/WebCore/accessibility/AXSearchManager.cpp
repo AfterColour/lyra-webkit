@@ -40,6 +40,7 @@
 #include "Logging.h"
 #include "TextIterator.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
@@ -118,8 +119,16 @@ bool AXSearchManager::matchForSearchKeyAtIndex(Ref<AXCoreObject> axObject, const
         return axObject->hasHighlighting();
     case AccessibilitySearchKey::FormFieldWithError:
         return axObject->isControl() && axObject->invalidStatusIncludingInferred() != "false"_s;
-    case AccessibilitySearchKey::KeyboardFocusable:
+    case AccessibilitySearchKey::KeyboardFocusable: {
+#if PLATFORM(IOS_FAMILY)
+        // Full Keyboard Access moves with Tab using this key, so leave out elements that aren't in the sequential focus order.
+        if (RefPtr object = dynamicDowncast<AccessibilityObject>(axObject)) {
+            if (RefPtr element = object->element(); element && element->tabIndexSetExplicitly().value_or(0) < 0)
+                return false;
+        }
+#endif
         return axObject->isKeyboardFocusable();
+    }
     case AccessibilitySearchKey::ItalicFont:
         return axObject->hasItalicFont();
     case AccessibilitySearchKey::Landmark:
@@ -569,13 +578,14 @@ std::optional<AXTextMarkerRange> AXSearchManager::findMatchingRange(Accessibilit
         AX_ASSERT(!ranges.isEmpty());
 
         AXTextMarkerRange startRange { startObject->treeID(), startObject->objectID(), criteria.startRange };
+        Borrow borrowedRanges { ranges };
         if (forward) {
-            for (auto& range : ranges) {
+            for (auto& range : borrowedRanges) {
                 if (range > startRange)
                     return range;
             }
         } else {
-            for (auto& range : ranges | std::views::reverse) {
+            for (auto& range : borrowedRanges.get() | std::views::reverse) {
                 if (range < startRange)
                     return range;
             }

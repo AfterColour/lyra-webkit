@@ -39,7 +39,6 @@
 #include "DocumentLoader.h"
 #include "Event.h"
 #include "EventCounts.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "ExceptionOr.h"
 #include "InspectorInstrumentation.h"
@@ -59,6 +58,7 @@
 #include "PerformanceUserTiming.h"
 #include "ResourceResponse.h"
 #include "ScriptExecutionContext.h"
+#include "TaskSource.h"
 #include "dom/DOMHighResTimeStamp.h"
 #include <JavaScriptCore/ProfilerSupport.h>
 #include <ranges>
@@ -402,8 +402,9 @@ void Performance::reportFirstContentfulPaint(DOMHighResTimeStamp timestamp)
     queueEntry(entry);
 }
 
-void Performance::enqueueLargestContentfulPaint(Ref<LargestContentfulPaint>&& paintEntry)
+void Performance::enqueueLargestContentfulPaint(Ref<LargestContentfulPaint>&& paintEntryMoveIn)
 {
+    const Ref paintEntry = WTF::move(paintEntryMoveIn);
     if (RefPtr context = scriptExecutionContext())
         InspectorInstrumentation::didEnqueueLargestContentfulPaint(*context, paintEntry.get());
 
@@ -621,7 +622,7 @@ void Performance::clearMeasures(const String& measureName)
 
 void Performance::removeAllObservers()
 {
-    for (auto& observer : m_observers)
+    for (Ref observer : m_observers)
         observer->disassociate();
     m_observers.clear();
 }
@@ -639,7 +640,7 @@ void Performance::unregisterPerformanceObserver(PerformanceObserver& observer)
 void Performance::queueEntry(PerformanceEntry& entry)
 {
     bool shouldScheduleTask = false;
-    for (auto& observer : m_observers) {
+    for (Ref observer : m_observers) {
         bool isObserverInterested = observer->typeFilter().contains(entry.performanceEntryType());
         if (entry.performanceEntryType() == PerformanceEntry::Type::Event && entry.duration() < observer->durationThreshold().milliseconds())
             isObserverInterested = false;
@@ -670,7 +671,7 @@ void Performance::scheduleTaskIfNeeded()
         return;
 
     m_hasScheduledDeliveryTask = true;
-    protect(context->eventLoop())->queueTask(TaskSource::PerformanceTimeline, [protectedThis = Ref { *this }, this] {
+    context->queueTask(TaskSource::PerformanceTimeline, [protectedThis = Ref { *this }, this] {
         RefPtr context = scriptExecutionContext();
         if (!context)
             return;

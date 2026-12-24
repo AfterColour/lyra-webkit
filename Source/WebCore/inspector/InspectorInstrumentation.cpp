@@ -32,6 +32,7 @@
 #include "config.h"
 #include "InspectorInstrumentation.h"
 
+#include "CSSStyleSheet.h"
 #include "CachedResource.h"
 #include "ComputedEffectTiming.h"
 #include "ContextDestructionObserverInlines.h"
@@ -82,6 +83,7 @@
 #include "PageRuntimeAgent.h"
 #include "PageTimelineAgent.h"
 #include "PlatformStrategies.h"
+#include "RemoteFrameClient.h"
 #include "RenderObjectInlines.h"
 #include "RenderObjectNode.h"
 #include "RenderView.h"
@@ -94,6 +96,7 @@
 #include "WebConsoleAgent.h"
 #include "WebDebuggerAgent.h"
 #include "WebGLRenderingContextBase.h"
+#include "WebInjectedScriptManager.h"
 #include "WebSocketFrame.h"
 #include "WorkerInspectorController.h"
 #include "WorkerOrWorkletGlobalScope.h"
@@ -105,14 +108,15 @@
 #include <JavaScriptCore/ScriptCallStack.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/WeakHashSet.h>
 
 namespace WebCore {
 
 using namespace Inspector;
 
-NODELETE static HashSet<InstrumentingAgents*>& instrumentingAgentsSet()
+NODELETE static WeakHashSet<InstrumentingAgents>& instrumentingAgentsSet()
 {
-    static NeverDestroyed<HashSet<InstrumentingAgents*>> set;
+    static NeverDestroyed<WeakHashSet<InstrumentingAgents>> set;
     return set;
 }
 
@@ -164,6 +168,19 @@ void InspectorInstrumentation::didClearWindowObjectInWorldImpl(InstrumentingAgen
         pageAgent->didClearWindowObjectInWorld(frame, world);
 
     evaluatePageProxyBootstrapScript(instrumentingAgents, frame, world);
+}
+
+void InspectorInstrumentation::willDestroyJSWindowProxyImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame, JSC::JSGlobalObject& globalObject)
+{
+    if (CheckedPtr frameRuntimeAgent = frame.inspectorController().instrumentingAgents().enabledFrameRuntimeAgent())
+        frameRuntimeAgent->willDestroyJSWindowProxy(globalObject);
+    else
+        Ref { frame.inspectorController().injectedScriptManager() }->discardInjectedScriptFor(globalObject);
+
+    if (CheckedPtr pageRuntimeAgent = instrumentingAgents.enabledPageRuntimeAgent())
+        pageRuntimeAgent->willDestroyJSWindowProxy(globalObject);
+    else if (RefPtr page = frame.page())
+        Ref { page->inspectorController().injectedScriptManager() }->discardInjectedScriptFor(globalObject);
 }
 
 bool InspectorInstrumentation::isDebuggerPausedImpl(InstrumentingAgents& instrumentingAgents)
@@ -375,7 +392,7 @@ void InspectorInstrumentation::documentDetachedImpl(InstrumentingAgents& instrum
     }
 }
 
-void InspectorInstrumentation::frameWindowDiscardedImpl(InstrumentingAgents& instrumentingAgents, LocalDOMWindow* window)
+void InspectorInstrumentation::frameWindowDiscardedImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame, LocalDOMWindow* window)
 {
     if (!instrumentingAgents.developerExtrasEnabled()) [[likely]]
         return;
@@ -383,8 +400,17 @@ void InspectorInstrumentation::frameWindowDiscardedImpl(InstrumentingAgents& ins
     if (!window)
         return;
 
-    if (CheckedPtr consoleAgent = instrumentingAgents.webConsoleAgent())
+    CheckedPtr consoleAgent = instrumentingAgents.webConsoleAgent();
+    if (consoleAgent)
         consoleAgent->frameWindowDiscarded(*window);
+
+    // The page's injected script manager may also hold scripts for this window.
+    RefPtr page = frame.page();
+    if (!page)
+        return;
+    Ref pageInstrumentingAgents = InspectorInstrumentation::instrumentingAgents(*page);
+    if (CheckedPtr pageConsoleAgent = pageInstrumentingAgents->webConsoleAgent(); pageConsoleAgent && pageConsoleAgent != consoleAgent)
+        pageConsoleAgent->frameWindowDiscarded(*window);
 }
 
 void InspectorInstrumentation::fontDataChangedImpl(InstrumentingAgents& instrumentingAgents, Document& document)
@@ -417,6 +443,25 @@ void InspectorInstrumentation::activeStyleSheetsUpdatedImpl(InstrumentingAgents&
     if (RefPtr frame = document.frame()) {
         if (CheckedPtr frameCSSAgent = frame->inspectorController().instrumentingAgents().enabledFrameCSSAgent())
             frameCSSAgent->activeStyleSheetsUpdated(document);
+    }
+}
+
+void InspectorInstrumentation::didMutateStyleSheetImpl(CSSStyleSheet& styleSheet, StyleSheetMutation mutation)
+{
+    RefPtr document = styleSheet.ownerDocument();
+    if (!document)
+        document = styleSheet.constructorDocument();
+    if (!document)
+        return;
+
+    if (RefPtr agents = instrumentingAgents(*document)) {
+        if (CheckedPtr cssAgent = agents->enabledCSSAgent())
+            cssAgent->didMutateStyleSheet(styleSheet, mutation);
+    }
+
+    if (RefPtr frame = document->frame()) {
+        if (CheckedPtr frameCSSAgent = frame->inspectorController().instrumentingAgents().enabledFrameCSSAgent())
+            frameCSSAgent->didMutateStyleSheet(styleSheet, mutation);
     }
 }
 
@@ -536,6 +581,8 @@ void InspectorInstrumentation::didScrollImpl(InstrumentingAgents& instrumentingA
 {
     if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
         pageAgent->didScroll();
+    if (CheckedPtr pageProxy { instrumentingAgents.enabledPageProxy() })
+        pageProxy->didScroll();
 }
 
 bool InspectorInstrumentation::handleTouchEventImpl(Node& node)
@@ -671,6 +718,18 @@ void InspectorInstrumentation::didPostMessageImpl(InstrumentingAgents& instrumen
 {
     if (CheckedPtr webDebuggerAgent = instrumentingAgents.enabledWebDebuggerAgent())
         webDebuggerAgent->didPostMessage(postMessageIdentifier, state);
+}
+
+void InspectorInstrumentation::didPostMessageFromRemoteFrameImpl(InstrumentingAgents& instrumentingAgents, int postMessageIdentifier, const Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace)
+{
+    if (CheckedPtr webDebuggerAgent = instrumentingAgents.enabledWebDebuggerAgent())
+        webDebuggerAgent->didPostMessageFromRemoteFrame(postMessageIdentifier, senderStackTrace);
+}
+
+void InspectorInstrumentation::captureRemotePostMessageStackTraceImpl(InstrumentingAgents& instrumentingAgents, JSC::JSGlobalObject& state, Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace)
+{
+    if (CheckedPtr webDebuggerAgent = instrumentingAgents.enabledWebDebuggerAgent())
+        webDebuggerAgent->captureRemotePostMessageStackTrace(state, senderStackTrace);
 }
 
 void InspectorInstrumentation::didFailPostMessageImpl(InstrumentingAgents& instrumentingAgents, int postMessageIdentifier)
@@ -834,6 +893,8 @@ void InspectorInstrumentation::didLayoutImpl(InstrumentingAgents& instrumentingA
     });
     if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
         pageAgent->didLayout();
+    if (CheckedPtr pageProxy { instrumentingAgents.enabledPageProxy() })
+        pageProxy->didLayout();
 }
 
 void InspectorInstrumentation::willCompositeImpl(InstrumentingAgents& instrumentingAgents)
@@ -903,6 +964,8 @@ void InspectorInstrumentation::didRecalculateStyleImpl(InstrumentingAgents& inst
         networkAgent->didRecalculateStyle();
     if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
         pageAgent->didRecalculateStyle();
+    if (CheckedPtr pageProxy { instrumentingAgents.enabledPageProxy() })
+        pageProxy->didRecalculateStyle();
 }
 
 void InspectorInstrumentation::didScheduleStyleRecalculationImpl(InstrumentingAgents& instrumentingAgents, Document& document)
@@ -993,6 +1056,8 @@ static String networkRequestId(InstrumentingAgents& instrumentingAgents, Resourc
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         return networkAgent->requestIdentifier(identifier);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        return networkProxy->requestIdentifier(identifier);
     return IdentifiersFactory::requestId(identifier.toUInt64());
 }
 
@@ -1068,6 +1133,8 @@ void InspectorInstrumentation::scriptImportedImpl(InstrumentingAgents& instrumen
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->setInitialScriptContent(identifier, sourceString);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->setInitialScriptContent(identifier, sourceString);
 }
 
 void InspectorInstrumentation::scriptExecutionBlockedByCSPImpl(InstrumentingAgents& instrumentingAgents, const String& directiveText)
@@ -1080,6 +1147,8 @@ void InspectorInstrumentation::didReceiveScriptResponseImpl(InstrumentingAgents&
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didReceiveScriptResponse(identifier);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didReceiveScriptResponse(identifier);
 }
 
 void InspectorInstrumentation::domContentLoadedEventFiredImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
@@ -1145,6 +1214,9 @@ void InspectorInstrumentation::didCommitLoadImpl(InstrumentingAgents& instrument
     if (frame.isMainFrame()) {
         if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
             networkAgent->mainFrameNavigated(*loader);
+        // FIXME: <https://webkit.org/b/336804> Preserve Log loses a cross-origin frame's resource data when its process leaves the page.
+        if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+            networkProxy->mainFrameNavigated(*loader);
 
         if (CheckedPtr consoleAgent = instrumentingAgents.webConsoleAgent())
             consoleAgent->mainFrameNavigated();
@@ -1215,6 +1287,8 @@ void InspectorInstrumentation::didCommitLoadImpl(InstrumentingAgents& instrument
     if (frame.isMainFrame()) {
         if (CheckedPtr pageTimelineAgent = instrumentingAgents.trackingPageTimelineAgent())
             pageTimelineAgent->mainFrameNavigated();
+        if (CheckedPtr frameTimelineAgent = instrumentingAgents.trackingFrameTimelineAgent())
+            frameTimelineAgent->mainFrameNavigated();
     }
 }
 
@@ -1263,8 +1337,12 @@ void InspectorInstrumentation::frameStartedLoadingImpl(InstrumentingAgents& inst
     if (frame.isMainFrame()) {
         if (CheckedPtr pageDebuggerAgent = instrumentingAgents.enabledPageDebuggerAgent())
             pageDebuggerAgent->mainFrameStartedLoading();
-        if (CheckedPtr pageTimelineAgent = instrumentingAgents.enabledPageTimelineAgent())
-            pageTimelineAgent->mainFrameStartedLoading();
+        if (CheckedPtr pageTimelineAgent = instrumentingAgents.enabledPageTimelineAgent()) {
+            if (pageTimelineAgent->mainFrameStartedLoading()) {
+                if (CheckedPtr frameTimelineAgent = instrumentingAgents.enabledFrameTimelineAgent())
+                    frameTimelineAgent->pageStartedAutoCapture();
+            }
+        }
         if (RefPtr page = frame.page())
             page->inspectorController().mainFrameStartedLoading();
     }
@@ -1304,7 +1382,7 @@ void InspectorInstrumentation::defaultAppearanceDidChangeImpl(InstrumentingAgent
 
 void InspectorInstrumentation::willDestroyCachedResourceImpl(CachedResource& cachedResource)
 {
-    for (RefPtr instrumentingAgent : instrumentingAgentsSet()) {
+    for (Ref instrumentingAgent : instrumentingAgentsSet()) {
         if (CheckedPtr inspectorNetworkAgent = instrumentingAgent->enabledNetworkAgent())
             inspectorNetworkAgent->willDestroyCachedResource(cachedResource);
     }
@@ -1443,7 +1521,7 @@ void InspectorInstrumentation::consoleTimeStampImpl(InstrumentingAgents& instrum
 {
     if (CheckedPtr timelineAgent = instrumentingAgents.trackingTimelineAgent()) {
         String message;
-        arguments->getFirstArgumentAsString(message);
+        Ref { WTF::move(arguments) }->getFirstArgumentAsString(message);
         timelineAgent->didTimeStamp(message);
      }
 }
@@ -1492,11 +1570,13 @@ void InspectorInstrumentation::consoleStartRecordingCanvasImpl(InstrumentingAgen
         canvasAgent->consoleStartRecordingCanvas(context, exec, options);
 }
 
+#if ENABLE(WEBGPU)
 void InspectorInstrumentation::consoleStartRecordingCanvasImpl(InstrumentingAgents& instrumentingAgents, GPUDevice& device, JSC::JSGlobalObject& exec, JSC::JSObject* options)
 {
     if (CheckedPtr canvasAgent = instrumentingAgents.enabledCanvasAgent())
         canvasAgent->consoleStartRecordingCanvas(device, exec, options);
 }
+#endif
 
 void InspectorInstrumentation::consoleStopRecordingCanvasImpl(InstrumentingAgents& instrumentingAgents, CanvasRenderingContext& context)
 {
@@ -1504,11 +1584,13 @@ void InspectorInstrumentation::consoleStopRecordingCanvasImpl(InstrumentingAgent
         canvasAgent->consoleStopRecordingCanvas(context);
 }
 
+#if ENABLE(WEBGPU)
 void InspectorInstrumentation::consoleStopRecordingCanvasImpl(InstrumentingAgents& instrumentingAgents, GPUDevice& device)
 {
     if (CheckedPtr canvasAgent = instrumentingAgents.enabledCanvasAgent())
         canvasAgent->consoleStopRecordingCanvas(device);
 }
+#endif
 
 void InspectorInstrumentation::didDispatchDOMStorageEventImpl(InstrumentingAgents& instrumentingAgents, Page& page, const String& key, const String& oldValue, const String& newValue, StorageType storageType, const SecurityOrigin& securityOrigin)
 {
@@ -1629,6 +1711,7 @@ void InspectorInstrumentation::didChangeCSSCanvasClientNodesImpl(InstrumentingAg
 {
     RefPtr<InstrumentingAgents> agents = &instrumentingAgents;
 
+#if ENABLE(WEBGPU)
     if (RefPtr gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(canvasBase.renderingContext())) {
         RefPtr device = gpuCanvasContext->device();
         if (!device)
@@ -1638,6 +1721,7 @@ void InspectorInstrumentation::didChangeCSSCanvasClientNodesImpl(InstrumentingAg
         if (!agents)
             return;
     }
+#endif
 
     if (CheckedPtr frameCanvasAgent = agents->enabledFrameCanvasAgent())
         frameCanvasAgent->didChangeCSSCanvasClientNodes(canvasBase);
@@ -1655,6 +1739,7 @@ void InspectorInstrumentation::didChangeCanvasSizeImpl(InstrumentingAgents& inst
 {
     CheckedPtr<InspectorCanvasAgent> canvasAgent;
 
+#if ENABLE(WEBGPU)
     if (RefPtr gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(context)) {
         RefPtr device = gpuCanvasContext->device();
         if (!device)
@@ -1666,6 +1751,7 @@ void InspectorInstrumentation::didChangeCanvasSizeImpl(InstrumentingAgents& inst
 
         canvasAgent = agents->enabledCanvasAgent();
     } else
+#endif
         canvasAgent = instrumentingAgents.enabledCanvasAgent();
 
     if (canvasAgent)
@@ -1725,6 +1811,7 @@ bool InspectorInstrumentation::isWebGLProgramHighlightedImpl(InstrumentingAgents
 }
 #endif
 
+#if ENABLE(WEBGPU)
 void InspectorInstrumentation::didCreateWebGPUDeviceImpl(InstrumentingAgents& instrumentingAgents, GPUDevice& device)
 {
     if (CheckedPtr canvasAgent = instrumentingAgents.enabledCanvasAgent())
@@ -1804,6 +1891,7 @@ RefPtr<WebGPU::RenderPipeline> InspectorInstrumentation::renderPipelineForWebGPU
         return canvasAgent->renderPipelineForWebGPUHighlighting(pipeline, canvasColorAttachmentMask);
     return nullptr;
 }
+#endif // ENABLE(WEBGPU)
 
 void InspectorInstrumentation::willApplyKeyframeEffectImpl(InstrumentingAgents& instrumentingAgents, const Styleable& target, KeyframeEffect& effect, const ComputedEffectTiming& computedTiming)
 {
@@ -1955,12 +2043,12 @@ void InspectorInstrumentation::didFireObserverCallbackImpl(InstrumentingAgents& 
 
 void InspectorInstrumentation::registerInstrumentingAgents(InstrumentingAgents& instrumentingAgents)
 {
-    instrumentingAgentsSet().add(&instrumentingAgents);
+    instrumentingAgentsSet().add(instrumentingAgents);
 }
 
 void InspectorInstrumentation::unregisterInstrumentingAgents(InstrumentingAgents& instrumentingAgents)
 {
-    instrumentingAgentsSet().remove(&instrumentingAgents);
+    instrumentingAgentsSet().remove(instrumentingAgents);
 }
 
 InstrumentingAgents& InspectorInstrumentation::instrumentingAgents(const RenderObject& renderer)
@@ -2006,6 +2094,9 @@ InstrumentingAgents& InspectorInstrumentation::instrumentingAgents(const LocalFr
 
 InstrumentingAgents* InspectorInstrumentation::instrumentingAgents(Document& document)
 {
+    if (document.isInDestructor())
+        return nullptr;
+
     Page* page = document.page();
     if (!page && document.templateDocumentHost())
         page = document.templateDocumentHost()->page();

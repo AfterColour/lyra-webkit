@@ -32,6 +32,7 @@
 #include "ResourceRequest.h"
 #include <JavaScriptCore/JSStringRefCPP.h>
 #include <JavaScriptCore/JavaScript.h>
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
@@ -53,7 +54,8 @@ static void appendUTF8(Vector<uint8_t>& vector, StringView string, size_t length
 {
     auto offset = vector.size();
     vector.grow(offset + length);
-    auto buffer = byteCast<char8_t>(vector.mutableSpan().subspan(offset));
+    Borrow borrowedVector { vector };
+    auto buffer = byteCast<char8_t>(borrowedVector->mutableSpan().subspan(offset));
     auto result = string.is8Bit() ? WTF::Unicode::convert(string.span8(), buffer) : WTF::Unicode::convertReplacingUnpairedSurrogates(string.span16(), buffer);
     RELEASE_ASSERT(result.code == WTF::Unicode::ConversionResultCode::Success && result.buffer.size() == length);
 }
@@ -93,7 +95,7 @@ std::expected<ModifyHeadersAction, std::error_code> ModifyHeadersAction::parse(c
         if (!array)
             return makeUnexpected(ContentExtensionError::JSONModifyHeadersNotArray);
         Vector<ModifyHeaderInfo> vector(ReserveCapacityTag { }, array->length());
-        for (auto& value : *array) {
+        for (Ref value : *array) {
             auto info = ModifyHeaderInfo::parse(value.get());
             if (!info)
                 return makeUnexpected(info.error());
@@ -117,16 +119,6 @@ std::expected<ModifyHeadersAction, std::error_code> ModifyHeadersAction::parse(c
     return ModifyHeadersAction { WTF::move(*requestHeaders), WTF::move(*responseHeaders), static_cast<uint32_t>(priority.value()) };
 }
 
-ModifyHeadersAction ModifyHeadersAction::isolatedCopy() const &
-{
-    return { crossThreadCopy(requestHeaders), crossThreadCopy(responseHeaders), crossThreadCopy(priority) };
-}
-
-ModifyHeadersAction ModifyHeadersAction::isolatedCopy() &&
-{
-    return { crossThreadCopy(WTF::move(requestHeaders)), crossThreadCopy(WTF::move(responseHeaders)), crossThreadCopy(priority) };
-}
-
 void ModifyHeadersAction::serialize(Vector<uint8_t>& vector) const
 {
     auto beginIndex = vector.size();
@@ -134,10 +126,10 @@ void ModifyHeadersAction::serialize(Vector<uint8_t>& vector) const
     append(vector, priority);
     auto requestHeadersLengthIndex = vector.size();
     append(vector, 0);
-    for (auto& headerInfo : requestHeaders)
+    for (auto& headerInfo : borrow(requestHeaders))
         headerInfo.serialize(vector);
     writeLengthToVectorAtOffset(vector, requestHeadersLengthIndex);
-    for (auto& headerInfo : responseHeaders)
+    for (auto& headerInfo : borrow(responseHeaders))
         headerInfo.serialize(vector);
     writeLengthToVectorAtOffset(vector, beginIndex);
 }
@@ -171,7 +163,7 @@ size_t ModifyHeadersAction::serializedLength(std::span<const uint8_t> span)
 
 void ModifyHeadersAction::applyToRequest(ResourceRequest& request, HashMap<String, ModifyHeadersAction::ModifyHeadersOperationType>& headerNameToFirstOperationApplied)
 {
-    for (auto& info : requestHeaders)
+    for (auto& info : borrow(requestHeaders))
         info.applyToRequest(request, headerNameToFirstOperationApplied);
 }
 
@@ -234,16 +226,6 @@ auto ModifyHeadersAction::ModifyHeaderInfo::parse(const JSON::Value& infoValue) 
     if (operation == "remove"_s)
         return ModifyHeaderInfo { RemoveOperation { WTF::move(header) } };
     return makeUnexpected(ContentExtensionError::JSONModifyHeadersInvalidOperation);
-}
-
-auto ModifyHeadersAction::ModifyHeaderInfo::isolatedCopy() const & -> ModifyHeaderInfo
-{
-    return { crossThreadCopy(operation) };
-}
-
-auto ModifyHeadersAction::ModifyHeaderInfo::isolatedCopy() && -> ModifyHeaderInfo
-{
-    return { crossThreadCopy(WTF::move(operation)) };
 }
 
 void ModifyHeadersAction::ModifyHeaderInfo::serialize(Vector<uint8_t>& vector) const
@@ -323,7 +305,7 @@ std::expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON:
 
     auto priority = static_cast<uint32_t>(std::max(redirectObject.getInteger("priority"_s).value_or(0), 0));
 
-    if (auto extensionPath = redirect->getString("extension-path"_s); !!extensionPath) {
+    if (String extensionPath = redirect->getString("extension-path"_s); !!extensionPath) {
         if (!extensionPath.startsWith('/'))
             return makeUnexpected(ContentExtensionError::JSONRedirectExtensionPathDoesNotStartWithSlash);
         return RedirectAction { ExtensionPathAction { WTF::move(extensionPath) }, priority };
@@ -339,8 +321,8 @@ std::expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON:
         return RedirectAction { WTF::move(*parsedTransform), priority };
     }
 
-    if (auto urlString = redirect->getString("url"_s); !!urlString) {
-        URL url { urlString };
+    if (String urlString = redirect->getString("url"_s); !!urlString) {
+        URL url { urlString.impl() };
         if (!url.isValid())
             return makeUnexpected(ContentExtensionError::JSONRedirectURLInvalid);
         if (url.protocolIsJavaScript())
@@ -349,16 +331,6 @@ std::expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON:
     }
 
     return makeUnexpected(ContentExtensionError::JSONRedirectInvalidType);
-}
-
-RedirectAction RedirectAction::isolatedCopy() const &
-{
-    return { crossThreadCopy(action), priority };
-}
-
-RedirectAction RedirectAction::isolatedCopy() &&
-{
-    return { crossThreadCopy(WTF::move(action)), priority };
 }
 
 void RedirectAction::serialize(Vector<uint8_t>& vector) const
@@ -423,7 +395,7 @@ void RedirectAction::modifyURL(URL& originalURL, const URL& extensionBaseURL)
     }, [&] (const URLTransformAction& action) {
         action.applyToURL(originalURL);
     }, [&] (const URLAction& action) {
-        originalURL = URL { action.url };
+        originalURL = URL { action.url.impl() };
     }), action);
 }
 
@@ -478,9 +450,9 @@ void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
     // Effectively execute this JavaScript:
     // const regexp = new RegExp(regexFilter);
     // const result = url.match(regexp);
-    JSValueRef regexFilterValue = JSValueMakeString(context, createJSString(regexFilter).get());
+    JSValueRef regexFilterValue = JSValueMakeString(context, createJSString(regexFilter.impl()).get());
     JSObjectRef regexp = JSObjectMakeRegExp(context, 1, &regexFilterValue, nullptr);
-    JSValueRef urlValue = JSValueMakeString(context, createJSString(url.string()).get());
+    JSValueRef urlValue = JSValueMakeString(context, createJSString(protect(url.string())).get());
     JSObjectRef matchFunction = JSValueToObject(context, getProperty(urlValue, "match"_s), nullptr);
     JSValueRef result = JSObjectCallAsFunction(context, matchFunction, toObject(urlValue), 1, &regexp, nullptr);
     if (!JSValueIsArray(context, result))
@@ -491,7 +463,7 @@ void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
     for (size_t i = 0; i < std::min<size_t>(10, resultLength); i++)
         substitution = makeStringByReplacingAll(substitution, makeString('\\', i), valueToWTFString(getArrayValue(result, i)));
 
-    URL replacementURL(substitution);
+    URL replacementURL(substitution.impl());
     if (replacementURL.isValid())
         url = WTF::move(replacementURL);
 }
@@ -499,7 +471,7 @@ void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
 auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) -> std::expected<URLTransformAction, std::error_code>
 {
     URLTransformAction action;
-    if (auto fragment = transform.getString("fragment"_s); !!fragment) {
+    if (String fragment = transform.getString("fragment"_s); !!fragment) {
         if (!fragment.isEmpty() && !fragment.startsWith('#'))
             return makeUnexpected(ContentExtensionError::JSONRedirectInvalidFragment);
         action.fragment = WTF::move(fragment);
@@ -507,7 +479,7 @@ auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) ->
     action.host = transform.getString("host"_s);
     action.password = transform.getString("password"_s);
     action.path = transform.getString("path"_s);
-    auto port = transform.getString("port"_s);
+    String port = transform.getString("port"_s);
     if (!!port) {
         if (port.isEmpty())
             action.port = { std::optional<uint16_t> { } };
@@ -520,7 +492,7 @@ auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) ->
     }
 
     if (auto uncanonicalizedScheme = transform.getString("scheme"_s); !!uncanonicalizedScheme) {
-        auto scheme = WTF::URLParser::maybeCanonicalizeScheme(uncanonicalizedScheme);
+        std::optional<String> scheme = WTF::URLParser::maybeCanonicalizeScheme(uncanonicalizedScheme);
         if (!scheme)
             return makeUnexpected(ContentExtensionError::JSONRedirectURLSchemeInvalid);
         if (scheme == "javascript"_s)
@@ -534,24 +506,12 @@ auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) ->
             return makeUnexpected(parsedQueryTransform.error());
         action.queryTransform = *parsedQueryTransform;
     } else {
-        auto query = transform.getString("query"_s);
+        String query = transform.getString("query"_s);
         if (!query.isEmpty() && !query.startsWith('?'))
             return makeUnexpected(ContentExtensionError::JSONRedirectInvalidQuery);
         action.queryTransform = WTF::move(query);
     }
     return action;
-}
-
-auto RedirectAction::URLTransformAction::isolatedCopy() const & -> URLTransformAction
-{
-    return { crossThreadCopy(fragment), crossThreadCopy(host), crossThreadCopy(password), crossThreadCopy(path), crossThreadCopy(port), crossThreadCopy(queryTransform),
-        crossThreadCopy(scheme), crossThreadCopy(username) };
-}
-
-auto RedirectAction::URLTransformAction::isolatedCopy() && -> URLTransformAction
-{
-    return { crossThreadCopy(WTF::move(fragment)), crossThreadCopy(WTF::move(host)), crossThreadCopy(WTF::move(password)), crossThreadCopy(WTF::move(path)), crossThreadCopy(WTF::move(port)),
-        crossThreadCopy(WTF::move(queryTransform)), crossThreadCopy(WTF::move(scheme)), crossThreadCopy(WTF::move(username)) };
 }
 
 void RedirectAction::URLTransformAction::serialize(Vector<uint8_t>& vector) const
@@ -718,7 +678,7 @@ auto RedirectAction::URLTransformAction::QueryTransform::parse(const JSON::Objec
         if (!addOrReplaceParametersArray)
             return makeUnexpected(ContentExtensionError::JSONAddOrReplaceParametersNotArray);
         Vector<QueryKeyValue> keyValues(ReserveCapacityTag { }, addOrReplaceParametersArray->length());
-        for (auto& queryKeyValue : *addOrReplaceParametersArray) {
+        for (Ref queryKeyValue : *addOrReplaceParametersArray) {
             auto keyValue = QueryKeyValue::parse(queryKeyValue.get());
             if (!keyValue)
                 return makeUnexpected(keyValue.error());
@@ -764,12 +724,12 @@ void RedirectAction::URLTransformAction::QueryTransform::applyToURL(URL& url) co
         return;
 
     HashSet<String> keysToRemove;
-    for (auto& key : removeParams)
+    for (auto& key : borrow(removeParams))
         keysToRemove.add(key);
 
     Vector<KeyValuePair<String, String>> keysToAdd;
     HashMap<String, String> keysToReplace;
-    for (auto& [key, replaceOnly, value] : addOrReplaceParams) {
+    for (auto& [key, replaceOnly, value] : borrow(addOrReplaceParams)) {
         if (replaceOnly)
             keysToReplace.add(key, value);
         else
@@ -786,13 +746,13 @@ void RedirectAction::URLTransformAction::QueryTransform::applyToURL(URL& url) co
         }
 
         auto& key = nameAndValue->key;
-        if (key.isEmpty()) {
+        if (isEmpty(key)) {
             ASSERT_NOT_REACHED();
             continue;
         }
 
         // Removal takes precedence over replacement.
-        if (keysToRemove.contains(key)) {
+        if (keysToRemove.contains(key.get())) {
             modifiedQuery = true;
             continue;
         }
@@ -800,7 +760,7 @@ void RedirectAction::URLTransformAction::QueryTransform::applyToURL(URL& url) co
         if (!transformedQuery.isEmpty())
             transformedQuery.append('&');
 
-        if (auto iterator = keysToReplace.find(key); iterator != keysToReplace.end()) {
+        if (auto iterator = keysToReplace.find(key.get()); iterator != keysToReplace.end()) {
             modifiedQuery = true;
             transformedQuery.append(key, '=', iterator->value);
             continue;
@@ -810,7 +770,7 @@ void RedirectAction::URLTransformAction::QueryTransform::applyToURL(URL& url) co
     }
 
     // Adding takes precedence over both removal and replacement.
-    for (auto& [keyToAdd, valueToAdd] : keysToAdd) {
+    for (auto& [keyToAdd, valueToAdd] : borrow(keysToAdd)) {
         if (!transformedQuery.isEmpty())
             transformedQuery.append('&');
         transformedQuery.append(keyToAdd, '=', valueToAdd);
@@ -821,26 +781,16 @@ void RedirectAction::URLTransformAction::QueryTransform::applyToURL(URL& url) co
         url.setQuery(transformedQuery.toString());
 }
 
-auto RedirectAction::URLTransformAction::QueryTransform::isolatedCopy() const & -> QueryTransform
-{
-    return { crossThreadCopy(addOrReplaceParams), crossThreadCopy(removeParams) };
-}
-
-auto RedirectAction::URLTransformAction::QueryTransform::isolatedCopy() && -> QueryTransform
-{
-    return { crossThreadCopy(WTF::move(addOrReplaceParams)), crossThreadCopy(WTF::move(removeParams)) };
-}
-
 void RedirectAction::URLTransformAction::QueryTransform::serialize(Vector<uint8_t>& vector) const
 {
     auto beginIndex = vector.size();
     append(vector, 0);
     auto keyValueBeginIndex = vector.size();
     append(vector, 0);
-    for (auto& queryKeyValue : addOrReplaceParams)
+    for (auto& queryKeyValue : borrow(addOrReplaceParams))
         queryKeyValue.serialize(vector);
     writeLengthToVectorAtOffset(vector, keyValueBeginIndex);
-    for (auto& string : removeParams) {
+    for (auto& string : borrow(removeParams)) {
         auto length = utf8Length(string);
         append(vector, length);
         appendUTF8(vector, string, length);

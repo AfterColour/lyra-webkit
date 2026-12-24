@@ -36,7 +36,6 @@
 #include "OutlinePainter.h"
 #include "PointerEventsHitRules.h"
 #include "RenderElementInlines.h"
-#include "RenderImageResource.h"
 #include "RenderLayer.h"
 #include "RenderObjectInlines.h"
 #include "SVGElementTypeHelpers.h"
@@ -56,9 +55,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(LegacyRenderSVGImage);
 
 LegacyRenderSVGImage::LegacyRenderSVGImage(SVGImageElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : LegacyRenderSVGModelObject(Type::LegacySVGImage, element, WTF::move(style), SVGModelObjectFlag::UsesBoundaryCaching)
-    , m_imageResource(makeUniqueRef<RenderImageResource>())
 {
-    imageResource().initialize(*this);
     ASSERT(isLegacyRenderSVGImage());
 }
 
@@ -77,7 +74,7 @@ void LegacyRenderSVGImage::imageFinishedLoading(const Style::Image& image)
 
 void LegacyRenderSVGImage::willBeDestroyed()
 {
-    imageResource().willBeDestroyed();
+    loadedImageWillBeDestroyed(protect(m_styleImage).get());
     LegacyRenderSVGModelObject::willBeDestroyed();
 }
 
@@ -88,7 +85,7 @@ SVGImageElement& LegacyRenderSVGImage::imageElement() const
 
 FloatRect LegacyRenderSVGImage::calculateObjectBoundingBox() const
 {
-    return calculateSVGImageObjectBoundingBox(protect(imageElement()), protect(style()), protect(imageResource().cachedImage()));
+    return calculateSVGImageObjectBoundingBox(protect(imageElement()), *this, protect(styleImage()));
 }
 
 bool LegacyRenderSVGImage::updateImageViewport()
@@ -152,7 +149,7 @@ void LegacyRenderSVGImage::paint(PaintInfo& paintInfo, const LayoutPoint&)
     }
 
     if (paintInfo.context().paintingDisabled() || paintInfo.phase != PaintPhase::Foreground
-        || usedStyle().visibility() == UsedVisibility::Hidden || !imageResource().cachedImage())
+        || usedStyle().visibility() == UsedVisibility::Hidden || !cachedImage())
         return;
 
     FloatRect boundingBox = repaintRectInLocalCoordinates();
@@ -180,8 +177,11 @@ void LegacyRenderSVGImage::paint(PaintInfo& paintInfo, const LayoutPoint&)
 
 void LegacyRenderSVGImage::paintForeground(PaintInfo& paintInfo)
 {
-    RefPtr styleImage = imageResource().styleImage();
+    RefPtr styleImage = m_styleImage;
     if (!styleImage || !styleImage->canDraw(*this))
+        return;
+
+    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !styleImage->isOriginClean(protect(protect(document())->securityOrigin())))
         return;
 
     auto placement = calculateSVGImagePlacement(*styleImage, *this, imageElement().preserveAspectRatio(), m_objectBoundingBox);
@@ -192,8 +192,8 @@ void LegacyRenderSVGImage::paintForeground(PaintInfo& paintInfo)
     auto descriptor = calculateSVGImageDrawDescriptor(*styleImage, *this, context, placement.imageRenderingRectangle.size(), destRect.size(), paintInfo.paintBehavior);
     styleImage->draw(context, *this, descriptor, destRect, srcRect);
 
-    if (RefPtr cachedImage = imageResource().cachedImage(); cachedImage && !context.paintingDisabled())
-        protect(document())->didPaintImage(protect(imageElement()), cachedImage, destRect);
+    if (!context.paintingDisabled())
+        protect(document())->didPaintImage(protect(imageElement()), styleImage.get(), destRect);
 }
 
 void LegacyRenderSVGImage::invalidateBufferedForeground()
@@ -236,7 +236,7 @@ bool LegacyRenderSVGImage::nodeAtFloatPoint(const HitTestRequest& request, HitTe
 void LegacyRenderSVGImage::forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>& function)
 {
     LegacyRenderSVGModelObject::forEachStyleImage(function);
-    if (RefPtr image = imageResource().styleImage())
+    if (RefPtr image = m_styleImage)
         function(*image);
 }
 
@@ -262,9 +262,9 @@ void LegacyRenderSVGImage::imageChanged(const Style::Image&, const IntRect*)
 
     repaint();
 
-    if (RefPtr image = imageResource().cachedImage(); image && image->currentFrameIsComplete()) {
+    if (RefPtr styleImage = m_styleImage; styleImage && styleImage->currentFrameIsComplete(this)) {
         if (auto styleable = Styleable::fromRenderer(*this))
-            protect(document())->didLoadImage(styleable->element, image);
+            protect(document())->didLoadImage(styleable->element, styleImage.get());
     }
 }
 

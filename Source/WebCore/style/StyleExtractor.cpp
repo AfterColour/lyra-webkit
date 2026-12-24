@@ -188,6 +188,9 @@ bool Extractor::updateStyleIfNeededForProperty(Element& element, const std::opti
 {
     Ref document = element.document();
 
+    if (RefPtr owner = document->ownerElement(); owner && !owner->renderer())
+        protect(owner->document())->updateStyleIfNeeded();
+
     document->styleScope().flushPendingUpdate();
 
     auto hasValidStyle = [&] {
@@ -473,6 +476,12 @@ CheckedPtr<const Style::ComputedStyle> Extractor::computeStyle(CSSPropertyID pro
     return style;
 }
 
+bool Extractor::isDisabledBySettings(CSSPropertyID propertyID) const
+{
+    RefPtr element = m_element;
+    return element && !isInternal(propertyID) && !isExposed(propertyID, protect(element->document().settings()));
+}
+
 RefPtr<CSSValue> Extractor::propertyValue(CSSPropertyID propertyID, UpdateLayout updateLayout, ExtractorState::PropertyValueType valueType) const
 {
     std::unique_ptr<Style::ComputedStyle> ownedStyle;
@@ -573,7 +582,7 @@ WTF::String Extractor::propertyValueSerializationInStyle(const Style::ComputedSt
 
     auto valueSerialization = value->cssText(serializationContext);
 
-    RELEASE_ASSERT_WITH_MESSAGE(directSerialization == valueSerialization, "Direct serialization, '%s', does not match value serialization, '%s', for property '%s'", makeUTF8CString(directSerialization), makeUTF8CString(valueSerialization), nameLiteral(propertyID).characters());
+    RELEASE_ASSERT_WITH_MESSAGE(directSerialization == valueSerialization, "Direct serialization, '%s', does not match value serialization, '%s', for property '%s'", directSerialization, valueSerialization, nameLiteral(propertyID));
 
     return directSerialization;
 #else

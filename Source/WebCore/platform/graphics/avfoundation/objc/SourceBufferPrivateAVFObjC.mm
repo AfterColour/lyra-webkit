@@ -97,7 +97,7 @@ SourceBufferPrivateAVFObjC::SourceBufferPrivateAVFObjC(MediaSourcePrivateAVFObjC
 {
     ALWAYS_LOG(LOGIDENTIFIER);
 
-    configureParser(m_parser);
+    configureParser(protect(m_parser));
 }
 
 SourceBufferPrivateAVFObjC::~SourceBufferPrivateAVFObjC()
@@ -355,8 +355,9 @@ void SourceBufferPrivateAVFObjC::processFormatDescriptionForTrackId(Ref<TrackInf
     }
 }
 
-void SourceBufferPrivateAVFObjC::didProvideContentKeyRequestInitializationDataForTrackID(Ref<SharedBuffer>&& initData, TrackID trackID)
+void SourceBufferPrivateAVFObjC::didProvideContentKeyRequestInitializationDataForTrackID(Ref<SharedBuffer>&& initDataMoveIn, TrackID trackID)
 {
+    Ref initData = WTF::move(initDataMoveIn);
     assertIsCurrent(m_dispatcher.get());
 
     RefPtr mediaSource = downcast<MediaSourcePrivateAVFObjC>(m_mediaSource.get());
@@ -394,7 +395,7 @@ void SourceBufferPrivateAVFObjC::didProvideContentKeyRequestInitializationDataFo
 #endif
             if (!keyIDs)
                 return;
-            protectedThis->callOnMainThreadWithPlayer([initDataType = initDataType.isolatedCopy(), initData](auto& player) {
+            protectedThis->callOnMainThreadWithPlayer([initDataType, initData](auto& player) {
                 player.initializationDataEncountered(initDataType, initData->tryCreateArrayBuffer());
             });
             protectedThis->setWaitingForKey(true);
@@ -676,8 +677,9 @@ void SourceBufferPrivateAVFObjC::enqueueSample(Ref<MediaSample>&& sample, TrackI
     enqueueSample(downcast<MediaSampleAVFObjC>(WTF::move(sample)), trackId);
 }
 
-void SourceBufferPrivateAVFObjC::enqueueSample(Ref<MediaSampleAVFObjC>&& sample, TrackID trackId)
+void SourceBufferPrivateAVFObjC::enqueueSample(Ref<MediaSampleAVFObjC>&& sampleMoveIn, TrackID trackId)
 {
+    const Ref sample = WTF::move(sampleMoveIn);
     auto logSiteIdentifier = LOGIDENTIFIER;
     DEBUG_LOG(logSiteIdentifier, "track ID = ", trackId, ", sample = ", sample.get());
 

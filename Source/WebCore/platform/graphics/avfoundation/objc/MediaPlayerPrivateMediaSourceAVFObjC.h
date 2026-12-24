@@ -51,7 +51,6 @@ OBJC_PROTOCOL(WebSampleBufferVideoRendering);
 typedef struct OpaqueCMTimebase* CMTimebaseRef;
 typedef struct CF_BRIDGED_TYPE(id) __CVBuffer *CVPixelBufferRef;
 typedef struct __CVBuffer *CVOpenGLTextureRef;
-typedef struct OpaqueFigVideoTarget *FigVideoTargetRef;
 
 namespace WebCore {
 
@@ -152,8 +151,10 @@ public:
 
     void needsVideoLayerChanged();
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     void setVideoTarget(const PlatformVideoTarget&) final;
+#endif
+#if ENABLE(LINEAR_MEDIA_PLAYER)
     void maybeUpdateDisplayLayer();
 #endif
 
@@ -376,6 +377,7 @@ private:
     MediaTime m_lastSeekTime WTF_GUARDED_BY_CAPABILITY(mainThread);
     FloatSize m_naturalSize; WTF_GUARDED_BY_CAPABILITY(mainThread)
     double m_rate WTF_GUARDED_BY_CAPABILITY(mainThread) { 1 };
+    bool m_isPlaying WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
     mutable bool m_loadingProgressed WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
     bool m_hasAvailableVideoFrame WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
     bool m_allRenderersHaveAvailableSamples WTF_GUARDED_BY_CAPABILITY(mainThread) { false };

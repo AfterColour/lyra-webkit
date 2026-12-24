@@ -199,6 +199,8 @@ public:
 
     NODELETE RemoteRenderingBackendIdentifier renderingBackendIdentifier() const;
 
+    // Creates the backend on the current GPU process connection, first disconnecting from a closed
+    // one. Must not be called while painting: disconnecting destroys the contexts of the image buffer sets.
     RemoteRenderingBackendIdentifier ensureBackendCreated();
 
     bool isGPUProcessConnectionClosed() const { return !m_connection; }
@@ -207,6 +209,8 @@ public:
     // the new GPU process, which never had the resource and terminates this process for it.
     bool canSendRelease() const { return m_connection && m_gpuProcessIPCConnection && m_gpuProcessIPCConnection->isValid(); }
 
+    // These return null if the GPU process connection has closed. They do not disconnect then, but
+    // schedule the disconnect, so they can be called while painting.
     RefPtr<IPC::StreamClientConnection> connection();
     // The connection of the GPU process connection that connection() was created on.
     RefPtr<IPC::Connection> gpuProcessIPCConnection();
@@ -240,6 +244,10 @@ private:
     void gpuProcessConnectionDidClose();
     void disconnectGPUProcess();
     void ensureGPUProcessConnection();
+    void ensureCurrentGPUProcessConnection();
+    // Calls gpuProcessConnectionDidClose() in a task of its own, so that it can be called while painting.
+    void scheduleGPUProcessConnectionDidClose(IPC::Connection&);
+    bool isGPUProcessConnectionOpen() const;
 
     bool dispatchMessage(IPC::Connection&, IPC::Decoder&);
     NODELETE bool dispatchSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&);
@@ -258,7 +266,7 @@ private:
     void dispatch(Function<void()>&&) final;
 
     ThreadSafeWeakPtr<SerialFunctionDispatcher> m_dispatcher;
-    WeakPtr<GPUProcessConnection> m_gpuProcessConnection; // Only for main thread operation.
+    ThreadSafeWeakPtr<GPUProcessConnection> m_gpuProcessConnection; // Only for main thread operation.
     RefPtr<IPC::StreamClientConnection> m_connection;
     RefPtr<IPC::Connection> m_gpuProcessIPCConnection;
     RefPtr<RemoteSharedResourceCacheProxy> m_sharedResourceCache;
@@ -278,6 +286,7 @@ private:
     RenderingUpdateID m_renderingUpdateID;
     RenderingUpdateID m_didRenderingUpdateID;
     bool m_isResponsive { true };
+    bool m_hasScheduledGPUProcessConnectionDidClose { false };
 
 #if USE(GRAPHICS_LAYER_WC)
     // The semaphore the GPU process signals for every Flush, sent to it once per connection.

@@ -21,7 +21,7 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if HAVE_APPKIT_GESTURES_SUPPORT
+#if HAVE_APPKIT_GESTURES_SUPPORT && canImport(Recap)
 
 import Foundation
 import struct Foundation.URL
@@ -666,9 +666,11 @@ extension MacTouchSupportTests.Basic {
 
     @Test
     func touchAndHoldThatOpensContextMenuCancelsPointer() async throws {
+        // A press that became a drag would get the drag's menu, not the long press's.
         let html = """
             <a id="link" href="https://webkit.org" style="font-size: 30px; display: block;">WebKit Link</a>
             <script>
+            document.addEventListener("dragstart", event => event.preventDefault());
             window.eventLog = [];
             for (const type of ["pointerdown", "pointerup", "pointercancel"])
                 document.getElementById("link").addEventListener(type, event => window.eventLog.push(`${event.type}:${event.button}`));
@@ -1053,6 +1055,53 @@ extension MacTouchSupportTests.Basic {
         )
 
         #expect(firstRangeEditorState.postLayoutData != nil)
+    }
+
+    @Test
+    func tapAndDragTextSelectionReleasesTheMouseButton() async throws {
+        try await loadHTML()
+
+        try await page.callJavaScript {
+            """
+            window.mouseButtonEvents = [];
+            for (const type of ["mousedown", "mouseup"])
+                document.addEventListener(type, event => window.mouseButtonEvents.push(type), true);
+            """
+        }
+
+        let toBounds = try await screenBoundsOfText("to")
+        let crazyBounds = try await screenBoundsOfText("crazy")
+
+        await recap.play { composer in
+            composer.humanTap(at: toBounds.center, for: .seconds(0.1))
+            composer.advanceTime(0.1)
+            composer.drag(withStart: toBounds.center, end: crazyBounds.center, duration: .seconds(1))
+            composer.advanceTime(0.5)
+        }
+
+        await page.waitForPendingMouseEvents()
+        await page.waitForNextPresentationUpdate()
+
+        let events = try await page.callJavaScript(returning: [String].self) { "return window.mouseButtonEvents;" }
+
+        #expect(try await selectedText() == "to the crazy")
+        #expect(events.filter { $0 == "mousedown" }.count == events.filter { $0 == "mouseup" }.count, "\(events)")
+        #expect(events.last == "mouseup", "\(events)")
+
+        try await page.callJavaScript { "window.mouseButtonEvents = [];" }
+
+        let onesBounds = try await screenBoundsOfText("ones")
+
+        await recap.play { composer in
+            composer.humanTap(at: onesBounds.center, for: .seconds(0.1))
+            composer.advanceTime(0.5)
+        }
+
+        await page.waitForPendingMouseEvents()
+        await page.waitForNextPresentationUpdate()
+
+        let eventsForNextTap = try await page.callJavaScript(returning: [String].self) { "return window.mouseButtonEvents;" }
+        #expect(eventsForNextTap == ["mousedown", "mouseup"])
     }
 
     @Test(
@@ -1612,8 +1661,12 @@ extension MacTouchSupportTests.Basic {
 
     @Test
     func touchAndHoldOnLinkOpensContextMenuBeforeLifting() async throws {
+        // A press that became a drag would get the drag's menu, not the long press's.
         let html = """
             <a id="link" href="https://webkit.org" style="font-size: 30px; display: block;">WebKit Link</a>
+            <script>
+            document.addEventListener("dragstart", event => event.preventDefault());
+            </script>
             """
         try await page.load(html: html).wait()
 
@@ -1811,9 +1864,11 @@ extension MacTouchSupportTests.Basic {
         let imageURL = try #require(Bundle.testResources.url(forResource: "400x400-green", withExtension: "png"))
         try await page.load(imageURL).wait()
 
+        // A press that became a drag would get the drag's menu, not the long press's.
         try await page.callJavaScript {
             """
             document.images[0].id = "image";
+            document.addEventListener("dragstart", event => event.preventDefault());
             """
         }
 
@@ -1836,8 +1891,12 @@ extension MacTouchSupportTests.Basic {
         let image = #"<img id="image" src="400x400-green.png" style="display: block">"#
         let content = insideLink ? #"<a href="https://webkit.org">\#(image)</a>"# : image
 
+        // A press that became a drag would get the drag's menu, not the long press's.
         let html = """
             <div style="-webkit-user-select: none; user-select: none">\(content)</div>
+            <script>
+            document.addEventListener("dragstart", event => event.preventDefault());
+            </script>
             """
         try await page.load(html: html, baseURL: baseURL).wait()
 

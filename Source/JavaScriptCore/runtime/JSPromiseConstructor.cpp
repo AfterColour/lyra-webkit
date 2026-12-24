@@ -42,7 +42,7 @@
 #include "JSPromisePrototype.h"
 #include "Microtask.h"
 #include "MicrotaskQueueInlines.h"
-#include "ObjectConstructor.h"
+#include "ObjectConstructorInlines.h"
 #include "VMInlines.h"
 
 namespace JSC {
@@ -55,6 +55,8 @@ static JSC_DECLARE_HOST_FUNCTION(promiseConstructorFuncAny);
 static JSC_DECLARE_HOST_FUNCTION(promiseConstructorFuncRace);
 static JSC_DECLARE_HOST_FUNCTION(promiseConstructorFuncAll);
 static JSC_DECLARE_HOST_FUNCTION(promiseConstructorFuncAllSettled);
+static JSC_DECLARE_HOST_FUNCTION(promiseConstructorFuncAllKeyed);
+static JSC_DECLARE_HOST_FUNCTION(promiseConstructorFuncAllSettledKeyed);
 static JSC_DECLARE_HOST_FUNCTION(promiseConstructorFuncIsPromise);
 
 }
@@ -108,6 +110,11 @@ void JSPromiseConstructor::finishCreation(VM& vm, JSPromisePrototype* promisePro
 
     if (Options::usePromiseIsPromise())
         JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::isPromiseAtom(), promiseConstructorFuncIsPromise, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+
+    if (Options::useAwaitDictionary()) {
+        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::allKeyedAtom(), promiseConstructorFuncAllKeyed, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::allSettledKeyedAtom(), promiseConstructorFuncAllSettledKeyed, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+    }
 }
 
 JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncResolve, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -183,11 +190,124 @@ static ALWAYS_INLINE JSPromise* dynamicCastToPlainPromise(JSGlobalObject* global
     return uncheckedDowncast<JSPromise>(cell);
 }
 
-static ALWAYS_INLINE unsigned vectorLengthHintForCombinator(JSValue iterable)
+static ALWAYS_INLINE unsigned vectorLengthHintForCombinator(JSValue promises, PromiseCombinatorMode mode)
 {
-    if (!isJSArray(iterable))
+    if (mode == PromiseCombinatorMode::Keyed) {
+        if (!promises.isObject())
+            return 0;
+        auto* structure = asObject(promises)->structure();
+        return std::min<uint64_t>(2 * (static_cast<uint64_t>(structure->inlineSize()) + structure->outOfLineSize()), MAX_STORAGE_VECTOR_LENGTH);
+    }
+    if (!isJSArray(promises))
         return 0;
-    return std::min<unsigned>(uncheckedDowncast<JSArray>(iterable)->length(), MAX_STORAGE_VECTOR_LENGTH);
+    return std::min<unsigned>(uncheckedDowncast<JSArray>(promises)->length(), MAX_STORAGE_VECTOR_LENGTH);
+}
+
+static ALWAYS_INLINE void forEachInIterablePromiseCombinatorInput(JSGlobalObject* globalObject, JSValue promises, JSArray* values, NOESCAPE const Invocable<void(VM&, JSGlobalObject*, JSValue, uint64_t)> auto& callback)
+{
+    uint64_t index = 0;
+    forEachInIterable(globalObject, promises, [&](VM& vm, JSGlobalObject* globalObject, JSValue value) {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+
+        values->putDirectIndex(globalObject, index, jsUndefined());
+        RETURN_IF_EXCEPTION(scope, void());
+
+        scope.release();
+        callback(vm, globalObject, value, index++);
+    });
+}
+
+// https://tc39.es/proposal-await-dictionary/#sec-performpromiseallkeyed
+// |values| is [key0, value0, key1, value1, ...], and the index passed to |callback| is that of the value.
+static ALWAYS_INLINE void forEachInKeyedPromiseCombinatorInput(JSGlobalObject* globalObject, JSValue promises, JSArray* values, NOESCAPE const Invocable<void(VM&, JSGlobalObject*, JSValue, uint64_t)> auto& callback)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!promises.isObject()) [[unlikely]] {
+        throwTypeError(globalObject, scope, "Keyed promise combinators require that the first argument be an object"_s);
+        return;
+    }
+
+    uint64_t index = 0;
+    scope.release();
+    forEachEnumerableOwnProperty(globalObject, asObject(promises), PropertyNameMode::StringsAndSymbols, [&](VM& vm, JSGlobalObject* globalObject, const Identifier& propertyName, JSValue value) {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+
+        values->putDirectIndex(globalObject, index, identifierToJSValue(vm, propertyName));
+        RETURN_IF_EXCEPTION(scope, void());
+        values->putDirectIndex(globalObject, index + 1, jsUndefined());
+        RETURN_IF_EXCEPTION(scope, void());
+
+        scope.release();
+        callback(vm, globalObject, value, index + 1);
+        index += 2;
+    });
+}
+
+template<PromiseCombinatorMode mode>
+static ALWAYS_INLINE void forEachInPromiseCombinatorInput(JSGlobalObject* globalObject, JSValue promises, JSArray* values, NOESCAPE const Invocable<void(VM&, JSGlobalObject*, JSValue, uint64_t)> auto& callback)
+{
+    if constexpr (mode == PromiseCombinatorMode::Iterable)
+        forEachInIterablePromiseCombinatorInput(globalObject, promises, values, callback);
+    else
+        forEachInKeyedPromiseCombinatorInput(globalObject, promises, values, callback);
+}
+
+// https://tc39.es/proposal-await-dictionary/#sec-createkeyedpromisecombinatorresultobject
+static JSObject* createKeyedPromiseCombinatorResultObject(JSGlobalObject* globalObject, JSArray* entries)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    // FIXME: Use putOwnDataPropertyBatching to reduce structure transitions and out-of-line storage reallocations.
+    JSObject* result = constructEmptyObject(vm, globalObject->nullPrototypeObjectStructure());
+    unsigned length = entries->length();
+    ASSERT(!(length % 2));
+    for (unsigned i = 0; i < length; i += 2) {
+        auto propertyName = entries->getDirectIndex(globalObject, i).toPropertyKey(globalObject);
+        RETURN_IF_EXCEPTION(scope, { });
+        JSValue value = entries->getDirectIndex(globalObject, i + 1);
+        RETURN_IF_EXCEPTION(scope, { });
+        result->putDirectMayBeIndex(globalObject, propertyName, value);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    return result;
+}
+
+static JSObject* promiseCombinatorResult(JSGlobalObject* globalObject, JSPromiseCombinatorsGlobalContext* globalContext)
+{
+    auto* values = uncheckedDowncast<JSArray>(globalContext->values());
+    if (globalContext->mode() == PromiseCombinatorMode::Iterable) [[likely]]
+        return values;
+    return createKeyedPromiseCombinatorResultObject(globalObject, values);
+}
+
+void resolvePromiseCombinator(JSGlobalObject* globalObject, JSPromiseCombinatorsGlobalContext* globalContext)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto* result = promiseCombinatorResult(globalObject, globalContext);
+    RETURN_IF_EXCEPTION(scope, void());
+
+    scope.release();
+    uncheckedDowncast<JSPromise>(globalContext->promise())->resolve(globalObject, vm, result);
+}
+
+static JSValue resolvePromiseCombinatorSlow(JSGlobalObject* globalObject, JSPromiseCombinatorsGlobalContext* globalContext, JSValue resolve)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto* result = promiseCombinatorResult(globalObject, globalContext);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    auto resolveArguments = WTF::toArray<EncodedJSValue>({
+        JSValue::encode(result),
+    });
+    auto resolveCallData = getCallDataInline(resolve);
+    RELEASE_AND_RETURN(scope, call(globalObject, resolve, resolveCallData, jsUndefined(), ArgList { resolveArguments.data(), resolveArguments.size() }));
 }
 
 static JSObject* promiseRaceSlow(JSGlobalObject* globalObject, CallFrame* callFrame, JSValue thisValue)
@@ -351,6 +471,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncRace, (JSGlobalObject* globalObje
     return JSValue::encode(promise);
 }
 
+template<PromiseCombinatorMode mode>
 static JSObject* promiseAllSlow(JSGlobalObject* globalObject, CallFrame* callFrame, JSValue thisValue)
 {
     VM& vm = globalObject->vm();
@@ -398,22 +519,17 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, CallFrame* callFra
         cachedCall = &cachedCallHolder.value();
     }
 
-    JSValue iterable = callFrame->argument(0);
-    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable));
+    JSValue promises = callFrame->argument(0);
+    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(promises, mode));
     if (!values) [[unlikely]] {
         callReject(createOutOfMemoryError(globalObject));
         return promise;
     }
 
-    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1);
+    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1, mode);
 
-    uint64_t index = 0;
-
-    forEachInIterable(globalObject, iterable, [&](VM& vm, JSGlobalObject* globalObject, JSValue value) {
+    forEachInPromiseCombinatorInput<mode>(globalObject, promises, values, [&](VM& vm, JSGlobalObject* globalObject, JSValue value, uint64_t index) {
         auto scope = DECLARE_THROW_SCOPE(vm);
-
-        values->putDirectIndex(globalObject, index, jsUndefined());
-        RETURN_IF_EXCEPTION(scope, void());
 
         JSValue nextPromise;
         if (cachedCall) [[likely]] {
@@ -430,9 +546,7 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, CallFrame* callFra
 
         globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
 
-        uint64_t currentIndex = index++;
-
-        JSPromiseCombinatorsContext* context = JSPromiseCombinatorsContext::create(vm, globalContext, currentIndex);
+        JSPromiseCombinatorsContext* context = JSPromiseCombinatorsContext::create(vm, globalContext, index);
 
         auto* onFulfilled = JSFunctionWithFields::create(vm, globalObject, vm.promiseAllSlowFulfillFunctionExecutable());
         onFulfilled->setField(vm, JSFunctionWithFields::Field::PromiseAllContext, context);
@@ -459,15 +573,10 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, CallFrame* callFra
         return promise;
     }
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
-        auto resolveArguments = WTF::toArray<EncodedJSValue>({
-            JSValue::encode(values),
-        });
-        auto resolveCallData = getCallDataInline(resolve);
-        scope.release();
-        call(globalObject, resolve, resolveCallData, jsUndefined(), ArgList { resolveArguments.data(), resolveArguments.size() });
+        resolvePromiseCombinatorSlow(globalObject, globalContext, resolve);
         if (scope.exception()) [[unlikely]] {
             callRejectWithScopeException();
             return promise;
@@ -477,7 +586,8 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, CallFrame* callFra
     return promise;
 }
 
-JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObject, CallFrame* callFrame))
+template<PromiseCombinatorMode mode>
+static ALWAYS_INLINE EncodedJSValue promiseAll(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -488,7 +598,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
         return throwVMTypeError(globalObject, scope, "|this| is not an object"_s);
 
     if (!isFastPromiseConstructor(globalObject, thisValue)) [[unlikely]]
-        RELEASE_AND_RETURN(scope, JSValue::encode(promiseAllSlow(globalObject, callFrame, thisValue)));
+        RELEASE_AND_RETURN(scope, JSValue::encode(promiseAllSlow<mode>(globalObject, callFrame, thisValue)));
 
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
 
@@ -500,30 +610,25 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
         promise->reject(vm, exception);
     };
 
-    JSValue iterable = callFrame->argument(0);
-    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable));
+    JSValue promises = callFrame->argument(0);
+    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(promises, mode));
     if (!values) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         callReject();
         return JSValue::encode(promise);
     }
 
-    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1);
+    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1, mode);
 
-    uint64_t index = 0;
     JSFunction* onRejected = nullptr;
 
-    forEachInIterable(globalObject, iterable, [&](VM& vm, JSGlobalObject* globalObject, JSValue value) {
+    forEachInPromiseCombinatorInput<mode>(globalObject, promises, values, [&](VM& vm, JSGlobalObject* globalObject, JSValue value, uint64_t index) {
         auto scope = DECLARE_THROW_SCOPE(vm);
-
-        values->putDirectIndex(globalObject, index, jsUndefined());
-        RETURN_IF_EXCEPTION(scope, void());
 
         if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
             globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
             scope.release();
             plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, globalContext, jsNumber(index));
-            ++index;
             return;
         }
 
@@ -531,7 +636,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
             globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
             scope.release();
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), globalContext, value, jsNumber(index));
-            ++index;
             return;
         }
 
@@ -546,7 +650,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
             if (constructor == globalObject->promiseConstructor()) [[likely]] {
                 scope.release();
                 nextPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, globalContext, jsNumber(index));
-                ++index;
                 return;
             }
         }
@@ -571,7 +674,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
         });
         scope.release();
         call(globalObject, then, thenCallData, nextPromise, ArgList { thenArguments.data(), thenArguments.size() });
-        ++index;
     });
 
     if (scope.exception()) [[unlikely]] {
@@ -579,11 +681,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
         return JSValue::encode(promise);
     }
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
-        scope.release();
-        promise->resolve(globalObject, vm, values);
+        resolvePromiseCombinator(globalObject, globalContext);
         if (scope.exception()) [[unlikely]] {
             callReject();
             return JSValue::encode(promise);
@@ -591,6 +692,16 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
     }
 
     return JSValue::encode(promise);
+}
+
+JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return promiseAll<PromiseCombinatorMode::Iterable>(globalObject, callFrame);
+}
+
+JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllKeyed, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return promiseAll<PromiseCombinatorMode::Keyed>(globalObject, callFrame);
 }
 
 JSC_DEFINE_HOST_FUNCTION(promiseAllFulfillFunction, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -606,7 +717,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllFulfillFunction, (JSGlobalObject* globalObjec
     callee->setField(vm, JSFunctionWithFields::Field::PromiseAllContext, jsNull());
 
     auto* globalContext = context->globalContext();
-    auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
     auto* values = uncheckedDowncast<JSArray>(globalContext->values());
 
     JSValue value = callFrame->argument(0);
@@ -615,11 +725,11 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllFulfillFunction, (JSGlobalObject* globalObjec
     values->putDirectIndex(globalObject, index, value);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         scope.release();
-        promise->resolve(globalObject, vm, values);
+        resolvePromiseCombinator(globalObject, globalContext);
     }
 
     return JSValue::encode(jsUndefined());
@@ -649,20 +759,15 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSlowFulfillFunction, (JSGlobalObject* globalO
     values->putDirectIndex(globalObject, index, value);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
-    if (!count) {
-        auto resolveArguments = WTF::toArray<EncodedJSValue>({
-            JSValue::encode(values),
-        });
-        auto resolveCallData = getCallDataInline(resolve);
-        scope.release();
-        call(globalObject, resolve, resolveCallData, jsUndefined(), ArgList { resolveArguments.data(), resolveArguments.size() });
-    }
+    if (!count)
+        RELEASE_AND_RETURN(scope, JSValue::encode(resolvePromiseCombinatorSlow(globalObject, globalContext, resolve)));
 
     return JSValue::encode(jsUndefined());
 }
 
+template<PromiseCombinatorMode mode>
 static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* callFrame, JSValue thisValue)
 {
     VM& vm = globalObject->vm();
@@ -710,22 +815,17 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
         cachedCall = &cachedCallHolder.value();
     }
 
-    JSValue iterable = callFrame->argument(0);
-    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable));
+    JSValue promises = callFrame->argument(0);
+    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(promises, mode));
     if (!values) [[unlikely]] {
         callReject(createOutOfMemoryError(globalObject));
         return promise;
     }
 
-    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, resolve, values, 1);
+    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, resolve, values, 1, mode);
 
-    uint64_t index = 0;
-
-    forEachInIterable(globalObject, iterable, [&](VM& vm, JSGlobalObject* globalObject, JSValue value) {
+    forEachInPromiseCombinatorInput<mode>(globalObject, promises, values, [&](VM& vm, JSGlobalObject* globalObject, JSValue value, uint64_t index) {
         auto scope = DECLARE_THROW_SCOPE(vm);
-
-        values->putDirectIndex(globalObject, index, jsUndefined());
-        RETURN_IF_EXCEPTION(scope, void());
 
         JSValue nextPromise;
         if (cachedCall) [[likely]] {
@@ -742,9 +842,7 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
 
         globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
 
-        uint64_t currentIndex = index++;
-
-        JSPromiseCombinatorsContext* context = JSPromiseCombinatorsContext::create(vm, globalContext, currentIndex);
+        JSPromiseCombinatorsContext* context = JSPromiseCombinatorsContext::create(vm, globalContext, index);
 
         auto* onFulfilled = JSFunctionWithFields::create(vm, globalObject, vm.promiseAllSettledSlowFulfillFunctionExecutable());
         onFulfilled->setField(vm, JSFunctionWithFields::Field::PromiseAllSettledContext, context);
@@ -776,15 +874,10 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
         return promise;
     }
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
-        auto resolveArguments = WTF::toArray<EncodedJSValue>({
-            JSValue::encode(values),
-        });
-        auto resolveCallData = getCallDataInline(resolve);
-        scope.release();
-        call(globalObject, resolve, resolveCallData, jsUndefined(), ArgList { resolveArguments.data(), resolveArguments.size() });
+        resolvePromiseCombinatorSlow(globalObject, globalContext, resolve);
         if (scope.exception()) [[unlikely]] {
             callRejectWithScopeException();
             return promise;
@@ -794,7 +887,8 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
     return promise;
 }
 
-JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* globalObject, CallFrame* callFrame))
+template<PromiseCombinatorMode mode>
+static ALWAYS_INLINE EncodedJSValue promiseAllSettled(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -805,7 +899,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
         return throwVMTypeError(globalObject, scope, "|this| is not an object"_s);
 
     if (!isFastPromiseConstructor(globalObject, thisValue)) [[unlikely]]
-        RELEASE_AND_RETURN(scope, JSValue::encode(promiseAllSettledSlow(globalObject, callFrame, thisValue)));
+        RELEASE_AND_RETURN(scope, JSValue::encode(promiseAllSettledSlow<mode>(globalObject, callFrame, thisValue)));
 
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
 
@@ -817,29 +911,23 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
         promise->reject(vm, exception);
     };
 
-    JSValue iterable = callFrame->argument(0);
-    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable));
+    JSValue promises = callFrame->argument(0);
+    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(promises, mode));
     if (!values) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         callReject();
         return JSValue::encode(promise);
     }
 
-    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1);
+    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1, mode);
 
-    uint64_t index = 0;
-
-    forEachInIterable(globalObject, iterable, [&](VM& vm, JSGlobalObject* globalObject, JSValue value) {
+    forEachInPromiseCombinatorInput<mode>(globalObject, promises, values, [&](VM& vm, JSGlobalObject* globalObject, JSValue value, uint64_t index) {
         auto scope = DECLARE_THROW_SCOPE(vm);
-
-        values->putDirectIndex(globalObject, index, jsUndefined());
-        RETURN_IF_EXCEPTION(scope, void());
 
         if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
             globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
             scope.release();
             plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllSettledResolveJob, globalContext, jsNumber(index));
-            ++index;
             return;
         }
 
@@ -847,7 +935,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
             globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
             scope.release();
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseAllSettledResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), globalContext, value, jsNumber(index));
-            ++index;
             return;
         }
 
@@ -862,7 +949,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
             if (constructor == globalObject->promiseConstructor()) [[likely]] {
                 scope.release();
                 nextPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllSettledResolveJob, globalContext, jsNumber(index));
-                ++index;
                 return;
             }
         }
@@ -891,7 +977,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
         });
         scope.release();
         call(globalObject, then, thenCallData, nextPromise, ArgList { thenArguments.data(), thenArguments.size() });
-        ++index;
     });
 
     if (scope.exception()) [[unlikely]] {
@@ -899,11 +984,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
         return JSValue::encode(promise);
     }
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
-        scope.release();
-        promise->resolve(globalObject, vm, values);
+        resolvePromiseCombinator(globalObject, globalContext);
         if (scope.exception()) [[unlikely]] {
             callReject();
             return JSValue::encode(promise);
@@ -911,6 +995,16 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
     }
 
     return JSValue::encode(promise);
+}
+
+JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return promiseAllSettled<PromiseCombinatorMode::Iterable>(globalObject, callFrame);
+}
+
+JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettledKeyed, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return promiseAllSettled<PromiseCombinatorMode::Keyed>(globalObject, callFrame);
 }
 
 JSC_DEFINE_HOST_FUNCTION(promiseAllSettledFulfillFunction, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -933,7 +1027,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledFulfillFunction, (JSGlobalObject* glob
     other->setField(vm, JSFunctionWithFields::Field::PromiseAllSettledOther, jsNull());
 
     auto* globalContext = context->globalContext();
-    auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
     auto* values = uncheckedDowncast<JSArray>(globalContext->values());
 
     JSValue value = callFrame->argument(0);
@@ -944,11 +1037,11 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledFulfillFunction, (JSGlobalObject* glob
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         scope.release();
-        promise->resolve(globalObject, vm, values);
+        resolvePromiseCombinator(globalObject, globalContext);
     }
 
     return JSValue::encode(jsUndefined());
@@ -974,7 +1067,6 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledRejectFunction, (JSGlobalObject* globa
     other->setField(vm, JSFunctionWithFields::Field::PromiseAllSettledOther, jsNull());
 
     auto* globalContext = context->globalContext();
-    auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
     auto* values = uncheckedDowncast<JSArray>(globalContext->values());
 
     JSValue reason = callFrame->argument(0);
@@ -985,11 +1077,11 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledRejectFunction, (JSGlobalObject* globa
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         scope.release();
-        promise->resolve(globalObject, vm, values);
+        resolvePromiseCombinator(globalObject, globalContext);
     }
 
     return JSValue::encode(jsUndefined());
@@ -1026,16 +1118,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowFulfillFunction, (JSGlobalObject* 
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
-    if (!count) {
-        auto resolveArguments = WTF::toArray<EncodedJSValue>({
-            JSValue::encode(values),
-        });
-        auto resolveCallData = getCallDataInline(resolve);
-        scope.release();
-        call(globalObject, resolve, resolveCallData, jsUndefined(), ArgList { resolveArguments.data(), resolveArguments.size() });
-    }
+    if (!count)
+        RELEASE_AND_RETURN(scope, JSValue::encode(resolvePromiseCombinatorSlow(globalObject, globalContext, resolve)));
 
     return JSValue::encode(jsUndefined());
 }
@@ -1072,16 +1158,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowRejectFunction, (JSGlobalObject* g
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
-    if (!count) {
-        auto resolveArguments = WTF::toArray<EncodedJSValue>({
-            JSValue::encode(values),
-        });
-        auto resolveCallData = getCallDataInline(resolve);
-        scope.release();
-        call(globalObject, resolve, resolveCallData, jsUndefined(), ArgList { resolveArguments.data(), resolveArguments.size() });
-    }
+    if (!count)
+        RELEASE_AND_RETURN(scope, JSValue::encode(resolvePromiseCombinatorSlow(globalObject, globalContext, resolve)));
 
     return JSValue::encode(jsUndefined());
 }
@@ -1181,13 +1261,13 @@ static JSObject* promiseAnySlow(JSGlobalObject* globalObject, CallFrame* callFra
     }
 
     JSValue iterable = callFrame->argument(0);
-    JSArray* errors = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable));
+    JSArray* errors = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable, PromiseCombinatorMode::Iterable));
     if (!errors) [[unlikely]] {
         callReject(createOutOfMemoryError(globalObject));
         return promise;
     }
 
-    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, errors, 1);
+    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, errors, 1, PromiseCombinatorMode::Iterable);
 
     uint64_t index = 0;
 
@@ -1240,7 +1320,7 @@ static JSObject* promiseAnySlow(JSGlobalObject* globalObject, CallFrame* callFra
         return promise;
     }
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
@@ -1279,14 +1359,14 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
 
     JSValue resolve;
     JSValue iterable = callFrame->argument(0);
-    JSArray* errors = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable));
+    JSArray* errors = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, vectorLengthHintForCombinator(iterable, PromiseCombinatorMode::Iterable));
     if (!errors) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         callReject();
         return JSValue::encode(promise);
     }
 
-    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, errors, 1);
+    JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, errors, 1, PromiseCombinatorMode::Iterable);
 
     uint64_t index = 0;
 
@@ -1358,7 +1438,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         return JSValue::encode(promise);
     }
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
@@ -1395,7 +1475,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAnyRejectFunction, (JSGlobalObject* globalObject
     errors->putDirectIndex(globalObject, index, reason);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
@@ -1430,7 +1510,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAnySlowRejectFunction, (JSGlobalObject* globalOb
     errors->putDirectIndex(globalObject, index, reason);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
@@ -1438,8 +1518,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAnySlowRejectFunction, (JSGlobalObject* globalOb
             JSValue::encode(aggregateError),
         });
         auto rejectCallData = getCallDataInline(reject);
-        scope.release();
-        call(globalObject, reject, rejectCallData, jsUndefined(), ArgList { rejectArguments.data(), rejectArguments.size() });
+        RELEASE_AND_RETURN(scope, JSValue::encode(call(globalObject, reject, rejectCallData, jsUndefined(), ArgList { rejectArguments.data(), rejectArguments.size() })));
     }
 
     return JSValue::encode(jsUndefined());

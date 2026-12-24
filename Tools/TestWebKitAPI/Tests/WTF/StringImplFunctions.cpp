@@ -497,45 +497,6 @@ TEST(WTF_StringImplFunctions, NumberParsing)
     EXPECT_FALSE(ok);
 }
 
-TEST(WTF_StringImplFunctions, IsolatedCopy)
-{
-    // Null stays null.
-    EXPECT_NULL(isolatedCopy(RefPtr<StringImpl> { }));
-    RefPtr<StringImpl> null;
-    EXPECT_NULL(isolatedCopy(null));
-
-    // Empty is the static empty string.
-    RefPtr<StringImpl> empty = StringImpl::empty();
-    static_assert(Expected::isolatedCopyOfEmptyStringIsSame);
-    EXPECT_EQ(empty.get(), isolatedCopy(empty).get());
-
-    // The rvalue version moves, even when the string is shared or an atom.
-    RefPtr<StringImpl> shared = StringImpl::create("shared string"_span8);
-    RefPtr<StringImpl> otherReference = shared;
-    auto moved = isolatedCopy(WTF::move(shared));
-    EXPECT_EQ(otherReference.get(), moved.get());
-    EXPECT_NULL(shared);
-
-    RefPtr<StringImpl> atom = AtomStringImpl::add("atom string for isolatedCopy"_s).ptr();
-    const void* atomIdentity = atom.get();
-    auto movedAtom = isolatedCopy(WTF::move(atom));
-    EXPECT_EQ(atomIdentity, movedAtom.get());
-    EXPECT_TRUE(movedAtom->isAtom());
-
-    // The const& version copies.
-    auto copied = isolatedCopy(moved);
-    EXPECT_NE(moved.get(), copied.get());
-    EXPECT_TRUE(equal(moved, copied));
-
-    // The sample strings.
-    auto samples = sampleStrings();
-    for (size_t sample = 0; sample < samples.size(); ++sample) {
-        SCOPED_TRACE(sample);
-        RefPtr<StringImpl> pointer = samples[sample];
-        expectString(Expected::sampleContents[sample], isolatedCopy(pointer));
-    }
-}
-
 TEST(WTF_StringImplFunctions, InPlaceOperations)
 {
     RefPtr<StringImpl> string = StringImpl::create("abc"_span8);
@@ -582,6 +543,15 @@ static bool expectedRelation(std::string_view row, size_t column)
     return row[column] == '1';
 }
 
+static RefPtr<StringImpl> clone(const RefPtr<StringImpl>& string)
+{
+    if (!string)
+        return nullptr;
+    if (string->is8Bit())
+        return StringImpl::create(string->span8());
+    return StringImpl::create(string->span16());
+}
+
 TEST(WTF_StringImplFunctions, Equality)
 {
     auto samples = sampleStrings();
@@ -591,7 +561,7 @@ TEST(WTF_StringImplFunctions, Equality)
         for (size_t bIndex = 0; bIndex < samples.size(); ++bIndex) {
             SCOPED_TRACE(bIndex);
             RefPtr<StringImpl> aPointer = samples[aIndex];
-            RefPtr<StringImpl> bPointer = isolatedCopy(samples[bIndex]);
+            RefPtr<StringImpl> bPointer = clone(samples[bIndex]);
             EXPECT_EQ(expectedRelation(expected.equal, bIndex), equal(aPointer, bPointer));
             EXPECT_EQ(expectedRelation(expected.equal, bIndex), equal(aPointer.get(), bPointer));
             EXPECT_EQ(expectedRelation(expected.equal, bIndex), equal(aPointer, bPointer.get()));
@@ -944,23 +914,23 @@ TEST(WTF_StringImplFunctions, CrossThreadCopier)
     static_assert(!CrossThreadCopier<RefPtr<StringImpl>>::IsNeeded);
     static_assert(!CrossThreadCopier<Vector<RefPtr<StringImpl>>>::IsNeeded);
 
-    EXPECT_NULL(crossThreadCopy(RefPtr<StringImpl> { }));
-    EXPECT_NULL(crossThreadCopy(RefPtr<AtomStringImpl> { }));
+    EXPECT_NULL(crossThreadCopyIfNeeded(RefPtr<StringImpl> { }));
+    EXPECT_NULL(crossThreadCopyIfNeeded(RefPtr<AtomStringImpl> { }));
 
     // Strings are shared, not copied, and atoms stay atoms.
     RefPtr<StringImpl> string = StringImpl::create("shared"_span8);
-    EXPECT_EQ(string.get(), crossThreadCopy(string).get());
+    EXPECT_EQ(string.get(), crossThreadCopyIfNeeded(string).get());
     EXPECT_EQ(string.get(), crossThreadCopy(string.get()).get());
 
     RefPtr<AtomStringImpl> atom = AtomStringImpl::add("cross thread atom"_s);
-    RefPtr<AtomStringImpl> atomCopy = crossThreadCopy(atom);
+    RefPtr<AtomStringImpl> atomCopy = crossThreadCopyIfNeeded(atom);
     EXPECT_EQ(atom.get(), atomCopy.get());
 
     Ref<StringImpl> ref = StringImpl::create("ref"_span8);
-    EXPECT_EQ(ref.ptr(), crossThreadCopy(ref).ptr());
+    EXPECT_EQ(ref.ptr(), crossThreadCopyIfNeeded(ref).ptr());
 
     Vector<RefPtr<StringImpl>> vector { string };
-    auto vectorCopy = crossThreadCopy(vector);
+    auto vectorCopy = crossThreadCopyIfNeeded(vector);
     EXPECT_EQ(vector[0].get(), vectorCopy[0].get());
 }
 
@@ -1006,11 +976,11 @@ TEST(WTF_StringImplFunctions, Printing)
     auto printStreamString = [](auto&& value) {
         StringPrintStream stream;
         stream.print(value);
-        return stream.toString().releaseImpl();
+        return stream.toString();
     };
     expectString(u"Pr\x00EFnt"sv, printStreamString(string));
     expectString(u"Pr\x00EFnt"sv, printStreamString(string.get()));
-    expectString(u"(null)"sv, printStreamString(null));
+    expectString(u""sv, printStreamString(null));
     expectString(u"(null StringImpl*)"sv, printStreamString(null.get()));
     expectString(u"ref"sv, printStreamString(ref.ptr()));
     expectString(u"atom"sv, printStreamString(atom));

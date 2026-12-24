@@ -375,9 +375,15 @@ public:
 
 #if PLATFORM(COCOA)
     bool isSystemFont() const { return m_isSystemFont; }
+    // Internal fonts on macOS and iOS have an invalid entry in the table for avgCharWidth.
+    bool hasValidAverageCharWidth() const { return !isSystemFont(); }
+#else
+    bool hasValidAverageCharWidth() const { return true; }
 #endif
 
     bool isFixedPitch() const;
+    bool hasBoldTrait() const;
+    bool hasItalicTrait() const;
     float size() const { return m_metadata.pointSize; }
     bool syntheticBold() const { return m_metadata.isSyntheticBold; }
     bool syntheticOblique() const { return m_metadata.isSyntheticOblique; }
@@ -396,6 +402,8 @@ public:
     cairo_scaled_font_t* scaledFont() const { return m_scaledFont.get(); }
 #elif USE(SKIA)
     const SkFont& skFont() const LIFETIME_BOUND { return m_font; }
+    // Below this size, metrics are not rounded to whole pixels.
+    static constexpr float tinyFontSize = 1;
     SkiaHarfBuzzFont* skiaHarfBuzzFont() const { return m_hbFont.get(); }
     hb_font_t* hbFont() const;
     const Vector<hb_feature_t>& features() const LIFETIME_BOUND { return m_features; }
@@ -446,6 +454,8 @@ public:
     {
         return m_customPlatformData.get();
     }
+
+    void releaseNoncriticalMemory() const;
 
     WEBCORE_EXPORT Attributes attributes() const;
 
@@ -508,6 +518,12 @@ private:
 
     // Adding any non-derived information to FontPlatformData needs a parallel change in WebCoreArgumentCodersCocoa.cpp.
 };
+
+#if !USE(SKIA)
+inline void FontPlatformData::releaseNoncriticalMemory() const
+{
+}
+#endif
 
 #if USE(CORE_TEXT)
 bool isSystemFont(CTFontRef);

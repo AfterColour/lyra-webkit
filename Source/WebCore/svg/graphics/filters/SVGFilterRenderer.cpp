@@ -29,6 +29,8 @@
 #include "GeometryUtilities.h"
 #include "GraphicsContext.h"
 #include "Logging.h"
+#include "SVGElementTypeHelpers.h"
+#include "SVGFEImageElement.h"
 #include "SVGFilterEffectGraph.h"
 #include "SVGFilterElement.h"
 #include "SVGFilterPrimitiveGraph.h"
@@ -54,9 +56,6 @@ RefPtr<SVGFilterRenderer> SVGFilterRenderer::create(SVGElement *contextElement, 
     ASSERT(!effects.isEmpty());
     filter->setExpression(WTF::move(expression));
     filter->setEffects(WTF::move(effects));
-
-    if (destinationContext.colorSpace() != ColorSpace::SRGB())
-        preferredRenderingModes.remove(FilterRenderingMode::GraphicsContext);
 
     filter->setFilterRenderingModes(preferredRenderingModes);
 
@@ -209,6 +208,23 @@ bool SVGFilterRenderer::isIdentity(SVGFilterElement& filterElement)
     return isIdentity;
 }
 
+bool SVGFilterRenderer::hasFEImageTaintingOrigin(SVGFilterElement& filterElement, SecurityOrigin& origin)
+{
+    auto graph = buildFilterPrimitiveGraph(filterElement);
+    if (!graph)
+        return false;
+
+    bool hasFEImageTaintingOrigin = false;
+    graph->visit([&](SVGFilterPrimitiveStandardAttributes& primitive, unsigned) {
+        if (RefPtr feImage = dynamicDowncast<SVGFEImageElement>(primitive)) {
+            if (!feImage->isOriginClean(origin))
+                hasFEImageTaintingOrigin = true;
+        }
+    });
+
+    return hasFEImageTaintingOrigin;
+}
+
 IntOutsets SVGFilterRenderer::calculateOutsets(SVGFilterElement& filterElement, const FloatRect& targetBoundingBox)
 {
     auto graph = buildFilterPrimitiveGraph(filterElement);
@@ -289,7 +305,7 @@ OptionSet<FilterRenderingMode> SVGFilterRenderer::supportedFilterRenderingModes(
     Vector<OptionSet<FilterRenderingMode>> stack;
 
     for (auto& term : m_expression) {
-        auto& effect = m_effects[term.index];
+        Ref effect = m_effects[term.index];
 
         OptionSet<FilterRenderingMode> effectModes = preferredFilterRenderingModes;
 
@@ -313,6 +329,15 @@ OptionSet<FilterRenderingMode> SVGFilterRenderer::supportedFilterRenderingModes(
     ASSERT(stack.size() == 1);
     ASSERT(stack.last());
     return stack.takeLast();
+}
+
+bool SVGFilterRenderer::renderingTaintsOrigin() const
+{
+    for (auto& effect : m_effects) {
+        if (effect->renderingTaintsOrigin())
+            return true;
+    }
+    return false;
 }
 
 FilterEffectVector SVGFilterRenderer::effectsOfType(FilterFunction::Type filterType) const
@@ -348,7 +373,7 @@ void SVGFilterRenderer::mergeEffects(const FilterEffectVector& effects)
         if (arePointingToEqualData(m_effects[index], effects[index]))
             continue;
 
-        clearEffectResult(m_effects[index]);
+        clearEffectResult(protect(m_effects[index]));
         m_effects[index] = effects[index];
     }
 }
@@ -380,7 +405,7 @@ RefPtr<FilterImage> SVGFilterRenderer::apply(FilterImage* sourceImage, FilterRes
     FilterImageVector stack;
 
     for (auto& term : m_expression) {
-        auto& effect = m_effects[term.index];
+        Ref effect = m_effects[term.index];
         auto& geometry = term.geometry;
 
         if (effect->filterType() == FilterEffect::Type::SourceGraphic) {
@@ -422,7 +447,7 @@ bool SVGFilterRenderer::isValidSVGFilterExpression(const SVGFilterExpression& ex
             return false;
 
         auto& effect = effects[term.index];
-        auto numberOfEffectInputs = effect->numberOfEffectInputs();
+        auto numberOfEffectInputs = protect(effect)->numberOfEffectInputs();
 
         // This stimulates popping the inputs from the stack.
         if (depth < numberOfEffectInputs)
@@ -457,7 +482,7 @@ FilterStyleVector SVGFilterRenderer::createFilterStyles(GraphicsContext& context
             continue;
 
         ASSERT(effect->numberOfImageInputs() == 1);
-        auto style = effect->createFilterStyle(context, *this, lastStyle, geometry);
+        auto style = protect(effect)->createFilterStyle(context, *this, lastStyle, geometry);
 
         lastStyle = style;
         styles.append(style);
@@ -477,7 +502,7 @@ TextStream& SVGFilterRenderer::externalRepresentation(TextStream& ts, FilterRepr
             ++it;
 
         TextStream::IndentScope indentScope(ts, term.level);
-        effect->externalRepresentation(ts, representation);
+        protect(effect)->externalRepresentation(ts, representation);
     }
 
     return ts;

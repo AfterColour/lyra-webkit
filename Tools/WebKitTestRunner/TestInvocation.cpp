@@ -61,10 +61,7 @@
 #include <WebKit/WKPagePrivateMac.h>
 #endif
 
-#if PLATFORM(WIN)
-#include <io.h>
-#define isatty _isatty
-#else
+#if !PLATFORM(WIN)
 #include <unistd.h>
 #endif
 
@@ -183,6 +180,11 @@ void TestInvocation::invoke()
 {
     auto& testController = TestController::singleton();
     testController.configureViewForTest(*this);
+    if (testController.didFailToReset()) {
+        dump({ });
+        dumpEndOfResults();
+        return;
+    }
 
     WKPageSetAddsVisitedLinks(testController.mainWebView()->page(), false);
 
@@ -205,6 +207,7 @@ void TestInvocation::invoke()
     m_startedTesting = true;
 
     bool shouldOpenExternalURLs = false;
+    bool didDumpResults = false;
 
     testController.runUntil(m_gotInitialResponse, TestController::noTimeout);
     if (m_error)
@@ -220,6 +223,7 @@ void TestInvocation::invoke()
         goto end;
 
     dumpResults();
+    didDumpResults = true;
 
 end:
 #if !PLATFORM(IOS_FAMILY)
@@ -227,54 +231,39 @@ end:
         WKInspectorClose(WKPageGetInspector(TestController::singleton().mainWebView()->page()));
 #endif // !PLATFORM(IOS_FAMILY)
 
-    if (TestController::singleton().resetStateToConsistentValues(m_options, TestController::ResetStage::AfterTest)) {
-#if PLATFORM(MAC)
-        TestController::singleton().terminateWebContentProcessesIfAXAuthenticationWasDenied();
-#endif
-        return;
+    // Replace a WebContent process the test expected to be killed, so a late kill cannot end the next test.
+    if (m_options.shouldExpectInvalidMessageWebContentTermination() && !m_didTerminateWebProcess) {
+        TestController::singleton().terminateWebContentProcess();
+        TestController::singleton().reattachPageToWebProcess();
     }
 
-    // The process is unresponsive, so let's start a new one.
-    TestController::singleton().terminateWebContentProcess();
-    // Make sure that we have a process, as invoke() will need one to send bundle messages for the next test.
-    TestController::singleton().reattachPageToWebProcess();
-}
+    if (!TestController::singleton().resetStateToConsistentValues(m_options, TestController::ResetStage::AfterTest))
+        TestController::singleton().reportResetFailure(TestController::ResetStage::AfterTest);
 
-void TestInvocation::dumpWebProcessUnresponsiveness(ASCIILiteral errorMessage)
-{
-    SAFE_FPRINTF(stderr, "%s", errorMessage);
-    char buffer[1024] = { };
-#if PLATFORM(COCOA)
-    pid_t pid = WKPageGetProcessIdentifier(TestController::singleton().mainWebView()->page());
-    SAFE_SPRINTF(std::span { buffer }, "#PROCESS UNRESPONSIVE - %s (pid %ld)\n", TestController::webProcessName(), static_cast<long>(pid));
-#else
-    SAFE_SPRINTF(std::span { buffer }, "#PROCESS UNRESPONSIVE - %s\n", TestController::webProcessName());
+    if (didDumpResults)
+        dumpEndOfResults();
+
+#if PLATFORM(MAC)
+    if (!TestController::singleton().didFailToReset())
+        TestController::singleton().terminateWebContentProcessesIfAXAuthenticationWasDenied();
 #endif
-
-    dump(errorMessage, UTF8CStringView::unsafeFromUTF8(buffer), true);
-
-    if (!TestController::singleton().usingServerMode())
-        return;
-
-    if (isatty(fileno(stdin)) || isatty(fileno(stderr)))
-        fputs("Grab an image of the stack, then hit enter...\n", stderr);
-
-    if (!fgets(buffer, sizeof(buffer), stdin) || strcmp(buffer, "#SAMPLE FINISHED\n"))
-        SAFE_FPRINTF(stderr, "Failed receive expected sample response, got:\n\t\"%s\"\nContinuing...\n", UTF8CStringView::unsafeFromUTF8(buffer));
 }
 
-void TestInvocation::dump(UTF8CStringView textToStdout, UTF8CStringView textToStderr, bool seenError)
+void TestInvocation::dump(UTF8CStringView textToStdout)
 {
     printf("Content-Type: text/plain\n");
     if (!textToStdout.isNull())
         fputs(textToStdout.utf8(), stdout);
-    if (!textToStderr.isNull())
-        fputs(textToStderr.utf8(), stderr);
 
     fputs("#EOF\n", stdout);
+    fflush(stdout);
+    fflush(stderr);
+}
+
+void TestInvocation::dumpEndOfResults()
+{
+    fputs("#EOF\n", stdout);
     fputs("#EOF\n", stderr);
-    if (seenError)
-        fputs("#EOF\n", stdout);
     fflush(stdout);
     fflush(stderr);
 }
@@ -359,7 +348,7 @@ static Vector<WKPageRangeForTesting> printReftestPageRanges()
         auto first = dash == notFound ? parseInteger<unsigned>(range) : pageNumber(range.left(dash), 1);
         auto last = dash == notFound ? first : pageNumber(range.substring(dash + 1), std::numeric_limits<unsigned>::max());
         if (!first || !last) {
-            SAFE_FPRINTF(stderr, "WARNING: Ignoring malformed reftest-pages value \"%s\"\n", makeUTF8CString(result.pages));
+            SAFE_FPRINTF(stderr, "WARNING: Ignoring malformed reftest-pages value \"%s\"\n", result.pages);
             return { };
         }
         ranges.append({ *first, *last });
@@ -434,7 +423,6 @@ void TestInvocation::dumpResults()
         }
     }
 
-    fputs("#EOF\n", stdout);
     fflush(stdout);
     fflush(stderr);
 }
@@ -450,7 +438,6 @@ void TestInvocation::dumpAudio(WKDataRef audioData)
 
     fwrite(span.data(), 1, span.size(), stdout);
     printf("#EOF\n");
-    fprintf(stderr, "#EOF\n");
 }
 
 bool TestInvocation::compareActualHashToExpectedAndDumpResults(const std::string& actualHash)
@@ -532,7 +519,10 @@ void TestInvocation::didReceiveMessageFromInjectedBundle(WKStringRef messageName
     }
 
     if (WKStringIsEqualToUTF8CString(messageName, "SetGeolocationPermission")) {
-        TestController::singleton().setGeolocationPermission(booleanValue(messageBody));
+        auto messageBodyDictionary = dictionaryValue(messageBody);
+        auto allowed = booleanValue(messageBodyDictionary, "allowed");
+        auto approximate = booleanValue(messageBodyDictionary, "approximate");
+        TestController::singleton().setGeolocationPermission(allowed, approximate);
         return;
     }
 
@@ -1608,7 +1598,7 @@ bool TestInvocation::resolveNotifyDone(bool canCompleteSynchronously)
     if (!m_waitUntilDone)
         return false;
     m_waitUntilDone = false;
-    if (m_options.siteIsolationEnabled()) {
+    if (TestController::singleton().siteIsolationEnabled()) {
         // If notifyDone() arrived mid-work-queue, defer it until the queue drains.
         bool deferForWorkQueue = TestController::singleton().useWorkQueue() && !TestController::singleton().workQueueManager().isWorkQueueEmpty();
         // Complete locally only from the main-frame process with no pending work queue; the bundle handles deferral.
@@ -1629,7 +1619,7 @@ bool TestInvocation::resolveForceImmediateCompletion(bool canCompleteSynchronous
     if (!m_waitUntilDone)
         return false;
     m_waitUntilDone = false;
-    if (m_options.siteIsolationEnabled()) {
+    if (TestController::singleton().siteIsolationEnabled()) {
         // Dump synchronously if the caller hosts the local main frame; otherwise route to the process that does.
         if (canCompleteSynchronously)
             return true;
@@ -1638,6 +1628,18 @@ bool TestInvocation::resolveForceImmediateCompletion(bool canCompleteSynchronous
         return false;
     }
     return true;
+}
+
+void TestInvocation::webProcessTerminatedAsExpected()
+{
+    m_didTerminateWebProcess = true;
+    if (m_gotFinalMessage)
+        return;
+
+    // Dump what a text-only test with no text dumps, since the terminated process cannot.
+    m_textOutput.clear();
+    m_textOutput.append('\n');
+    done();
 }
 
 void TestInvocation::done()

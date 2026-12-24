@@ -779,7 +779,7 @@ private:
             JSArray* array = constructEmptyArray(this, nullptr);
             scope.assertNoException();
             for (size_t i = 0; i < arguments.size(); ++i) {
-                array->putDirectIndex(this, i, jsString(vm, arguments[i]));
+                array->putDirectIndex(this, i, jsString(vm, arguments[i].impl()));
                 scope.assertNoException();
             }
             putDirect(vm, Identifier::fromString(vm, "arguments"_s), array, DontEnum);
@@ -1114,7 +1114,7 @@ static URL absoluteFileURL(const String& fileName)
     if (!directoryName.isValid())
         return URL::fileURLWithFileSystemPath(fileName);
 
-    return URL(directoryName, fileName);
+    return URL(directoryName, fileName.impl());
 }
 
 JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, JSModuleLoader*, JSString* moduleNameValue, RefPtr<ScriptFetchParameters> fetchParams, const SourceOrigin& sourceOrigin, bool deferred)
@@ -1134,11 +1134,11 @@ JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, 
 
     if (!referrer.protocolIsFile()) [[unlikely]] {
         auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
-        promise->reject(vm, createError(globalObject, makeString("Could not resolve the referrer's path '"_s, referrer.string(), "', while trying to resolve module '"_s, specifier.data, "'."_s)));
+        promise->reject(vm, createError(globalObject, makeString("Could not resolve the referrer's path '"_s, protect(referrer.string()), "', while trying to resolve module '"_s, specifier->get(), "'."_s).impl()));
         return promise;
     }
 
-    auto* result = JSC::importModule(globalObject, Identifier::fromString(vm, specifier), Identifier::fromString(vm, referrer.string()), WTF::move(fetchParams), nullptr, deferred);
+    auto* result = JSC::importModule(globalObject, Identifier::fromString(vm, String { specifier->get() }), Identifier::fromString(vm, String { referrer.string() }), WTF::move(fetchParams), nullptr, deferred);
     if (scope.exception()) [[unlikely]]
         return rejectWithCaughtException();
 
@@ -1165,23 +1165,23 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
 
         bool specifierIsAbsolute = isAbsolutePath(specifier);
         if (!specifierIsAbsolute && !isDottedRelativePath(specifier)) {
-            throwTypeError(globalObject, scope, makeString("Module specifier, '"_s, specifier, "' is not absolute and does not start with \"./\" or \"../\". Referenced from: "_s, directoryURL.fileSystemPath()));
+            throwTypeError(globalObject, scope, makeString("Module specifier, '"_s, specifier, "' is not absolute and does not start with \"./\" or \"../\". Referenced from: "_s, directoryURL.fileSystemPath()).impl());
             return { };
         }
 
         if (!directoryURL.protocolIsFile()) {
-            throwException(globalObject, scope, createError(globalObject, makeString("Could not resolve the referrer's path: "_s, directoryURL.string())));
+            throwException(globalObject, scope, createError(globalObject, makeString("Could not resolve the referrer's path: "_s, protect(directoryURL.string())).impl()));
             return { };
         }
 
-        auto resolvedURL = specifierIsAbsolute ? URL::fileURLWithFileSystemPath(specifier) : URL(directoryURL, specifier);
+        auto resolvedURL = specifierIsAbsolute ? URL::fileURLWithFileSystemPath(specifier) : URL(directoryURL, specifier.impl());
         if (!resolvedURL.isValid()) {
-            throwException(globalObject, scope, createError(globalObject, makeString("Resolved module url is not valid: "_s, resolvedURL.string())));
+            throwException(globalObject, scope, createError(globalObject, makeString("Resolved module url is not valid: "_s, protect(resolvedURL.string())).impl()));
             return { };
         }
         ASSERT(resolvedURL.protocolIsFile());
 
-        return Identifier::fromString(vm, resolvedURL.string());
+        return Identifier::fromString(vm, String { resolvedURL.string() });
     };
 
     if (referrerValue.isUndefined())
@@ -1235,7 +1235,7 @@ static RefPtr<Uint8Array> fillBufferWithContentsOfFile(const String& fileName)
 {
     FILE* f = posixFopen(makeUTF8CString(fileName), "rb"_s);
     if (!f) {
-        SAFE_FPRINTF(stderr, "Could not open file: %s\n", makeUTF8CString(fileName));
+        SAFE_FPRINTF(stderr, "Could not open file: %s\n", fileName);
         return nullptr;
     }
 
@@ -1273,7 +1273,7 @@ static bool fillBufferWithContentsOfFile(const String& fileName, Vector<char>& b
     auto fileNameUTF = tryMakeUTF8CString(fileName);
     if (!fileNameUTF.has_value()) {
         constexpr unsigned maxLength = 256;
-        SAFE_FPRINTF(stderr, "Error when parsing file name: %s%s\n", makeUTF8CString(StringView(fileName).left(maxLength)), fileName.length() > maxLength ? "..."_s : ""_s);
+        SAFE_FPRINTF(stderr, "Error when parsing file name: %s%s\n", StringView(fileName).left(maxLength), fileName.length() > maxLength ? "..."_s : ""_s);
         return false;
     }
     if (FileSystem::statFile(fileNameUTF->spanIncludingNullTerminator(), statBuf) == -1) {
@@ -1355,7 +1355,7 @@ public:
         });
 
         String filename = cachePath();
-        auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::ReadWrite, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Exclusive, FileSystem::FileLockMode::Nonblocking });
+        auto handle = FileSystem::openFile(filename.impl(), FileSystem::FileOpenMode::ReadWrite, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Exclusive, FileSystem::FileLockMode::Nonblocking });
         if (!handle)
             return;
 
@@ -1386,7 +1386,7 @@ private:
         if (!cacheEnabled())
             return { };
         String cachePath { Options::diskCachePath() };
-        String filename = FileSystem::encodeForFileName(FileSystem::lastComponentOfPathIgnoringTrailingSlash(sourceOrigin().url().fileSystemPath()));
+        String filename = FileSystem::encodeForFileName(FileSystem::lastComponentOfPathIgnoringTrailingSlash(sourceOrigin().url().fileSystemPath().get()));
         return FileSystem::pathByAppendingComponent(cachePath, makeString(source().hash(), '-', filename, ".bytecode-cache"_s));
     }
 
@@ -1399,7 +1399,7 @@ private:
         if (filename.isNull())
             return;
 
-        auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::Read, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Shared, FileSystem::FileLockMode::Nonblocking });
+        auto handle = FileSystem::openFile(filename.impl(), FileSystem::FileOpenMode::Read, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Shared, FileSystem::FileLockMode::Nonblocking });
         if (!handle)
             return;
 
@@ -1468,7 +1468,7 @@ static bool fetchModuleFromLocalFileSystem(const URL& fileURL, Vector& buffer)
     FILE* f = posixFopen(pathName, "r"_s);
 #endif
     if (!f) {
-        SAFE_FPRINTF(stderr, "Could not open file: %s\n", makeUTF8CString(fileName));
+        SAFE_FPRINTF(stderr, "Could not open file: %s\n", fileName);
         return false;
     }
 
@@ -1495,14 +1495,14 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
     String moduleKey = key.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
 
-    URL moduleURL({ }, moduleKey);
+    URL moduleURL({ }, moduleKey.impl());
     ASSERT(moduleURL.protocolIsFile());
     // Strip the URI from our key so Errors print canonical system paths.
     moduleKey = moduleURL.fileSystemPath();
 
     Vector<uint8_t> buffer;
     if (!fetchModuleFromLocalFileSystem(moduleURL, buffer))
-        RELEASE_AND_RETURN(scope, rejectWithError(createError(globalObject, makeString("Could not open file '"_s, moduleKey, "'."_s))));
+        RELEASE_AND_RETURN(scope, rejectWithError(createError(globalObject, makeString("Could not open file '"_s, moduleKey, "'."_s).impl())));
 
     if (attributes) {
         switch (attributes->type()) {
@@ -1607,7 +1607,7 @@ static EncodedJSValue printInternal(JSGlobalObject* globalObject, CallFrame* cal
 
     if (asyncTestExpectedPasses) {
         JSValue value = callFrame->argument(0);
-        if (value.isString() && WTF::equal(asString(value)->value(globalObject).data.impl(), "Test262:AsyncTestComplete"_s)) {
+        if (value.isString() && WTF::equal(asString(value)->value(globalObject)->get(), "Test262:AsyncTestComplete"_s)) {
             asyncTestPasses++;
             return JSValue::encode(jsUndefined());
         }
@@ -1666,11 +1666,11 @@ JSC_DEFINE_HOST_FUNCTION(functionAtob, (JSGlobalObject* globalObject, CallFrame*
     if (encodedString.isNull())
         return JSValue::encode(jsEmptyString(vm));
 
-    auto decodedString = base64DecodeToString(encodedString, { Base64DecodeOption::ValidatePadding, Base64DecodeOption::IgnoreWhitespace });
+    String decodedString = base64DecodeToString(encodedString, { Base64DecodeOption::ValidatePadding, Base64DecodeOption::IgnoreWhitespace });
     if (decodedString.isNull())
         return JSValue::encode(throwException(globalObject, scope, createError(globalObject, "Invalid character in argument for atob."_s)));
 
-    return JSValue::encode(jsString(vm, decodedString));
+    return JSValue::encode(jsString(vm, decodedString.impl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionBtoa, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -1690,11 +1690,11 @@ JSC_DEFINE_HOST_FUNCTION(functionBtoa, (JSGlobalObject* globalObject, CallFrame*
     if (!stringToEncode.containsOnlyLatin1())
         return JSValue::encode(throwException(globalObject, scope, createError(globalObject, "Invalid character in argument for btoa."_s)));
 
-    auto encodedString = base64EncodeToStringReturnNullIfOverflow(stringToEncode);
+    String encodedString = base64EncodeToStringReturnNullIfOverflow(stringToEncode);
     if (!encodedString)
         return JSValue::encode(throwException(globalObject, scope, createOutOfMemoryError(globalObject)));
 
-    return JSValue::encode(jsString(vm, encodedString));
+    return JSValue::encode(jsString(vm, encodedString.impl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionStructuredClone, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -1780,7 +1780,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDescribe, (JSGlobalObject* globalObject, CallFr
     std::optional<String> string = toStringWithBoundsCheck(callFrame->argument(0));
     if (!string)
         return JSValue::encode(throwException(globalObject, scope, createRangeError(globalObject, "Out of memory."_s)));
-    return JSValue::encode(jsString(vm, *string));
+    return JSValue::encode(jsString(vm, string->impl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionDescribeArray, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -1833,7 +1833,7 @@ JSC_DEFINE_HOST_FUNCTION(functionJSCStack, (JSGlobalObject* globalObject, CallFr
 
     FunctionJSCStackFunctor functor(trace);
     StackVisitor::visit(callFrame, vm, functor);
-    SAFE_FPRINTF(stderr, "%s", makeUTF8CString(trace.toString()));
+    SAFE_FPRINTF(stderr, "%s", trace.toString());
     return JSValue::encode(jsUndefined());
 }
 
@@ -2128,9 +2128,9 @@ static URL computeFilePath(VM& vm, JSGlobalObject* globalObject, CallFrame* call
 
     URL path;
     if (callerRelative) {
-        path = URL(callFrame->callerSourceOrigin(vm).url(), fileName);
+        path = URL(callFrame->callerSourceOrigin(vm).url(), fileName.impl());
         if (!path.protocolIsFile()) {
-            throwException(globalObject, scope, createURIError(globalObject, makeString("caller relative URL path is not a local file: "_s, path.string())));
+            throwException(globalObject, scope, createURIError(globalObject, makeString("caller relative URL path is not a local file: "_s, protect(path.string())).impl()));
             return URL();
         }
     } else
@@ -2191,16 +2191,16 @@ JSC_DEFINE_HOST_FUNCTION(functionWorkerImportScripts, (JSGlobalObject* globalObj
     for (unsigned i = 0; i < callFrame->argumentCount(); ++i) {
         String urlString = callFrame->uncheckedArgument(i).toWTFString(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
-        URL url(base, urlString);
+        URL url(base, urlString.impl());
         if (!url.protocolIsFile())
-            return throwVMError(globalObject, scope, createURIError(globalObject, makeString("importScripts URL is not a local file: "_s, url.string())));
+            return throwVMError(globalObject, scope, createURIError(globalObject, makeString("importScripts URL is not a local file: "_s, protect(url.string())).impl()));
         urls.append(WTF::move(url));
     }
 
     for (auto& url : urls) {
         Vector<char> script;
         if (!fetchScriptFromLocalFileSystem(url.fileSystemPath(), script))
-            return throwVMError(globalObject, scope, createError(globalObject, makeString("Could not open file: "_s, url.fileSystemPath())));
+            return throwVMError(globalObject, scope, createError(globalObject, makeString("Could not open file: "_s, url.fileSystemPath()).impl()));
 
         NakedPtr<Exception> evaluationException;
         evaluate(globalObject, jscSource(script, SourceOrigin { url }, url.fileSystemPath()), JSValue(), evaluationException);
@@ -2241,10 +2241,10 @@ JSC_DEFINE_HOST_FUNCTION(functionReadFile, (JSGlobalObject* globalObject, CallFr
 
     RefPtr<Uint8Array> content = fillBufferWithContentsOfFile(filePath.fileSystemPath());
     if (!content)
-        return throwVMError(globalObject, scope, makeString("Could not open file: "_s, filePath.fileSystemPath()));
+        return throwVMError(globalObject, scope, makeString("Could not open file: "_s, filePath.fileSystemPath()).impl());
 
     if (!isBinary)
-        return JSValue::encode(jsString(vm, String::fromUTF8WithLatin1Fallback(content->span())));
+        return JSValue::encode(jsString(vm, String::fromUTF8WithLatin1Fallback(content->span()).releaseImpl()));
 
     Structure* structure = globalObject->typedArrayStructure(TypeUint8, content->isResizableOrGrowableShared());
     JSObject* result = JSUint8Array::create(vm, structure, WTF::move(content));
@@ -2267,7 +2267,7 @@ JSC_DEFINE_HOST_FUNCTION(functionWriteFile, (JSGlobalObject* globalObject, CallF
     JSValue dataValue = callFrame->argument(1);
 
     if (dataValue.isString()) {
-        data = asString(dataValue)->value(globalObject);
+        data = asString(dataValue)->value(globalObject)->get();
         RETURN_IF_EXCEPTION(scope, { });
     } else if (dataValue.inherits<JSArrayBuffer>()) {
         auto* arrayBuffer = uncheckedDowncast<JSArrayBuffer>(dataValue);
@@ -2286,7 +2286,7 @@ JSC_DEFINE_HOST_FUNCTION(functionWriteFile, (JSGlobalObject* globalObject, CallF
         RETURN_IF_EXCEPTION(scope, { });
     }
 
-    auto handle = FileSystem::openFile(fileName, FileSystem::FileOpenMode::Truncate);
+    auto handle = FileSystem::openFile(fileName.impl(), FileSystem::FileOpenMode::Truncate);
     if (!handle)
         return throwVMError(globalObject, scope, "Could not open file."_s);
 
@@ -2379,7 +2379,7 @@ JSC_DEFINE_HOST_FUNCTION(functionCallerSourceOrigin, (JSGlobalObject* globalObje
     SourceOrigin sourceOrigin = callFrame->callerSourceOrigin(vm);
     if (sourceOrigin.url().isNull())
         return JSValue::encode(jsNull());
-    return JSValue::encode(jsString(vm, sourceOrigin.string()));
+    return JSValue::encode(jsString(vm, protect(sourceOrigin.string())));
 }
 
 // This class doesn't use WTF::File because we don't want to map the entire file into dirty memory
@@ -2445,9 +2445,9 @@ JSC_DEFINE_HOST_FUNCTION(functionOpenFile, (JSGlobalObject* globalObject, CallFr
     URL filePath = computeFilePath(vm, globalObject, callFrame);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
-    FILE* descriptor = posixFopen(FileSystem::fileSystemRepresentation(filePath.fileSystemPath()), "r"_s);
+    FILE* descriptor = posixFopen(FileSystem::fileSystemRepresentation(filePath.fileSystemPath().get()), "r"_s);
     if (!descriptor)
-        return throwVMException(globalObject, scope, createURIError(globalObject, makeString("Could not open file at "_s, filePath.string(), " fopen had error: "_s, safeStrerror(errno))));
+        return throwVMException(globalObject, scope, createURIError(globalObject, makeString("Could not open file at "_s, protect(filePath.string()), " fopen had error: "_s, safeStrerror(errno)).impl()));
 
     RELEASE_AND_RETURN(scope, JSValue::encode(JSFileDescriptor::create(vm, globalObject, WTF::move(descriptor))));
 }
@@ -2467,7 +2467,7 @@ JSC_DEFINE_HOST_FUNCTION(functionReadline, (JSGlobalObject* globalObject, CallFr
             break;
         line.append(c);
     }
-    return JSValue::encode(jsString(globalObject->vm(), String { line.span() }));
+    return JSValue::encode(jsString(globalObject->vm(), String { line.span() }.releaseImpl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionPreciseTime, (JSGlobalObject*, CallFrame*))
@@ -2581,13 +2581,7 @@ Worker& Worker::current()
 
 ThreadSpecific<Worker*>& Worker::currentWorker()
 {
-    static ThreadSpecific<Worker*>* result;
-    static std::once_flag flag;
-    std::call_once(
-        flag,
-        [] () {
-            result = new ThreadSpecific<Worker*>();
-        });
+    static ThreadSpecific<Worker*>* result = new ThreadSpecific<Worker*>();
     return *result;
 }
 
@@ -2612,7 +2606,7 @@ void Workers::broadcast(NOESCAPE const Func& func)
 void Workers::report(const String& string)
 {
     Locker locker { m_lock };
-    m_reports.append(string.isolatedCopy());
+    m_reports.append(string);
     m_condition.notifyAll();
 }
 
@@ -2634,13 +2628,7 @@ String Workers::getReport()
 
 Workers& Workers::singleton()
 {
-    static Workers* result;
-    static std::once_flag flag;
-    std::call_once(
-        flag,
-        [] {
-            result = new Workers();
-        });
+    static Workers* result = new Workers();
     return *result;
 }
 
@@ -2762,7 +2750,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentStart, (JSGlobalObject* globalObject
     // Register the agent here, on the starting thread, so a broadcast that happens before its
     // thread runs is queued for it rather than lost. That is what lets the agent start detached.
     auto agentWorker = makeUniqueRef<Worker>(Workers::singleton(), false);
-    startAgentThread(globalObject, "JSC Agent"_s, [sourceCode = WTF::move(sourceCode).isolatedCopy(), workerPath = WTF::move(workerPath).isolatedCopy(), agentWorker = WTF::move(agentWorker)] mutable {
+    startAgentThread(globalObject, "JSC Agent"_s, [sourceCode = WTF::move(sourceCode), workerPath = WTF::move(workerPath), agentWorker = WTF::move(agentWorker)] mutable {
         CommandLine commandLine(CommandLine::CommandLineForWorkers);
         commandLine.m_interactive = false;
         runJSC(
@@ -2770,7 +2758,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentStart, (JSGlobalObject* globalObject
             [&](VM&, GlobalObject* globalObject, bool& success) {
                 NakedPtr<Exception> evaluationException;
                 JSValue result;
-                result = evaluate(globalObject, jscSource(sourceCode, SourceOrigin(URL({ }, workerPath))), JSValue(), evaluationException);
+                result = evaluate(globalObject, jscSource(sourceCode, SourceOrigin(URL({ }, workerPath.impl()))), JSValue(), evaluationException);
                 if (evaluationException)
                     result = evaluationException->value();
                 checkException(globalObject, true, evaluationException, result, commandLine, success);
@@ -2784,8 +2772,9 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentStart, (JSGlobalObject* globalObject
 }
 
 // A null source means we should load from sourceURL.
-static void runWorker(const String& source, const URL& sourceURL, bool isModule, Ref<WorkerChannel>&& channel)
+static void runWorker(const String& source, const URL& sourceURL, bool isModule, Ref<WorkerChannel>&& channelMoveIn)
 {
+    const Ref channel = WTF::move(channelMoveIn);
     CommandLine commandLine(CommandLine::CommandLineForWorkers);
     commandLine.m_interactive = false;
     RefPtr<VM> protectedVM;
@@ -2814,7 +2803,7 @@ static void runWorker(const String& source, const URL& sourceURL, bool isModule,
                 if (scriptSource.isNull()) {
                     Vector<char> buffer;
                     if (!fetchScriptFromLocalFileSystem(sourceURL.fileSystemPath(), buffer)) {
-                        checkResult(true, createError(globalObject, makeString("Could not open file: "_s, sourceURL.fileSystemPath())));
+                        checkResult(true, createError(globalObject, makeString("Could not open file: "_s, sourceURL.fileSystemPath()).impl()));
                         return;
                     }
                     scriptSource = stringFromUTF(buffer);
@@ -2873,20 +2862,20 @@ void startWorkerThread(JSGlobalObject* globalObject, WorkerScript&& script, Ref<
             sourceURL = WTF::move(script.callerURL);
         },
         [&](ScriptPath& scriptPath) {
-            sourceURL = URL(script.callerURL, scriptPath.path);
+            sourceURL = URL(script.callerURL, scriptPath.path.impl());
             if (!sourceURL.protocolIsFile())
                 sourceURL = absoluteFileURL(scriptPath.path);
             // Check here so that a bad path is a synchronous throw, but leave `source` null and
             // let the worker read the file on its own thread, which keeps the I/O off the
             // critical path when many workers start at once.
             String path = sourceURL.fileSystemPath();
-            if (!FileSystem::fileExists(path))
-                throwException(globalObject, scope, createError(globalObject, makeString("Could not open file: "_s, path)));
+            if (!FileSystem::fileExists(path.impl()))
+                throwException(globalObject, scope, createError(globalObject, makeString("Could not open file: "_s, path).impl()));
         });
     RETURN_IF_EXCEPTION(scope, void());
 
     scope.release();
-    startAgentThread(globalObject, "JSC Worker"_s, [source = WTF::move(source).isolatedCopy(), sourceURL = WTF::move(sourceURL).isolatedCopy(), isModule = script.isModule, channel = WTF::move(channel)] mutable {
+    startAgentThread(globalObject, "JSC Worker"_s, [source = WTF::move(source), sourceURL = WTF::move(sourceURL), isModule = script.isModule, channel = WTF::move(channel)] mutable {
         runWorker(source, sourceURL, isModule, WTF::move(channel));
     });
 }
@@ -2978,7 +2967,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentGetReport, (JSGlobalObject* globalOb
     if (!string)
         return JSValue::encode(jsNull());
     
-    return JSValue::encode(jsString(vm, WTF::move(string)));
+    return JSValue::encode(jsString(vm, string.releaseImpl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionDollarAgentLeaving, (JSGlobalObject*, CallFrame*))
@@ -3008,7 +2997,7 @@ JSC_DEFINE_HOST_FUNCTION(functionWaitForReport, (JSGlobalObject* globalObject, C
     if (!string)
         return JSValue::encode(jsNull());
     
-    return JSValue::encode(jsString(vm, WTF::move(string)));
+    return JSValue::encode(jsString(vm, string.releaseImpl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionHeapCapacity, (JSGlobalObject* globalObject, CallFrame*))
@@ -3235,7 +3224,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSetTimeout, (JSGlobalObject* globalObject, Call
     if (!callback)
         return throwVMTypeError(globalObject, scope, "First argument is not a JS function"_s);
 
-    auto weakTicket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, vm, callback, { });
+    auto weakTicket = protect(vm.deferredWorkTimer)->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, vm, callback, { });
     auto dispatch = [weakTicket = WTF::move(weakTicket), vmPtr = &vm] {
         vmPtr->deferredWorkTimer->scheduleWorkSoonIfActive(weakTicket, [](DeferredWorkTimer::Ticket& ticket) {
             auto* callback = uncheckedDowncast<JSFunction>(ticket.target());
@@ -3345,7 +3334,7 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateNonRopeNonAtomString, (JSGlobalObject* gl
 
     RELEASE_ASSERT(!source.impl()->isAtom());
 
-    return JSValue::encode(jsString(vm, WTF::move(source)));
+    return JSValue::encode(jsString(vm, source.releaseImpl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionCheckModuleSyntax, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -3439,7 +3428,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshotForGCDebugging, (JSGlobalOb
         }
     }
     scope.releaseAssertNoException();
-    return JSValue::encode(jsString(vm, WTF::move(jsonString)));
+    return JSValue::encode(jsString(vm, jsonString.releaseImpl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionResetSuperSamplerState, (JSGlobalObject*, CallFrame*))
@@ -3542,9 +3531,9 @@ JSC_DEFINE_HOST_FUNCTION(functionWebAssemblyMemoryMode, (JSGlobalObject* globalO
 
     if (JSObject* object = callFrame->argument(0).getObject()) {
         if (auto* memory = dynamicDowncast<JSWebAssemblyMemory>(object))
-            return JSValue::encode(jsString(vm, createString(memory->memory().mode())));
+            return JSValue::encode(jsString(vm, String { createString(memory->memory().mode()) }.releaseImpl()));
         if (auto* instance = dynamicDowncast<JSWebAssemblyInstance>(object))
-            return JSValue::encode(jsString(vm, createString(instance->memory0Mode())));
+            return JSValue::encode(jsString(vm, String { createString(instance->memory0Mode()) }.releaseImpl()));
     }
 
     return throwVMTypeError(globalObject, scope, "WebAssemblyMemoryMode expects either a WebAssembly.Memory or WebAssembly.Instance"_s);
@@ -3657,7 +3646,7 @@ JSC_DEFINE_HOST_FUNCTION(functionFuzzilli, (JSGlobalObject* globalObject, CallFr
         // We directly require a string as argument for simplicity.
         return JSValue::encode(jsUndefined());
     }
-    auto operation = callFrame->argument(0).toWTFString(globalObject);
+    String operation = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     if (operation == "FUZZILLI_CRASH"_s) {
@@ -3959,11 +3948,11 @@ static void dumpException(GlobalObject* globalObject, JSValue exception)
         CHECK_EXCEPTION();
         auto lineNumberString = lineNumberValue.toWTFString(globalObject);
         CHECK_EXCEPTION();
-        SAFE_PRINTF("at %s:%s\n", makeUTF8CString(fileNameString), makeUTF8CString(lineNumberString));
+        SAFE_PRINTF("at %s:%s\n", fileNameString, lineNumberString);
     }
     
     if (!stackValue.isUndefinedOrNull()) {
-        auto stackString = stackValue.toWTFString(globalObject);
+        String stackString = stackValue.toWTFString(globalObject);
         CHECK_EXCEPTION();
         if (stackString.length()) {
             auto expectedUtf8 = tryMakeUTF8CString(stackString);
@@ -3982,19 +3971,19 @@ static bool checkUncaughtException(VM& vm, GlobalObject* globalObject, JSValue e
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     scope.clearException();
     if (!exception) {
-        SAFE_PRINTF("Expected uncaught exception with name '%s' but none was thrown\n", makeUTF8CString(expectedExceptionName));
+        SAFE_PRINTF("Expected uncaught exception with name '%s' but none was thrown\n", expectedExceptionName);
         return false;
     }
 
     JSValue exceptionClass = globalObject->get(globalObject, Identifier::fromString(vm, expectedExceptionName));
     if (!exceptionClass.isObject() || scope.exception()) {
-        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class is not defined\n", makeUTF8CString(expectedExceptionName));
+        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class is not defined\n", expectedExceptionName);
         return false;
     }
 
     bool isInstanceOfExpectedException = uncheckedDowncast<JSObject>(exceptionClass)->hasInstance(globalObject, exception);
     if (scope.exception()) {
-        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class fails performing hasInstance\n", makeUTF8CString(expectedExceptionName));
+        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class fails performing hasInstance\n", expectedExceptionName);
         return false;
     }
     if (isInstanceOfExpectedException) {
@@ -4003,7 +3992,7 @@ static bool checkUncaughtException(VM& vm, GlobalObject* globalObject, JSValue e
         return true;
     }
 
-    SAFE_PRINTF("Expected uncaught exception with name '%s' but exception value is not instance of this exception class\n", makeUTF8CString(expectedExceptionName));
+    SAFE_PRINTF("Expected uncaught exception with name '%s' but exception value is not instance of this exception class\n", expectedExceptionName);
     dumpException(globalObject, exception);
     return false;
 }
@@ -4182,7 +4171,7 @@ static void runInteractive(GlobalObject* globalObject)
         } while (error.syntaxErrorType() == ParserError::SyntaxErrorRecoverable);
         
         if (error.isValid()) {
-            SAFE_PRINTF("%s:%d\n", makeUTF8CString(error.message()), error.line());
+            SAFE_PRINTF("%s:%d\n", error.message(), error.line());
             continue;
         }
         
@@ -4262,6 +4251,7 @@ static void runInteractive(GlobalObject* globalObject)
     fprintf(stderr, "  --options                  Dumps all JSC VM options and exits\n");
     fprintf(stderr, "  --dumpOptions              Dumps all non-default JSC VM options before continuing\n");
     fprintf(stderr, "  --enable-all-experimental-features  Enables all JSC feature-flag options (off-by-default in-development features)\n");
+    SAFE_FPRINTF(stderr, "  --preset=<name>            Applies a shipping configuration's JSC VM options: enhancedSecurity, lockdownMode, or default (changes nothing). Options after it override the preset's values\n");
     fprintf(stderr, "  --<jsc VM option>=<value>  Sets the specified JSC VM option\n");
 #if USE(LIBPAS)
     fprintf(stderr, "  --crash-vm=<value>         Crash VM on startup due to PGM failure. Options PGMOOBLowerGuardPage, PGMOOBUpperGuardPage, or PGMUAF (For Testing Purposes).\n");
@@ -4327,6 +4317,7 @@ void CommandLine::parseArguments(int argc, char** argv, int start)
     Options::AllowUnfinalizedAccessScope scope;
     Options::initialize([] {
         Options::alwaysUseSharedArrayBuffer() = true;
+        Options::acceptEagerWasmValidationOption() = true;
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(APPLETV) && !PLATFORM(WATCHOS)
         Options::crashIfCantAllocateJITMemory() = true;
 #endif
@@ -4473,6 +4464,17 @@ void CommandLine::parseArguments(int argc, char** argv, int start)
             Options::name_() = true;
             FOR_EACH_JSC_EXPERIMENTAL_WEB_PREFERENCE_OPTION(JSC_ENABLE_EXPERIMENTAL_WEB_PREFERENCE_OPTION)
 #undef JSC_ENABLE_EXPERIMENTAL_WEB_PREFERENCE_OPTION
+            continue;
+        }
+
+        constexpr auto presetOption = "--preset="_s;
+        if (StringView::fromLatin1(arg).startsWith(presetOption)) {
+            if (auto preset = JSC::Options::presetFromName(&arg[presetOption.length()]))
+                JSC::Options::applyPreset(*preset);
+            else {
+                hasBadJSCOptions = true;
+                dataLog("ERROR: invalid preset: ", arg, "\n");
+            }
             continue;
         }
 
@@ -4633,7 +4635,8 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
 {
     worker->bindToCurrentThread();
     
-    VM& vm = VM::create(HeapType::Large).leakRef();
+    // WebCore gives a dedicated worker a Medium heap; match it so workers here size and collect alike.
+    VM& vm = VM::create(isWorker ? HeapType::Medium : HeapType::Large).leakRef();
     if (!isWorker && options.m_canBlockIsFalse)
         vm.m_typedArrayController = adoptRef(new JSC::SimpleTypedArrayController(false));
 
@@ -4685,7 +4688,7 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
         } else if (success && (options.m_uncaughtExceptionName.isNull() || !didCheckUncaughtException)) {
             // Once a script has failed or --exception has been checked the result is decided, so
             // don't wait on keep-alives such as a live Worker.
-            vm.deferredWorkTimer->runRunLoop();
+            protect(vm.deferredWorkTimer)->runRunLoop();
             {
                 JSLockHolder locker(vm);
 

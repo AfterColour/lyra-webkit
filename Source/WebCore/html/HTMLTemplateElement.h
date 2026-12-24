@@ -47,7 +47,7 @@ public:
 
     DocumentFragment& fragmentForInsertion() const;
     DocumentFragment& content() const;
-    NODELETE DocumentFragment* contentIfAvailable() const;
+    NODELETE DocumentFragment* contentIfAvailable() const LIFETIME_BOUND;
 
     const AtomString& shadowRootMode() const;
     const AtomString& shadowRootSlotAssignment() const;
@@ -62,6 +62,8 @@ private:
     Ref<Node> cloneNodeInternal(Document&, CloningOperation, CustomElementRegistry*) const final;
     SerializedNode serializeNode(CloningOperation) const final;
     void didMoveToNewDocument(Document& oldDocument, Document& newDocument) final;
+
+    void finishParsingChildren() final;
 
     const RefPtr<TemplateContentDocumentFragment> m_content;
     WeakPtr<ShadowRoot, WeakPtrImplWithEventTargetData> m_declarativeShadowRoot;

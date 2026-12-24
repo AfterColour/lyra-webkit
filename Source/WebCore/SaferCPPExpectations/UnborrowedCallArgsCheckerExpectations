@@ -1,38 +1,13 @@
-accessibility/AXCoreObject.cpp
-accessibility/AXCoreObject.h
-accessibility/AXLiveRegionManager.cpp
-accessibility/AXObjectCache.cpp
-accessibility/AXObjectCache.h
-accessibility/AccessibilityMenuList.cpp
-accessibility/AccessibilityNodeObject.cpp
-accessibility/AccessibilityObject.cpp
-accessibility/AccessibilityScrollView.cpp
-[ macOS ] accessibility/mac/AXObjectCacheMac.mm
-[ macOS ] accessibility/mac/AccessibilityObjectMac.mm
-[ macOS ] accessibility/mac/WebAccessibilityObjectWrapperMac.mm
-animation/BlendingKeyframes.cpp
-animation/KeyframeEffect.cpp
-animation/KeyframeInterpolation.cpp
-animation/ViewTimelineInsetValue.cpp
 bindings/js/IDBBindingUtilities.cpp
 bindings/js/JSCustomElementInterface.cpp
 bindings/js/JSIDBRequestCustom.cpp
 bindings/js/SerializedScriptValue.cpp
-contentextensions/CombinedURLFilters.cpp
 contentextensions/ContentExtensionsBackend.cpp
-contentextensions/DFABytecodeCompiler.cpp
-contentextensions/DFABytecodeInterpreter.cpp
-contentextensions/DFACombiner.cpp
-contentextensions/MutableRangeList.h
-contentextensions/NFAToDFA.cpp
-contentextensions/Term.h
 css/CSSCounterStyleDescriptors.cpp
 css/CSSCustomPropertyValue.cpp
-css/CSSFontFace.cpp
 css/CSSGroupingRule.cpp
 css/CSSImageSetValue.cpp
 css/CSSKeyframeRule.cpp
-css/CSSKeyframesRule.cpp
 css/CSSStyleSheet.cpp
 css/CSSStyleSheetObservableArray.cpp
 css/MediaList.cpp
@@ -87,19 +62,6 @@ html/parser/HTMLDocumentParserFastPath.cpp
 html/parser/HTMLMetaCharsetParser.cpp
 html/parser/HTMLPreloadScanner.cpp
 html/parser/HTMLTokenizer.cpp
-html/track/WebVTTParser.cpp
-inspector/DOMPatchSupport.cpp
-inspector/InspectorFontData.cpp
-inspector/InspectorFrontendHost.cpp
-inspector/InspectorHistory.cpp
-inspector/InspectorOverlay.cpp
-inspector/InspectorResourceUtilities.cpp
-inspector/InspectorStyleSheet.cpp
-inspector/WebInjectedScriptHost.cpp
-inspector/agents/InspectorDOMAgent.cpp
-inspector/agents/frame/FrameDOMAgent.cpp
-inspector/agents/frame/FrameTimelineAgent.cpp
-inspector/agents/page/PageTimelineAgent.cpp
 layout/formattingContexts/flex/FlexFormattingContext.cpp
 layout/formattingContexts/grid/ExplicitGridResolver.cpp
 layout/formattingContexts/grid/GridFormattingContext.cpp
@@ -148,18 +110,13 @@ platform/encryptedmedia/CDMProxy.h
 [ macOS ] platform/gamepad/mac/LogitechGamepad.cpp
 [ macOS ] platform/gamepad/mac/StadiaHIDGamepad.cpp
 platform/graphics/BezierUtilities.cpp
-platform/graphics/ComplexTextController.cpp
 platform/graphics/FloatPointGraph.cpp
-platform/graphics/Font.cpp
-platform/graphics/FontPaletteMix.cpp
-platform/graphics/FontSelectionAlgorithm.cpp
 platform/graphics/GraphicsContextGL.cpp
 platform/graphics/GraphicsLayer.cpp
 platform/graphics/MeshGradient.cpp
 platform/graphics/Path.cpp
 platform/graphics/PathStream.cpp
 platform/graphics/PathUtilities.cpp
-platform/graphics/Polygon4D.cpp
 platform/graphics/Region.cpp
 platform/graphics/TrackPrivateBase.cpp
 platform/graphics/WebGPUFramePacer.cpp
@@ -180,12 +137,11 @@ platform/graphics/cocoa/UnrealizedCoreTextFont.cpp
 platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm
 platform/graphics/coreimage/FEComponentTransferCoreImageApplier.mm
 platform/graphics/coreimage/FEConvolveMatrixCoreImageApplier.mm
-platform/graphics/coretext/ComplexTextControllerCoreText.mm
 platform/graphics/coretext/DrawGlyphsRecorder.cpp
-platform/graphics/coretext/FontCascadeCoreText.cpp
 platform/graphics/coretext/FontCoreText.cpp
 platform/graphics/coretext/FontPlatformDataCoreText.cpp
 platform/graphics/coretext/GlyphPageCoreText.cpp
+platform/graphics/coretext/TextShaperCoreText.mm
 platform/graphics/cv/ImageTransferSessionVT.mm
 platform/graphics/cv/VideoFrameCV.mm
 platform/graphics/displaylists/DisplayListItems.cpp
@@ -215,7 +171,6 @@ platform/network/FormData.cpp
 platform/network/FormDataBuilder.cpp
 platform/network/HTTPHeaderMap.h
 platform/network/HTTPParsers.cpp
-platform/network/ResourceRequestBase.cpp
 platform/network/cf/FormDataStreamCFNet.mm
 platform/sql/SQLiteStatement.h
 platform/text/PlatformLocale.cpp
@@ -245,6 +200,7 @@ rendering/paint/TextDecorationPainter.cpp
 rendering/shapes/BoxLayoutShape.cpp
 rendering/shapes/PathLayoutShape.cpp
 rendering/svg/SVGPathFromElement.cpp
+rendering/text/ComplexTextController.cpp
 style/PropertyCascade.cpp
 style/RuleSetBuilder.cpp
 style/StyleDocumentScope.cpp
@@ -266,5 +222,3 @@ svg/animation/SVGSMILElement.cpp
 svg/graphics/filters/SVGFilterRenderer.cpp
 svg/properties/SVGAnimationAdditiveListFunctionImpl.h
 svg/properties/SVGPrimitiveList.h
-workers/service/background-fetch/BackgroundFetchRegistration.cpp
-workers/service/server/SWRegistrationDatabase.cpp

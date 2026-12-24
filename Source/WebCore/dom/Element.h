@@ -64,6 +64,7 @@ class ElementRareData;
 class FormAssociatedCustomElement;
 class FormListedElement;
 class HTMLButtonElement;
+class HTMLCanvasElement;
 class HTMLDocument;
 class HTMLElement;
 class IntSize;
@@ -232,6 +233,7 @@ public:
     inline bool isDrawable() const;
     bool isInsideDrawableCanvas() const;
     bool isCanvasDrawable() const;
+    bool isCanvasDrawableIntoCanvas(const HTMLCanvasElement&) const;
 
     enum class TopLayerElementType : bool { Other, Popover };
     RefPtr<HTMLElement> topmostPopoverAncestor(TopLayerElementType topLayerType);
@@ -383,6 +385,7 @@ public:
 
     NODELETE RefPtr<Attr> attrIfExists(const QualifiedName&);
     Ref<Attr> ensureAttr(const QualifiedName&);
+    void willMoveToAnotherRealm();
 
     NODELETE const Vector<Ref<Attr>>& attrNodeList();
 
@@ -559,32 +562,14 @@ public:
     // Methods for indicating the style is affected by dynamic updates (e.g., children changing, our position changing in our sibling list, etc.)
     bool styleAffectedByEmpty() const { return hasStyleFlag(NodeStyleFlag::StyleAffectedByEmpty); }
     bool descendantsAffectedByPreviousSibling() const { return hasStyleFlag(NodeStyleFlag::DescendantsAffectedByPreviousSibling); }
-    bool childrenAffectedByFirstChildRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByFirstChildRules); }
-    bool childrenAffectedByLastChildRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByLastChildRules); }
-    bool childrenAffectedByForwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByForwardPositionalRules); }
-    bool descendantsAffectedByForwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::DescendantsAffectedByForwardPositionalRules); }
-    bool childrenAffectedByBackwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByBackwardPositionalRules); }
-    bool descendantsAffectedByBackwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::DescendantsAffectedByBackwardPositionalRules); }
     bool affectsNextSiblingElementStyle() const { return hasStyleFlag(NodeStyleFlag::AffectsNextSiblingElementStyle); }
     bool styleIsAffectedByPreviousSibling() const { return hasStyleFlag(NodeStyleFlag::StyleIsAffectedByPreviousSibling); }
-    bool affectedByHasWithBackwardSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithBackwardSiblingRelationship); }
-    bool affectedByHasWithForwardSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship); }
-    bool affectedByHasWithAdjacentSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship); }
     inline unsigned childIndex() const;
 
     void setStyleAffectedByEmpty() { setStyleFlag(NodeStyleFlag::StyleAffectedByEmpty); }
     void setDescendantsAffectedByPreviousSibling() { setStyleFlag(NodeStyleFlag::DescendantsAffectedByPreviousSibling); }
-    void setChildrenAffectedByFirstChildRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByFirstChildRules); }
-    void setChildrenAffectedByLastChildRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByLastChildRules); }
-    void setChildrenAffectedByForwardPositionalRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByForwardPositionalRules); }
-    void setDescendantsAffectedByForwardPositionalRules() { setStyleFlag(NodeStyleFlag::DescendantsAffectedByForwardPositionalRules); }
-    void setChildrenAffectedByBackwardPositionalRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByBackwardPositionalRules); }
-    void setDescendantsAffectedByBackwardPositionalRules() { setStyleFlag(NodeStyleFlag::DescendantsAffectedByBackwardPositionalRules); }
     void setAffectsNextSiblingElementStyle() { setStyleFlag(NodeStyleFlag::AffectsNextSiblingElementStyle); }
     void setStyleIsAffectedByPreviousSibling() { setStyleFlag(NodeStyleFlag::StyleIsAffectedByPreviousSibling); }
-    void setAffectedByHasWithBackwardSiblingRelationship() { setStyleFlag(NodeStyleFlag::AffectedByHasWithBackwardSiblingRelationship); }
-    void setAffectedByHasWithForwardSiblingRelationship() { setStyleFlag(NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship); }
-    void setAffectedByHasWithAdjacentSiblingRelationship() { setStyleFlag(NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship); }
     void setChildIndex(unsigned);
 
     const AtomString& effectiveLang() const;
@@ -648,7 +633,6 @@ public:
     virtual void willStopBeingFullscreenElement() { }
     virtual void didStopBeingFullscreenElement() { }
 
-    bool isFinishedParsingChildren() const { return isParsingChildrenFinished(); }
     // Overriding these functions to make parsing a special case should be avoided if possible
     // as that could lead to elements responding differently to the parser vs. other kinds of DOM mutations.
     void beginParsingChildren() { clearIsParsingChildrenFinished(); }
@@ -737,6 +721,8 @@ public:
     void setLastStyleChangeEventStyle(const std::optional<Style::PseudoElementIdentifier>&, std::unique_ptr<const Style::ComputedStyle>&&);
     NODELETE bool hasPropertiesOverridenAfterAnimation(const std::optional<Style::PseudoElementIdentifier>&) const;
     void setHasPropertiesOverridenAfterAnimation(const std::optional<Style::PseudoElementIdentifier>&, bool);
+    NODELETE bool hasDisplayAffectedByAnimations(const std::optional<Style::PseudoElementIdentifier>&) const;
+    void setHasDisplayAffectedByAnimations(const std::optional<Style::PseudoElementIdentifier>&, bool);
 
     void cssAnimationsDidUpdate(const std::optional<Style::PseudoElementIdentifier>&);
     void keyframesRuleDidChange(const std::optional<Style::PseudoElementIdentifier>&);
@@ -791,7 +777,6 @@ public:
     inline bool hasName() const;
     inline const SpaceSplitString& classNames() const;
     inline bool hasClassName(const AtomString& className) const;
-    inline bool hasClassNamePrefix(StringView prefix) const;
 
     NODELETE ScrollPosition savedLayerScrollPosition() const;
     void setSavedLayerScrollPosition(const ScrollPosition&);
@@ -819,7 +804,6 @@ public:
 
     virtual void willRecalcStyle(OptionSet<Style::Change>);
     virtual void didRecalcStyle(OptionSet<Style::Change>);
-    virtual void willResetComputedStyle();
     virtual void willAttachRenderers();
     virtual void didAttachRenderers();
     virtual void willDetachRenderers();
@@ -831,14 +815,15 @@ public:
     NODELETE const Style::ComputedStyle* existingComputedStyle() const LIFETIME_BOUND;
     NODELETE WEBCORE_EXPORT const Style::ComputedStyle* renderOrDisplayContentsStyle() const LIFETIME_BOUND;
     NODELETE WEBCORE_EXPORT const Style::ComputedStyle* renderOrDisplayContentsStyle(const std::optional<Style::PseudoElementIdentifier>&) const LIFETIME_BOUND;
+    // The style RenderTreeUpdater keeps, in the renderer or for display:{contents|none}. Unlike existingComputedStyle(),
+    // never a style resolved on demand.
+    NODELETE const Style::ComputedStyle* renderOrDisplayContentsOrNoneStyle() const LIFETIME_BOUND;
 
     void clearBeforePseudoElement();
     void clearAfterPseudoElement();
     void resetComputedStyle();
     NODELETE void resetStyleRelations();
-    void resetChildStyleRelations();
-    void resetAllDescendantStyleRelations();
-    void resetHasSiblingFlags();
+    void resetStyleResolutionFlags();
     void clearHoverAndActiveStatusBeforeDetachingRenderer();
 
     WEBCORE_EXPORT URL absoluteLinkURL() const;
@@ -881,6 +866,13 @@ public:
 
     NODELETE bool needsUpdateQueryContainerDependentStyle() const;
     NODELETE void clearNeedsUpdateQueryContainerDependentStyle();
+
+    bool styleUsesViewportUnits() const { return hasStateFlag(StateFlag::StyleUsesViewportUnits); }
+    void setStyleUsesViewportUnits() const { setStateFlag(StateFlag::StyleUsesViewportUnits); }
+    bool styleHasExplicitlyInheritedProperties() const { return hasStateFlag(StateFlag::StyleHasExplicitlyInheritedProperties); }
+    void setStyleHasExplicitlyInheritedProperties() const { setStateFlag(StateFlag::StyleHasExplicitlyInheritedProperties); }
+    bool styleDisallowsFastPathInheritance() const { return hasStateFlag(StateFlag::StyleDisallowsFastPathInheritance); }
+    void setStyleDisallowsFastPathInheritance() const { setStateFlag(StateFlag::StyleDisallowsFastPathInheritance); }
 
     void invalidateEventListenerRegions();
 
@@ -961,9 +953,9 @@ public:
 
 #if ENABLE(SPATIAL_PORTAL)
     SpatialPortalController& ensureSpatialPortalController();
-    WEBCORE_EXPORT SpatialPortalController* spatialPortalController() const;
+    NODELETE WEBCORE_EXPORT SpatialPortalController* spatialPortalController() const;
     void clearSpatialPortalController();
-    WEBCORE_EXPORT bool establishesSpatialPortal() const;
+    NODELETE WEBCORE_EXPORT bool establishesSpatialPortal() const;
 #endif
 
 protected:
@@ -971,7 +963,7 @@ protected:
 
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
     void removingSteps(RemovalType, ContainerNode&) override;
-    void movingSteps(MovingType, ContainerNode&) override;
+    void movingSteps(MovingType, ContainerNode&, Node& subtreeRoot) override;
     void childrenChanged(const ChildChange&) override;
     virtual void descendantsChanged() { }
     void setIsInSelectOrDataListSubtree() { setStateFlag(StateFlag::IsInSelectOrDataListSubtree); }

@@ -32,6 +32,7 @@
 #include "ElementIterator.h"
 #include "FloatRoundedRect.h"
 #include "FontSelector.h"
+#include "GlyphPainter.h"
 #include "Gradient.h"
 #include "GraphicsContext.h"
 #include "GraphicsLayer.h"
@@ -200,7 +201,7 @@ static void drawRightAlignedText(const String& text, GraphicsContext& context, c
     TextRun textRun = TextRun(text);
     float textWidth = font.width(textRun);
     context.setFillColor(Color::black);
-    context.drawText(font, textRun, boxLocation + FloatSize(-(textWidth + textGap), textBaselineFromTop));
+    GlyphPainter::drawText(context, font, textRun, boxLocation + FloatSize(-(textWidth + textGap), textBaselineFromTop));
 }
 
 void NonFastScrollableRegionOverlay::drawRect(PageOverlay& pageOverlay, GraphicsContext& context, const IntRect&)
@@ -255,7 +256,7 @@ void NonFastScrollableRegionOverlay::drawRect(PageOverlay& pageOverlay, Graphics
     drawLegend(colors.get(EventTrackingRegions::EventType::Wheel), "non-fast region"_s);
 #endif
 
-    for (auto& region : m_eventTrackingRegions.eventSpecificSynchronousDispatchRegions)
+    for (auto& region : borrow(m_eventTrackingRegions.eventSpecificSynchronousDispatchRegions))
         drawRegion(context, region.value, colors.get(region.key, defaultColor), bounds);
     drawRegion(context, m_eventTrackingRegions.asynchronousDispatchRegion, m_color, bounds);
 }
@@ -447,7 +448,7 @@ static void drawCheckbox(const String& text, GraphicsContext& context, const Fon
 
     TextRun textRun = TextRun(text);
     context.setFillColor(Color::black);
-    context.drawText(font, textRun, box.location() + FloatSize { checkboxRect.width() + textHorizontalPadding, lineHeight });
+    GlyphPainter::drawText(context, font, textRun, box.location() + FloatSize { checkboxRect.width() + textHorizontalPadding, lineHeight });
 
     Path checkboxPath;
     checkboxPath.addRoundedRect(FloatRoundedRect { checkboxRect, CornerRadii { 3 } });
@@ -623,7 +624,7 @@ void InteractionRegionOverlay::drawRect(PageOverlay&, GraphicsContext& context, 
 
         TextRun textRun = TextRun(region->text);
         context.setFillColor(Color::black);
-        context.drawText(font, textRun, region->rectInLayerCoordinates.location());
+        GlyphPainter::drawText(context, font, textRun, region->rectInLayerCoordinates.location());
 #endif
     }
 

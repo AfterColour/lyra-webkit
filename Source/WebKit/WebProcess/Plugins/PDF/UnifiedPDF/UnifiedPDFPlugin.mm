@@ -167,9 +167,11 @@
 #import <UIKit/UIColor.h>
 #endif
 
+#if ENABLE(PDF_HUD)
 // FIXME: We should rationalize these with the values in ViewGestureController.
 // For now, we'll leave them differing as they do in PDFPlugin.
 static constexpr double zoomIncrement = 1.18920;
+#endif
 
 namespace WebKit {
 using namespace WebCore;
@@ -1429,12 +1431,10 @@ bool UnifiedPDFPlugin::geometryDidChange(const IntSize& pluginSize, const Affine
 {
     bool sizeChanged = pluginSize != m_size;
 
-#if PLATFORM(IOS_FAMILY)
     if (sizeChanged && hasSelection()) {
         if (RefPtr webPage = this->webPage())
-            webPage->scheduleFullEditorStateUpdate();
+            webPage->scheduleEditorStateUpdateForSelectionGeometry();
     }
-#endif
 
     if (!PDFPluginBase::geometryDidChange(pluginSize, pluginToRootViewTransform))
         return false;
@@ -2360,7 +2360,7 @@ bool UnifiedPDFPlugin::handleContextMenuEvent(const WebMouseEvent& event)
     if (!contextMenu)
         return false;
 
-    webPage->sendWithAsyncReply(Messages::WebPageProxy::ShowPDFContextMenu { *contextMenu, identifier(), frame->frameID() }, [eventPosition = event.position(), weakThis = WeakPtr { *this }](std::optional<int32_t>&& selectedItemTag) {
+    webPage->sendWithAsyncReply(Messages::WebPageProxy::ShowPDFContextMenu { *contextMenu, identifier(), frame->frameID() }, [eventPosition = event.position(), weakThis = ThreadSafeWeakPtr { *this }](std::optional<int32_t>&& selectedItemTag) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -4689,7 +4689,7 @@ void UnifiedPDFPlugin::setDisplayModeAndUpdateLayout(PDFPluginDisplayMode mode)
     if (anchoringInfo)
         presentationController->restorePDFPosition(*anchoringInfo);
 
-    bool wantsWheelEvents = presentationController->wantsWheelEvents();
+    bool wantsWheelEvents = protect(m_presentationController)->wantsWheelEvents();
     if (didWantWheelEvents != wantsWheelEvents)
         wantsWheelEventsChanged();
 }

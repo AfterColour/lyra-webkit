@@ -54,7 +54,7 @@ Vector<FloatRect> writingToolsTextSuggestionRectsInRootViewCoordinates(Document&
 
         auto markerRange = makeSimpleRange(node, marker);
 
-        auto rect = protect(document->view())->contentsToRootView(unionRect(RenderObject::absoluteTextRects(markerRange, { })));
+        auto rect = protect(document->view())->contentsToMainFrameView(unionRect(RenderObject::absoluteTextRects(markerRange, { })));
         textRectsInRootViewCoordinates.append(WTF::move(rect));
 
         return false;
@@ -83,7 +83,6 @@ RefPtr<TextIndicator> textPreviewDataForRange(Document&, const SimpleRange& scop
     auto resolvedRange = resolveCharacterRange(scope, range);
 
     static constexpr OptionSet textIndicatorOptions {
-        TextIndicatorOption::IncludeSnapshotOfAllVisibleContentWithoutSelection,
         TextIndicatorOption::ExpandClipBeyondVisibleRect,
         TextIndicatorOption::SkipReplacedContent,
         TextIndicatorOption::RespectTextColor,

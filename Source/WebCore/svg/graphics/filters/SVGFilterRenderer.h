@@ -35,6 +35,7 @@ class FilterImage;
 class GraphicsContext;
 class SVGElement;
 class SVGFilterElement;
+class SecurityOrigin;
 
 class SVGFilterRenderer final : public Filter {
 public:
@@ -42,6 +43,7 @@ public:
     WEBCORE_EXPORT static Ref<SVGFilterRenderer> create(SVGUnitTypes::SVGUnitType primitiveUnits, SVGFilterExpression&&, FilterEffectVector&&, const FilterGeometry&, OptionSet<FilterRenderingMode>, OptionSet<FilterRenderingOption>, std::optional<RenderingResourceIdentifier>);
 
     static bool isIdentity(SVGFilterElement&);
+    static bool hasFEImageTaintingOrigin(SVGFilterElement&, SecurityOrigin&);
     static IntOutsets calculateOutsets(SVGFilterElement&, const FloatRect& targetBoundingBox);
 
     SVGUnitTypes::SVGUnitType primitiveUnits() const { return m_primitiveUnits; }
@@ -76,6 +78,7 @@ private:
     FloatPoint3D resolvedPoint3D(const FloatPoint3D&) const final;
 
     OptionSet<FilterRenderingMode> supportedFilterRenderingModes(OptionSet<FilterRenderingMode> preferredFilterRenderingModes) const final;
+    bool renderingTaintsOrigin() const final;
 
     RefPtr<FilterImage> apply(const Filter&, FilterImage& sourceImage, FilterResults&) final;
     FilterStyleVector createFilterStyles(GraphicsContext&, const Filter&, const FilterStyle& sourceStyle) const final;

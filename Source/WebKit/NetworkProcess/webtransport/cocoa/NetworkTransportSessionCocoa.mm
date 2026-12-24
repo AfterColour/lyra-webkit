@@ -218,7 +218,8 @@ static RetainPtr<nw_parameters_t> createParameters(NetworkConnectionToWebProcess
         MAYBE_SOFT_LINK(nw_webtransport_options_set_initial_max_streams_bidi)(options, maxStreamsBidi);
         for (auto& header : borrow(additionalHeaders))
             MAYBE_SOFT_LINK(nw_webtransport_options_add_connect_request_header)(options, makeUTF8CString(header.key).legacyCStringPointer(), makeUTF8CString(header.value).legacyCStringPointer());
-        MAYBE_SOFT_LINK(nw_webtransport_options_add_connect_request_header)(options, "wt-available-protocols", makeUTF8CString(protocols).legacyCStringPointer());
+        if (!protocols.isEmpty())
+            MAYBE_SOFT_LINK(nw_webtransport_options_add_connect_request_header)(options, "wt-available-protocols", makeUTF8CString(protocols).legacyCStringPointer());
     };
 
     auto configureTLS = [
@@ -445,8 +446,20 @@ void NetworkTransportSession::setupDatagramConnection(CompletionHandler<void(std
         case nw_connection_state_waiting:
         case nw_connection_state_preparing:
             return; // We will get another callback with another state change.
-        case nw_connection_state_ready:
+        case nw_connection_state_ready: {
+#if HAVE(WEBTRANSPORT_DATAGRAM_MAX_SIZE_HANDLER)
+            SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr metadata = adoptNS(nw_connection_copy_protocol_metadata(protectedThis->m_datagramConnection.get(), adoptNS(nw_protocol_copy_webtransport_definition()).get()));
+            if (metadata) {
+                nw_webtransport_metadata_set_datagram_max_size_handler(metadata.get(), makeBlockPtr([weakThis = WeakPtr { *protectedThis }](uint32_t maxDatagramSize) mutable {
+                    RefPtr protectedThis = weakThis;
+                    if (!protectedThis)
+                        return;
+                    protectedThis->send(Messages::WebTransportSession::DidUpdateMaxDatagramSize(maxDatagramSize));
+                }).get(), mainDispatchQueueSingleton());
+            }
+#endif
             return creationCompletionHandler(true);
+        }
         case nw_connection_state_failed:
         case nw_connection_state_cancelled:
             return creationCompletionHandler(false);
@@ -560,8 +573,7 @@ void NetworkTransportSession::receiveDatagramLoop()
         if (!protectedThis)
             return;
         if (error) {
-            if (nw_error_get_error_domain(error) != nw_error_domain_posix || nw_error_get_error_code(error) != ECANCELED)
-                protectedThis->receiveDatagram({ }, false, WebCore::Exception(WebCore::ExceptionCode::NetworkError));
+            // Session failure leads to datagram connection failure.
             return;
         }
 
@@ -593,12 +605,17 @@ void NetworkTransportSession::terminate(WebCore::WebTransportSessionErrorCode co
         MAYBE_SOFT_LINK(nw_webtransport_metadata_set_session_error_message)(m_sessionMetadata.get(), message.legacyCStringPointer());
     }
 
+    cancelConnections();
+}
+
+void NetworkTransportSession::cancelConnections()
+{
     if (m_datagramConnection)
         nw_connection_cancel(m_datagramConnection.get());
 
     auto streams = std::exchange(m_streams, { });
-    for (auto& stream : streams.values())
-        stream->cancel(code);
+    for (auto& stream : borrow(streams).values())
+        stream->cancel(std::nullopt);
 
     nw_connection_group_cancel(m_connectionGroup.get());
 }
@@ -634,9 +651,21 @@ RetainPtr<sec_protocol_metadata_t> NetworkTransportSession::securityMetadata() c
 
 void NetworkTransportSession::exportKeyingMaterial(std::span<const uint8_t> label, std::span<const uint8_t> context, uint32_t outputLength, CompletionHandler<void(std::optional<Vector<uint8_t>>)>&& completionHandler)
 {
+    switch (m_initializationState) {
+    case InitializationState::Waiting:
+        m_exportKeyingMaterialRequestsBeforeInitialization.append({ Vector<uint8_t> { label }, Vector<uint8_t> { context }, outputLength, WTF::move(completionHandler) });
+        return;
+    case InitializationState::Failed:
+        return completionHandler(std::nullopt);
+    case InitializationState::Succeeded:
+        break;
+    }
+
     RetainPtr securityMetadata = this->securityMetadata();
     if (!securityMetadata)
         return completionHandler(std::nullopt);
+
+    // FIXME: adopt the fix for rdar://195493439 to allow 0-length labels and context, which may require sec_protocol_metadata_create_secret.
     SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr data = adoptNS(sec_protocol_metadata_create_secret_with_context(securityMetadata.get(), label.size(), reinterpret_cast<const char*>(label.data()), context.size(), context.data(), outputLength));
     if (!data)
         return completionHandler(std::nullopt);

@@ -89,6 +89,7 @@ class Region;
 namespace Paint {
 class ClipPathScope;
 class ReplicaPainter;
+class SelectionFillTracker;
 }
 class RegionContext;
 class RenderFragmentedFlow;
@@ -202,7 +203,7 @@ public:
     String name() const;
 
     inline Page& page() const; // Defined in RenderLayerInlines.h
-    RenderLayerModelObject& renderer() const { return m_renderer; }
+    RenderLayerModelObject& renderer() const LIFETIME_BOUND { return m_renderer; }
     RenderBox* renderBox() const { return dynamicDowncast<RenderBox>(renderer()); }
 
     RenderLayer* parent() const LIFETIME_BOUND { return m_parent.get(); }
@@ -226,7 +227,7 @@ public:
     void removeChild(RenderLayer&);
 
     void insertOnlyThisLayer();
-    void removeOnlyThisLayer();
+    [[nodiscard]] bool removeOnlyThisLayer();
 
     bool isNormalFlowOnly() const { return m_isNormalFlowOnly; }
 
@@ -241,10 +242,6 @@ public:
 
     // Gets the enclosing stacking context for this layer, excluding this layer itself.
     NODELETE RenderLayer* stackingContext() const;
-
-    // Gets the enclosing stacking container for this layer, possibly the layer
-    // itself, if it is a stacking container.
-    RenderLayer* enclosingStackingContext() { return isStackingContext() ? this : stackingContext(); }
 
     void forceStackingContextIfNeeded();
 
@@ -271,7 +268,7 @@ public:
     LayoutPoint absoluteToContents(const LayoutPoint&) const;
 
     NODELETE void setNeedsPositionUpdate();
-    void setSelfAndChildrenNeedPositionUpdate();
+    NODELETE void setSelfAndChildrenNeedPositionUpdate();
     NODELETE void setSelfAndDescendantsNeedPositionUpdate();
 
 private:
@@ -409,7 +406,6 @@ public:
     }
 
     bool needsAnyCompositingTraversal() const { return !m_compositingDirtyBits.isEmpty(); }
-    void clearCompositingPaintOrderState() { m_compositingDirtyBits = { }; }
 
     class LayerList {
         friend class RenderLayer;
@@ -441,6 +437,11 @@ public:
         
         Vector<RenderLayer*>* m_layerList;
     };
+
+    // A LayerList copy that owns its storage; entries go null when their RenderLayer is destroyed.
+    static constexpr size_t layerListSnapshotInlineCapacity = 16;
+    using LayerListSnapshot = Vector<InlineWeakPtr<RenderLayer>, layerListSnapshotInlineCapacity>;
+    static LayerListSnapshot snapshotLayerList(const LayerList&);
 
     LayerList normalFlowLayers() const
     {
@@ -607,7 +608,6 @@ public:
     bool hasVisibleContent() const { return m_hasVisibleContent; }
     bool hasVisibleDescendant() const { return m_hasVisibleDescendant; }
 
-    void setHasVisibleContent();
     NODELETE void dirtyVisibleContentStatus();
     NODELETE void dirtyVisibleContentStatusIncludingAncestors();
 
@@ -627,7 +627,6 @@ public:
 
 #if HAVE(SUPPORT_HDR_DISPLAY)
         void setHasHDRContent() { hasHDRContent = RequestState::True; }
-        void makeHDRContentFalse() { hasHDRContent = RequestState::False; }
 
         void setHDRRequestState(RequestState state) { hasHDRContent = state; }
         bool isHDRContentSatisfied() const { return hasHDRContent != RequestState::Unknown; }
@@ -670,16 +669,18 @@ public:
 
     // Gets the nearest enclosing positioned ancestor layer (also includes
     // the <html> layer and the root layer).
-    RenderLayer* enclosingAncestorForPosition(PositionType) const;
+    CheckedPtr<RenderLayer> enclosingAncestorForPosition(Style::PositionType) const;
     
     RenderLayer* enclosingLayerInContainingBlockOrder() const;
     WEBCORE_EXPORT RenderLayer* enclosingContainingBlockLayer(CrossFrameBoundaries) const;
     NODELETE RenderLayer* enclosingFrameRenderLayer() const;
 
     // The layer relative to which clipping rects for this layer are computed.
-    RenderLayer* clippingRootForPainting() const;
+    CheckedPtr<RenderLayer> clippingRootForPainting() const;
 
     NODELETE RenderLayer* enclosingOverflowClipLayer(IncludeSelfOrNot) const;
+    // Like enclosingOverflowClipLayer(), but skips single-axis scroll containers that don't scroll in the given axis.
+    NODELETE RenderLayer* enclosingScrollContainerLayer(IncludeSelfOrNot, BoxAxis) const;
 
     // Enclosing compositing layer; if includeSelf is true, may return this.
     NODELETE RenderLayer* enclosingCompositingLayer(IncludeSelfOrNot = IncludeSelf) const;
@@ -703,7 +704,6 @@ public:
 
     // FIXME: adjustForColumns allows us to position compositing layers in columns correctly, but eventually they need to be split across columns too.
     enum ColumnOffsetAdjustment { DontAdjustForColumns, AdjustForColumns };
-    void convertToPixelSnappedLayerCoords(const RenderLayer* ancestorLayer, IntPoint& location, ColumnOffsetAdjustment adjustForColumns = DontAdjustForColumns) const;
     LayoutPoint convertToLayerCoords(const RenderLayer* ancestorLayer, const LayoutPoint&, ColumnOffsetAdjustment adjustForColumns = DontAdjustForColumns) const;
     LayoutSize offsetFromAncestor(const RenderLayer*, ColumnOffsetAdjustment = DontAdjustForColumns) const;
 
@@ -805,8 +805,9 @@ public:
         ExcludeViewTransitionCapturedDescendants       = 1 << 12,
         ExcludeFilterOutsetsFromSelfBounds             = 1 << 13,
         IncludeDescendantTransforms                    = 1 << 14,
+        ClampToSingleAxisClip                          = 1 << 15,
     };
-    static constexpr OptionSet<CalculateLayerBoundsFlag> defaultCalculateLayerBoundsFlags() { return { IncludeSelfTransform, UseLocalClipRectIfPossible, IncludePaintedFilterOutsets, UseFragmentBoxesExcludingCompositing }; }
+    static constexpr OptionSet<CalculateLayerBoundsFlag> defaultCalculateLayerBoundsFlags() { return { IncludeSelfTransform, UseLocalClipRectIfPossible, IncludePaintedFilterOutsets, UseFragmentBoxesExcludingCompositing, ClampToSingleAxisClip }; }
 
     // Bounding box relative to some ancestor layer. Pass offsetFromRoot if known.
     LayoutRect boundingBox(const RenderLayer* rootLayer, const LayoutSize& offsetFromRoot = LayoutSize(), OptionSet<CalculateLayerBoundsFlag> = { }) const;
@@ -873,7 +874,8 @@ public:
 #if ENABLE(SPATIAL_PORTAL)
     bool isHostedInSpatialPortalScene() const;
     bool ignoresParentPerspectiveInSpatialPortalScene() const;
-    WEBCORE_EXPORT RenderLayer* enclosingSpatialPortalLayerIfHosted() const;
+    WEBCORE_EXPORT CheckedPtr<RenderLayer> enclosingHostedSpatialPortalChildLayer() const;
+    WEBCORE_EXPORT CheckedPtr<RenderLayer> enclosingSpatialPortalLayerIfHosted() const;
     std::optional<TransformationMatrix> hostedPortalContentProjection(const RenderLayer& space) const;
 #endif
 
@@ -1001,8 +1003,6 @@ public:
     bool isRenderFragmentedFlow() const { return renderer().isRenderFragmentedFlow(); }
     bool isInsideFragmentedFlow() const { return renderer().fragmentedFlowState() != RenderObject::FragmentedFlowState::NotInsideFlow; }
 
-    NODELETE RenderLayer* enclosingFragmentedFlowAncestor() const;
-
     WEBCORE_EXPORT void simulateFrequentPaint();
     bool paintingFrequently() const { return m_paintFrequencyTracker.paintingFrequently(); }
     WEBCORE_EXPORT void purgeFrontBufferForTesting();
@@ -1043,6 +1043,9 @@ public:
         OptionSet<PaintBehavior> paintBehavior;
         bool requireSecurityOriginAccessForWidgets { false };
         CheckedPtr<RegionContext> regionContext;
+        SUPPRESS_FORWARD_DECL_MEMBER Paint::SelectionFillTracker* selectionFillTracker { nullptr };
+        // The layers painted with the same info are in the same document, so the first one that needs this computes it for all.
+        mutable std::optional<bool> fontSubpixelQuantizationDisabledForDocument;
     };
 
 private:
@@ -1115,14 +1118,19 @@ private:
 
     void updateNormalFlowList();
 
-    LayoutPoint paintOffsetForRenderer(const LayerFragment& fragment, const LayerPaintingInfo& paintingInfo) const
+    LayoutPoint rendererOrigin(const LayerFragment& fragment, const LayerPaintingInfo& paintingInfo) const
     {
-        auto paintOffset = toLayoutPoint(fragment.layerBounds().location() - rendererLocation() + paintingInfo.subpixelOffset);
+        auto origin = fragment.layerBounds().location() + paintingInfo.subpixelOffset;
 
         if (m_svgData && m_svgData->isPaintingResourceLayer) [[unlikely]]
-            paintOffset.moveBy(renderer().nominalSVGLayoutLocation());
+            origin.moveBy(renderer().nominalSVGLayoutLocation());
 
-        return paintOffset;
+        return origin;
+    }
+
+    LayoutPoint paintOffsetForRenderer(const LayerFragment& fragment, const LayerPaintingInfo& paintingInfo) const
+    {
+        return rendererOrigin(fragment, paintingInfo) - toLayoutSize(rendererLocation());
     }
 
     // Compute, cache and return clip rects computed with the given layer as the root.
@@ -1268,7 +1276,7 @@ private:
         return false;
     }
 
-    bool setupFontSubpixelQuantization(GraphicsContext&, bool& didQuantizeFonts);
+    bool setupFontSubpixelQuantization(GraphicsContext&, const LayerPaintingInfo&, bool& didQuantizeFonts);
 
     void setupClipPath(std::optional<Paint::ClipPathScope>&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>&, const LayoutSize& offsetFromRoot);
     void clearLayerClipPath();
@@ -1297,8 +1305,9 @@ private:
     void paintList(LayerList, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>);
 
     void updatePaintingInfoForFragments(LayerFragments&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>, bool shouldPaintContent, const LayoutSize& offsetFromRoot);
-    void paintContentForRenderer(PaintInfo&, const LayoutPoint& paintOffset);
-    bool hitTestContentForRenderer(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint& accumulatedOffset, HitTestFilter) const;
+    void paintContentForRenderer(PaintInfo&, const LayerFragment&, const LayerPaintingInfo&);
+    void paintRenderer(PaintInfo&, const LayerFragment&, const LayerPaintingInfo&);
+    bool hitTestContentForRenderer(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint& rendererOrigin, HitTestFilter) const;
     void paintBackgroundForFragments(const LayerFragments&, GraphicsContext&, GraphicsContext& transparencyLayerContext,
         const LayoutRect& transparencyPaintDirtyRect, bool haveTransparency, const LayerPaintingInfo&, OptionSet<PaintBehavior>, RenderObject* paintingRootForRenderer);
     void paintForegroundForFragments(const LayerFragments&, GraphicsContext&, GraphicsContext& transparencyLayerContext,
@@ -1315,7 +1324,7 @@ private:
     void collectAXCustomColorBackdropsForFragments(PaintPhase, const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
 #endif
 
-    RenderLayer* transparentPaintingAncestor(const LayerPaintingInfo&);
+    CheckedPtr<RenderLayer> transparentPaintingAncestor(const LayerPaintingInfo&);
     void beginTransparencyLayers(GraphicsContext&, const LayerPaintingInfo&, const LayoutRect& dirtyRect);
     NODELETE bool blendModeAppliesToSVGRootContentsOnly() const;
 
@@ -1344,6 +1353,7 @@ private:
 #endif
     
     bool hitTestContents(const HitTestRequest&, HitTestResult&, const LayoutRect& layerBounds, const HitTestLocation&, HitTestFilter) const;
+    bool hitTestCanvasDrawableElements(const HitTestRequest&, HitTestResult&, const LayoutRect& layerBounds, const HitTestLocation&, HitTestFilter) const;
     bool hitTestContentsForFragments(const LayerFragments&, const HitTestRequest&, HitTestResult&, const HitTestLocation&, HitTestFilter, bool& insideClipRect) const;
     HitLayer hitTestTransformedLayerInFragments(RenderLayer* rootLayer, RenderLayer* containerLayer, const HitTestRequest&, HitTestResult&,
         const LayoutRect& hitTestRect, const HitTestLocation&, const HitTestingTransformState* = nullptr, double* zOffset = nullptr);
@@ -1380,8 +1390,6 @@ private:
     void removeReflection();
 
     UniqueRef<Style::ComputedStyle> createReflectionStyle();
-    bool paintingInsideReflection() const { return m_paintingInsideReflection; }
-    void setPaintingInsideReflection(bool b) { m_paintingInsideReflection = b; }
 
     void updateFiltersAfterStyleChange(Style::Difference, const Style::ComputedStyle* oldStyle);
     void updateFilterPaintingStrategy();

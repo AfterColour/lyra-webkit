@@ -47,7 +47,7 @@ namespace JSC::Wasm {
 class ConstExprInterpreter {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    using UnexpectedResult = std::unexpected<String>;
+    using UnexpectedResult = std::unexpected<RefPtr<StringImpl>>;
 
     ConstExprInterpreter(size_t offsetInSource, const ModuleInformation& info, JSWebAssemblyInstance* instance)
         : m_offsetInSource(offsetInSource)
@@ -56,7 +56,7 @@ public:
     {
     }
 
-    std::expected<uint64_t, String> run(std::span<const uint8_t> bytes, uint32_t maxStackHeight)
+    std::expected<uint64_t, RefPtr<StringImpl>> run(std::span<const uint8_t> bytes, uint32_t maxStackHeight)
     {
         Vector<ConstExprValue, 16> stack(ReserveCapacityTag { }, maxStackHeight);
         auto push = [&](ConstExprValue value) ALWAYS_INLINE_LAMBDA {
@@ -328,7 +328,7 @@ private:
     // names the same byte position the module parser would have reported.
     [[nodiscard]] NEVER_INLINE UnexpectedResult failedToAllocate(ASCIILiteral kind, size_t offset) const
     {
-        return UnexpectedResult(makeString("WebAssembly.Module doesn't parse at byte "_s, String::number(m_offsetInSource + offset), ": Failed to allocate new "_s, kind));
+        return UnexpectedResult(makeString("WebAssembly.Module doesn't parse at byte "_s, m_offsetInSource + offset, ": Failed to allocate new "_s, kind).releaseImpl());
     }
 
     ConstExprValue loadGlobal(uint32_t index)
@@ -455,7 +455,7 @@ private:
 class ConstExprGenerator {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    using ErrorType = String;
+    using ErrorType = RefPtr<StringImpl>;
     using PartialResult = std::expected<void, ErrorType>;
     using UnexpectedResult = std::unexpected<ErrorType>;
     using CallType = CallLinkInfo::CallType;
@@ -484,7 +484,7 @@ public:
             : m_signature(WTF::move(signature))
         { }
 
-        NODELETE const BlockSignature& signature() const { return m_signature; }
+        NODELETE const BlockSignature& signature() const LIFETIME_BOUND { return m_signature; }
         NODELETE FunctionArgCount branchTargetArity() const { return 0; }
         NODELETE Type branchTargetType(unsigned) const { return Types::Void; }
     private:
@@ -500,6 +500,7 @@ public:
     using ArgumentList = FunctionParser<ConstExprGenerator>::ArgumentList;
 
     static constexpr bool shouldFuseBranchCompare = false;
+    static constexpr bool allowsInPlaceStackUpdate = false;
     NODELETE static constexpr bool tierSupportsSIMD() { return true; }
     static constexpr bool validateFunctionBodySize = false;
     NODELETE static ExpressionType emptyExpression() { return { }; };
@@ -510,7 +511,7 @@ protected:
     {
         using namespace FailureHelper; // See ADL comment in WasmParser.h.
         size_t offset = m_offsetInSource + m_parser->offset();
-        return UnexpectedResult(makeString("WebAssembly.Module doesn't parse at byte "_s, String::number(offset), ": "_s, makeString(args)...));
+        return UnexpectedResult(makeString("WebAssembly.Module doesn't parse at byte "_s, offset, ": "_s, makeString(args)...).releaseImpl());
     }
 #define WASM_COMPILE_FAIL_IF(condition, ...) do { \
         if (condition) [[unlikely]]                  \
@@ -524,7 +525,7 @@ public:
     {
     }
 
-    NODELETE const Vector<FunctionSpaceIndex>& declaredFunctions() const { return m_declaredFunctions; }
+    NODELETE const Vector<FunctionSpaceIndex>& declaredFunctions() const LIFETIME_BOUND { return m_declaredFunctions; }
     NODELETE uint32_t maxStackHeight() const { return m_maxStackHeight; }
     NODELETE void setParser(FunctionParser<ConstExprGenerator>* parser) { m_parser = parser; };
 
@@ -886,6 +887,7 @@ public:
     [[nodiscard]] PartialResult addSIMDRelaxedFMA(SIMDLaneOperation, SIMDInfo, ExpressionType, ExpressionType, ExpressionType, ExpressionType&) CONST_EXPR_STUB
 
     NODELETE void dump(const ControlStack&, const Stack*) { }
+    NODELETE bool needsPerOpcodeHooks() const { return true; }
     ALWAYS_INLINE void willParseOpcode() { }
     ALWAYS_INLINE void willParseExtendedOpcode() { }
     ALWAYS_INLINE void didParseOpcode() {
@@ -907,12 +909,11 @@ private:
     Vector<FunctionSpaceIndex> m_declaredFunctions;
 };
 
-std::expected<void, String> parseExtendedConstExpr(std::span<const uint8_t> source, size_t offsetInSource, size_t& offset, uint32_t& maxStackHeight, ModuleInformation& info, Type expectedType)
+std::expected<void, RefPtr<StringImpl>> parseExtendedConstExpr(std::span<const uint8_t> source, size_t offsetInSource, size_t& offset, uint32_t& maxStackHeight, ModuleInformation& info, Type expectedType)
 {
     ConstExprGenerator generator(offsetInSource, info);
     FunctionParser<ConstExprGenerator> parser(generator, source, BlockSignature { expectedType }, info);
-    WASM_FAIL_IF_HELPER_FAILS(parser.parseConstantExpression());
-    offset = parser.offset();
+    WASM_FAIL_IF_HELPER_FAILS(parser.parseConstantExpression(offset));
     maxStackHeight = generator.maxStackHeight();
 
     for (const auto& declaredFunctionIndex : generator.declaredFunctions())
@@ -921,10 +922,10 @@ std::expected<void, String> parseExtendedConstExpr(std::span<const uint8_t> sour
     return { };
 }
 
-std::expected<uint64_t, String> evaluateExtendedConstExpr(const ModuleInformation::ConstantExpression& constantExpression, JSWebAssemblyInstance* instance, const ModuleInformation& info)
+std::expected<uint64_t, RefPtr<StringImpl>> evaluateExtendedConstExpr(const ModuleInformation::ConstantExpression& constantExpression, JSWebAssemblyInstance* instance, const ModuleInformation& info)
 {
     ConstExprInterpreter interpreter(constantExpression.sourceOffset, info, instance);
-    return interpreter.run(constantExpression.bytes.span(), constantExpression.maxStackHeight);
+    return interpreter.run(constantExpression.bytes, constantExpression.maxStackHeight);
 }
 
 } // namespace JSC::Wasm

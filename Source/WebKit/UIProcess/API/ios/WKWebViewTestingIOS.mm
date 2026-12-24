@@ -598,10 +598,15 @@ static void dumpUIView(TextStream& ts, UIView *view, bool traverse)
     return [_contentView _fixedClippingViewBoundsForTesting];
 }
 
+- (void)_setQuickLookPasswordForTesting:(NSString *)password
+{
+    _quickLookPasswordForTesting = password;
+}
+
 - (void)_screenIsBeingCapturedForFrame:(_WKFrameHandle *)frameHandle completionHandler:(void (^)(BOOL))completionHandler
 {
     RefPtr pageForTesting = _page->pageForTesting();
-    auto frameID = frameHandle->_frameHandle->frameID();
+    auto frameID = frameHandle._frameHandle.frameID();
     if (!pageForTesting || !frameID)
         return completionHandler(NO);
 
@@ -629,6 +634,12 @@ static void dumpUIView(TextStream& ts, UIView *view, bool traverse)
 {
     return [_contentView _processIdentifiersWithVisibilityPropagationForTesting];
 }
+
+- (NSString *)_quickLookPasswordForTesting
+{
+    return _quickLookPasswordForTesting;
+}
+
 
 @end
 

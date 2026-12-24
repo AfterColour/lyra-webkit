@@ -66,7 +66,7 @@ protected:
     InlineIterator::TextBoxIterator makeIterator() const;
 
     void paintBackgroundFill();
-    enum class BackgroundStyle : bool { Normal, Rounded };
+    enum class BackgroundStyle : uint8_t { Normal, Rounded, Selection };
     void paintBackgroundFillForRange(unsigned startOffset, unsigned endOffset, float logicalTop, float logicalBottom, const Color&, BackgroundStyle);
 
     void paintForegroundAndDecorations();
@@ -119,10 +119,9 @@ protected:
     const CheckedRef<const RenderText> m_renderer;
     const CheckedRef<const Document> m_document;
     const CheckedRef<const Style::ComputedStyle> m_style;
-    const FloatRect m_logicalRect;
-    const TextRun m_paintTextRun;
+    // The run, selectable range and logical rect of the text as it is painted (only the visible part of truncated text).
+    const InlineIterator::TextBox::VisibleContent m_visibleContent;
     PaintInfo& m_paintInfo;
-    const TextBoxSelectableRange m_selectableRange;
     const LayoutPoint m_paintOffset;
     const FloatRect m_paintRect;
     const bool m_isFirstLine;

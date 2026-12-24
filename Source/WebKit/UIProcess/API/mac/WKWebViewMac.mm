@@ -263,7 +263,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 #if HAVE(APPKIT_GESTURES_SUPPORT)
 - (_NSMouseEmulationGestureConfig)_gestureRecognizersViewConfigForMouseEmulation
 {
-    return 0;
+    return (_NSMouseEmulationGestureConfig)0;
 }
 
 - (NSView *)_hitTestToBlockWindowResizingForResizeDirection:(NSWindowFrameResizePosition)direction context:(NSHitTestContext *)context
@@ -890,14 +890,23 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 #if HAVE(NSVIEW_CORNER_CONFIGURATION)
 
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+- (void)viewDidChangeEffectiveCornerRadii
+#else
 - (void)_viewDidChangeEffectiveCornerRadii
+#endif
 {
     if (!_impl)
         return;
 
     WebCore::CornerRadii newRadii;
 ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-    if (RetainPtr<NSViewCornerRadii> radii = self._effectiveCornerRadii) {
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+    RetainPtr<NSViewCornerRadii> radii = self.effectiveCornerRadii;
+#else
+    RetainPtr<NSViewCornerRadii> radii = self._effectiveCornerRadii;
+#endif
+    if (radii) {
         newRadii = WebCore::CornerRadii {
             static_cast<float>([radii topLeft]),
             static_cast<float>([radii topRight]),
@@ -914,6 +923,18 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     _page->setScrollbarAvoidanceCornerRadii(WTF::move(newRadii));
 }
 
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+
+- (NSViewCornerConfiguration *)cornerConfiguration
+{
+    if (self.enclosingScrollView)
+        return [super cornerConfiguration];
+
+    return [NSViewCornerConfiguration configurationWithRadius:NSViewCornerRadius.containerConcentricRadius];
+}
+
+#else
+
 ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
 - (NSViewCornerConfiguration *)_cornerConfiguration
 {
@@ -924,6 +945,8 @@ ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
     SUPPRESS_MEMORY_UNSAFE_CAST return [NSViewCornerConfiguration configurationWithRadius:(id)_NSCornerRadius.containerConcentricRadius];
 }
 ALLOW_NEW_API_WITHOUT_GUARDS_END
+
+#endif
 
 #endif
 
@@ -2162,7 +2185,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (BOOL)_canChangeFrameLayout:(_WKFrameHandle *)frameHandle
 {
-    if (RefPtr webFrameProxy = WebKit::WebFrameProxy::webFrame(frameHandle->_frameHandle->frameID()))
+    if (RefPtr webFrameProxy = WebKit::WebFrameProxy::webFrame(frameHandle._frameHandle.frameID()))
         return _impl->canChangeFrameLayout(*webFrameProxy);
     return false;
 }
@@ -2266,7 +2289,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (NSPrintOperation *)_printOperationWithPrintInfo:(NSPrintInfo *)printInfo forFrame:(_WKFrameHandle *)frameHandle
 {
-    if (RefPtr webFrameProxy = WebKit::WebFrameProxy::webFrame(frameHandle->_frameHandle->frameID()))
+    if (RefPtr webFrameProxy = WebKit::WebFrameProxy::webFrame(frameHandle._frameHandle.frameID()))
         return _impl->printOperationWithPrintInfo(printInfo, *webFrameProxy).autorelease();
     return nil;
 }

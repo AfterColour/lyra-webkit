@@ -81,6 +81,7 @@
 #include <JavaScriptCore/Strong.h>
 #include <JavaScriptCore/StrongInlines.h>
 #include <pal/system/Sound.h>
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/JSONValues.h>
 #include <wtf/StdLibExtras.h>
@@ -130,7 +131,7 @@ private:
     
     void populateContextMenu(ContextMenu* menu) override
     {
-        for (auto& item : m_items)
+        for (auto& item : borrow(m_items))
             menu->appendItem(item);
     }
     
@@ -508,8 +509,9 @@ bool InspectorFrontendHost::canLoad()
     return false;
 }
 
-void InspectorFrontendHost::load(const String& path, Ref<DeferredPromise>&& promise)
+void InspectorFrontendHost::load(const String& path, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr client = m_client;
     if (!client) {
         promise->reject(ExceptionCode::InvalidStateError);
@@ -531,8 +533,9 @@ bool InspectorFrontendHost::canPickColorFromScreen()
     return false;
 }
 
-void InspectorFrontendHost::pickColorFromScreen(Ref<DeferredPromise>&& promise)
+void InspectorFrontendHost::pickColorFromScreen(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr client = m_client;
     if (!client) {
         promise->reject(ExceptionCode::InvalidStateError);
@@ -569,7 +572,7 @@ void InspectorFrontendHost::sendMessageToBackend(const String& message)
 
 static void populateContextMenu(Vector<InspectorFrontendHost::ContextMenuItem>&& items, ContextMenu& menu)
 {
-    for (auto& item : items) {
+    for (auto& item : borrow(items)) {
         if (item.type == "separator"_s) {
             menu.appendItem({ ContextMenuItemType::Separator, ContextMenuItemTagNoAction, { } });
             continue;
@@ -615,7 +618,7 @@ void InspectorFrontendHost::showContextMenu(Event& event, Vector<ContextMenuItem
 
     Ref menuProvider = FrontendMenuProvider::create(this, &globalObject, frontendAPIObject, menu.items());
     m_menuProvider = menuProvider;
-    m_frontendPage->contextMenuController().showContextMenu(event, menuProvider);
+    protect(m_frontendPage->contextMenuController())->showContextMenu(event, menuProvider);
 #else
     UNUSED_PARAM(event);
     UNUSED_PARAM(items);
@@ -636,7 +639,7 @@ void InspectorFrontendHost::dispatchEventAsContextMenuEvent(Event& event)
         location.move(insets.left(), insets.top());
     }
 
-    m_frontendPage->contextMenuController().showContextMenuAt(frame, roundedIntPoint(location));
+    protect(m_frontendPage->contextMenuController())->showContextMenuAt(frame, roundedIntPoint(location));
 #else
     UNUSED_PARAM(event);
 #endif
@@ -651,7 +654,7 @@ bool InspectorFrontendHost::isUnderTest()
 void InspectorFrontendHost::unbufferedLog(const String& message)
 {
     // This is used only for debugging inspector tests.
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(message));
+    SAFE_WTFLOGALWAYS("%s", message);
 }
 
 void InspectorFrontendHost::beep()
@@ -716,7 +719,8 @@ bool InspectorFrontendHost::showCertificate(const String& serializedCertificate)
     if (!data)
         return false;
 
-    WTF::Persistence::Decoder decoder(data->span());
+    Borrow borrowedData { *data };
+    WTF::Persistence::Decoder decoder(borrowedData->span());
     std::optional<CertificateInfo> certificateInfo;
     decoder >> certificateInfo;
     if (!certificateInfo)
@@ -788,7 +792,7 @@ void InspectorFrontendHost::logDiagnosticEvent(const String& eventName, const St
     DiagnosticLoggingClient::ValueDictionary dictionary;
     for (auto& [key, value] : *payloadObject) {
         if (auto valuePayload = valuePayloadFromJSONValue(WTF::move(value)))
-            dictionary.set(String { key }, WTF::move(valuePayload.value()));
+            dictionary.set(String { key.get() }, WTF::move(valuePayload.value()));
     }
 
     if (RefPtr client = m_client)
@@ -835,7 +839,7 @@ void InspectorFrontendHost::didNavigateExtensionTab(const String& extensionID, c
     if (!client)
         return;
     
-    client->didNavigateExtensionTab(extensionID, extensionTabID, URL { newURLString });
+    client->didNavigateExtensionTab(extensionID, extensionTabID, URL { newURLString.impl() });
 }
 
 void InspectorFrontendHost::inspectedPageDidNavigate(const String& newURLString)
@@ -844,7 +848,7 @@ void InspectorFrontendHost::inspectedPageDidNavigate(const String& newURLString)
     if (!client)
         return;
     
-    client->inspectedPageDidNavigate(URL { newURLString });
+    client->inspectedPageDidNavigate(URL { newURLString.impl() });
 }
 
 ExceptionOr<JSC::JSValue> InspectorFrontendHost::evaluateScriptInExtensionTab(HTMLIFrameElement& extensionFrameElement, const String& scriptSource)

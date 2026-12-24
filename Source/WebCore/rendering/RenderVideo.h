@@ -64,7 +64,8 @@ public:
     bool shouldDisplayVideo() const;
     bool failedToLoadPosterImage() const;
 
-    void updateFromElement() final;
+    // Synchronous, since the element tells the player about the new video box right after.
+    void videoElementChanged();
 
     bool hasVideoMetadata() const;
     bool hasPosterFrameSize() const;
@@ -75,6 +76,7 @@ private:
     void mediaElement() const = delete;
 
     NaturalDimensions zoomedNaturalDimensions() const final;
+    bool shouldBeSizedByNaturalDimensions() const final;
 
     void intrinsicSizeChanged() final;
     LayoutSize calculateIntrinsicSizeInternal();
@@ -90,10 +92,9 @@ private:
 
     bool requiresLayer() const final { return true; }
 
-    void paintReplaced(PaintInfo&, const LayoutPoint&) final;
+    void paintReplaced(PaintInfo&, const LayoutPoint&) const final;
 
     void layout() final;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) final;
 
     void visibleInViewportStateChanged() final;
 

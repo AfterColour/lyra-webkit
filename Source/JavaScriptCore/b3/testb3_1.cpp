@@ -422,6 +422,7 @@ void run(const TestConfig* config)
 
     RUN_NOW(testTerminalPatchpointThatNeedsToBeSpilled2());
     RUN(test42());
+    RUN(testProcedureNameDefaultsToEmpty());
     RUN(testLoad42());
     RUN(testLoadAcq42());
     RUN(testLoadOffsetImm9Max());
@@ -642,6 +643,7 @@ void run(const TestConfig* config)
     RUN(testIToDReducedToIToF32Arg());
     RUN_UNARY(testInt52RoundTripUnary, int32Operands());
     RUN(testInt52RoundTripBinary());
+    RUN(testInt52RoundTripTree());
     RUN(testTruncSShrAddUnalignedConstant());
     RUN(testTruncSShrShlSExt32(-64));
     RUN(testTruncSShrShlSExt32(-33));
@@ -1035,12 +1037,17 @@ void run(const TestConfig* config)
     RUN(testSelectInt64WithZeroElse());
     RUN(testSelectInt32ImmWithZeroElse());
     RUN(testSelectTestWithZeroElse());
+    RUN(testSelectTest64WithLogicalImm());
     RUN(testCheckSelect());
     RUN(testCheckSelectCheckSelect());
     RUN(testCheckSelectAndCSE());
     RUN(testCheckSelectAndDeadCheckCSE());
     RUN(testCheckSelectWithPhiBeforeCheck());
     RUN(testCheckSelectWithUpsilonBeforeCheck());
+    RUN(testFloatingPointDiamondToSelectDouble());
+    RUN(testFloatingPointDiamondToSelectFloat());
+    RUN(testFloatingPointDiamondToSelectSameValue());
+    RUN(testFloatingPointDiamondToSelectRejected());
     RUN_BINARY(testPowDoubleByIntegerLoop, floatingPointOperands<double>(), int64Operands());
 
     RUN(testTruncOrHigh());
@@ -1152,6 +1159,7 @@ void run(const TestConfig* config)
     if (Options::useWasmSIMD())
         RUN(testMoveConstantsSIMD());
     RUN(testPCOriginMapDoesntInsertNops());
+    RUN(testPCToOriginMapRanges());
     RUN(testPinRegisters());
     RUN(testReduceStrengthReassociation(true));
     RUN(testReduceStrengthReassociation(false));

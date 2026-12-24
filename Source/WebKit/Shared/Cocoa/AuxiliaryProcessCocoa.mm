@@ -31,12 +31,11 @@
 #import "SharedBufferReference.h"
 #import "WKCrashReporter.h"
 #import "WKProcessExtension.h"
-#import "WKWebView.h"
+#import "WebKitFrameworkBundle.h"
 #import "XPCServiceEntryPoint.h"
 #import <WebCore/FloatingPointEnvironment.h>
 #import <algorithm>
 #import <mach/task.h>
-#import <objc/runtime.h>
 #import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/NSKeyedUnarchiverSPI.h>
@@ -75,7 +74,7 @@
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
 #import "LaunchLogHook.h"
 #import "LogClient.h"
-#import "LogStream.h"
+#import "LogStreamLimits.h"
 #import "StreamClientConnection.h"
 #import <WebCore/PublicSuffixStore.h>
 #import <wtf/BlockPtr.h>
@@ -244,7 +243,7 @@ void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationPa
 
     [[NSFileManager defaultManager] changeCurrentDirectoryPath:retainPtr([[NSBundle mainBundle] bundlePath]).get()];
 
-    setApplicationBundleIdentifier(parameters.clientBundleIdentifier);
+    setApplicationBundleIdentifier(parameters.clientBundleIdentifier.impl());
 
 #if USE(SOURCE_APPLICATION_AUDIT_DATA)
     if (OSObjectPtr<xpc_connection_t> connection = parameters.connectionIdentifier.xpcConnection) {
@@ -473,7 +472,7 @@ void AuxiliaryProcess::consumeAudioComponentRegistrations(const IPC::SharedBuffe
 bool AuxiliaryProcess::isSystemWebKit()
 {
     static bool isSystemWebKit = []() -> bool {
-        auto imagePath = class_getImageName([WKWebView class]);
+        auto imagePath = webKitFrameworkImagePath();
         if (!imagePath)
             return false;
 

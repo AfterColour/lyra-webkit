@@ -58,15 +58,17 @@ public:
     JS_EXPORT_PRIVATE virtual void connect();
     JS_EXPORT_PRIVATE virtual void disconnect();
     JS_EXPORT_PRIVATE virtual void discardInjectedScripts();
+    JS_EXPORT_PRIVATE virtual std::optional<Protocol::Runtime::ExecutionContextId> discardInjectedScriptFor(JSC::JSGlobalObject&);
 
-    NODELETE JS_EXPORT_PRIVATE InjectedScriptHost& injectedScriptHost();
+    NODELETE JS_EXPORT_PRIVATE InjectedScriptHost& injectedScriptHost() LIFETIME_BOUND;
     InspectorEnvironment& inspectorEnvironment() const { return *m_environment; }
 
     JS_EXPORT_PRIVATE InjectedScript injectedScriptFor(JSC::JSGlobalObject*);
     JS_EXPORT_PRIVATE InjectedScript injectedScriptForId(int);
     JS_EXPORT_PRIVATE int injectedScriptIdFor(JSC::JSGlobalObject*);
-    JS_EXPORT_PRIVATE InjectedScript injectedScriptForObjectId(const String& objectId);
-    void releaseObjectGroup(const String& objectGroup);
+    JS_EXPORT_PRIVATE InjectedScript injectedScriptForObjectId(StringImpl* objectId);
+    void releaseObjectGroup(StringImpl* objectGroup);
+    void releaseObjectGroup(ASCIILiteral objectGroup) { releaseObjectGroup(StringImpl::createOrNull(objectGroup).get()); }
     void clearEventValue();
     void clearExceptionValue();
 

@@ -53,7 +53,7 @@ ClipPathScope::ClipPathScope(GraphicsContext& context, RegionContext* regionCont
     else if (CheckedPtr svgClipper = renderer.svgClipperResourceFromStyle())
         applySVGResourceClip(context, renderer, *svgClipper, offsetFromRoot, subpixelOffset, clippedContentBounds, mode);
     else if (CheckedPtr legacyClipper = renderer.legacySVGClipperResourceFromStyle())
-        applyLegacySVGResourceClip(context, renderer, *legacyClipper, offsetFromRoot, clippedContentBounds);
+        applyLegacySVGResourceClip(context, renderer, *legacyClipper, offsetFromRoot, subpixelOffset, clippedContentBounds);
 }
 
 void ClipPathScope::saveContextStateIfNeeded()
@@ -91,20 +91,18 @@ std::pair<Path, WindRule> ClipPathScope::computeClipPath(const RenderLayerModelO
             if (!box)
                 return { Path(), WindRule::NonZero };
 
-            auto deviceScaleFactor = renderer.document().deviceScaleFactor();
+            auto deviceScaleFactor = renderer.documentState().deviceScaleFactor;
             auto geometry = computeGeometryForBoxShape(clipPath.referenceBox(), *box);
+            geometry.borderShape.move(offsetFromRoot);
 
             if (style->border().hasNonRoundCornerShape()) {
                 auto shapePath = geometry.edge == BoxShapeGeometry::Edge::Inner
                     ? geometry.borderShape.pathForInnerShape(deviceScaleFactor)
                     : geometry.borderShape.pathForOuterShape(deviceScaleFactor);
-                shapePath.translate(FloatSize { offsetFromRoot });
                 return { shapePath, WindRule::NonZero };
             }
 
-            auto shapeRect = geometry.roundedRect().pixelSnappedRoundedRectForPainting(deviceScaleFactor);
-            shapeRect.move(offsetFromRoot);
-            return { shapeRect.path(), WindRule::NonZero };
+            return { geometry.roundedRect().pixelSnappedRoundedRectForPainting(deviceScaleFactor).path(), WindRule::NonZero };
         },
         [&](const auto&) -> std::pair<Path, WindRule> {
             return { Path(), WindRule::NonZero };
@@ -122,14 +120,8 @@ void ClipPathScope::applyBasicShapeOrBoxClip(GraphicsContext& context, RenderLay
     if (mode == CoordinateMode::NonLayerPaint && renderer.isSVGLayerAwareRenderer())
         offset += toLayoutSize(renderer.currentSVGLayoutLocation());
 
-    // Layer-aware SVG content below the SVG root is never device-pixel snapped (rendererNeedsPixelSnapping).
-    // Snapping applies only to CSS boxes and the SVG root.
-    auto paintingOffsetFromRoot = rendererNeedsPixelSnapping(renderer)
-        ? LayoutSize(snapSizeToDevicePixel(offset, LayoutPoint(), renderer.document().deviceScaleFactor()))
-        : offset;
-
     // clippedContentBounds is the reference box for inlines, poorly specified: https://github.com/w3c/csswg-drafts/issues/6383.
-    auto [path, windRule] = computeClipPath(renderer, paintingOffsetFromRoot, clippedContentBounds);
+    auto [path, windRule] = computeClipPath(renderer, offset, clippedContentBounds);
 
     if (isCollectingEventRegion) {
         m_regionSaver.pushClip(path);
@@ -155,7 +147,7 @@ void ClipPathScope::applySVGResourceClip(GraphicsContext& context, RenderLayerMo
     // (applied inside applyPathClipping) and needs no translate.
     FloatSize userSpaceClipTranslation;
     if (renderer.isSVGLayerAwareRenderer()) {
-        ASSERT_UNUSED(subpixelOffset, subpixelOffset.isZero());
+        ASSERT(subpixelOffset.isZero());
         svgReferenceBox = renderer.objectBoundingBox();
         if (svgClipper.clipPathUnits() == SVGUnitTypes::SVG_UNIT_TYPE_USERSPACEONUSE) {
             // The layer path's CTM is already at the renderer, so offsetFromRoot minus nominal is
@@ -166,8 +158,10 @@ void ClipPathScope::applySVGResourceClip(GraphicsContext& context, RenderLayerMo
                 userSpaceClipTranslation += toLayoutSize(renderer.currentSVGLayoutLocation());
         }
     } else {
-        auto clipPathObjectBoundingBox = referenceBoxRectForClipPath(renderer, CSSBoxType::BorderBox, offsetFromRoot, clippedContentBounds);
-        svgReferenceBox = snapRectToDevicePixels(LayoutRect(clipPathObjectBoundingBox), renderer.document().deviceScaleFactor());
+        auto paintedContentBounds = clippedContentBounds;
+        paintedContentBounds.move(subpixelOffset);
+        auto clipPathObjectBoundingBox = referenceBoxRectForClipPath(renderer, CSSBoxType::BorderBox, offsetFromRoot + subpixelOffset, paintedContentBounds);
+        svgReferenceBox = snapRectToDevicePixels(LayoutRect(clipPathObjectBoundingBox), renderer.documentState().deviceScaleFactor);
     }
 
     if (!userSpaceClipTranslation.isZero())
@@ -179,20 +173,23 @@ void ClipPathScope::applySVGResourceClip(GraphicsContext& context, RenderLayerMo
         context.translate(-userSpaceClipTranslation);
 }
 
-void ClipPathScope::applyLegacySVGResourceClip(GraphicsContext& context, RenderLayerModelObject& renderer, LegacyRenderSVGResourceClipper& svgClipper, const LayoutSize& offsetFromRoot, const LayoutRect& clippedContentBounds)
+void ClipPathScope::applyLegacySVGResourceClip(GraphicsContext& context, RenderLayerModelObject& renderer, LegacyRenderSVGResourceClipper& svgClipper, const LayoutSize& offsetFromRoot, const LayoutSize& subpixelOffset, const LayoutRect& clippedContentBounds)
 {
+    auto paintedContentBounds = clippedContentBounds;
+    paintedContentBounds.move(subpixelOffset);
+
     // Use the border box as the reference box, not clearly specified: https://github.com/w3c/csswg-drafts/issues/5786.
     // clippedContentBounds is the reference box for inlines, poorly specified: https://github.com/w3c/csswg-drafts/issues/6383.
-    auto referenceBox = referenceBoxRectForClipPath(renderer, CSSBoxType::BorderBox, offsetFromRoot, clippedContentBounds);
+    auto referenceBox = referenceBoxRectForClipPath(renderer, CSSBoxType::BorderBox, offsetFromRoot + subpixelOffset, paintedContentBounds);
     auto snappedReferenceBox = snapRectToDevicePixelsIfNeeded(referenceBox, renderer);
     auto offset = snappedReferenceBox.location();
 
-    auto snappedClippingBounds = snapRectToDevicePixelsIfNeeded(clippedContentBounds, renderer);
+    auto snappedClippingBounds = snapRectToDevicePixelsIfNeeded(paintedContentBounds, renderer);
     snappedClippingBounds.moveBy(-offset);
 
     saveContextStateIfNeeded();
     context.translate(offset);
-    svgClipper.applyClippingToContext(context, renderer, { { }, referenceBox.size() }, snappedClippingBounds, renderer.style().usedZoom());
+    svgClipper.applyClippingToContext(context, renderer, { { }, snappedReferenceBox.size() }, snappedClippingBounds, renderer.style().usedZoom());
     context.translate(-offset);
 
     // FIXME: Support event regions.

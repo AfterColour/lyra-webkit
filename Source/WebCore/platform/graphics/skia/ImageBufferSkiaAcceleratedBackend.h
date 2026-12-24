@@ -28,11 +28,14 @@
 #if USE(SKIA)
 #include "ImageBuffer.h"
 #include "ImageBufferSkiaSurfaceBackend.h"
+#include "Timer.h"
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkPictureRecorder.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
+#include <wtf/CheckedPtr.h>
+#include <wtf/Deque.h>
 #include <wtf/Function.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Threading.h>
@@ -44,9 +47,10 @@ namespace WebCore {
 class GraphicsContextSkia;
 class SkiaSwitchableCanvas;
 
-class ImageBufferSkiaAcceleratedBackend final : public ImageBufferSkiaSurfaceBackend {
+class ImageBufferSkiaAcceleratedBackend final : public ImageBufferSkiaSurfaceBackend, public CanMakeCheckedPtr<ImageBufferSkiaAcceleratedBackend> {
     WTF_MAKE_TZONE_ALLOCATED(ImageBufferSkiaAcceleratedBackend);
     WTF_MAKE_NONCOPYABLE(ImageBufferSkiaAcceleratedBackend);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ImageBufferSkiaAcceleratedBackend);
 public:
     // Exported for the GPU process' RemoteRenderingBackend (Windows, MyBrowser).
     WEBCORE_EXPORT static std::unique_ptr<ImageBufferSkiaAcceleratedBackend> create(const ImageBufferParameters&, const ImageBufferCreationContext&);
@@ -68,6 +72,8 @@ private:
     bool hasGraphicsContext() const final { return m_canvasRecordingContext || ImageBufferSkiaSurfaceBackend::hasGraphicsContext(); }
     void flushContext() final;
     void prepareForDisplay() final;
+    void useSpareSurfacesForDisplay() final;
+    size_t memoryCost() const final;
 
     RefPtr<NativeImage> copyNativeImage() final;
     RefPtr<NativeImage> createNativeImageReference() final;
@@ -78,6 +84,9 @@ private:
     GrDirectContext* grContext() const;
     void replayCanvasRecordingContextIfNeeded();
     void ensureCanvasRecordingContext();
+    SkCanvas* beginPictureRecording();
+    void switchToSpareSurfaceIfNeeded();
+    void releaseSpareSurfaces();
 
 #if USE(COORDINATED_GRAPHICS)
     RefPtr<GraphicsLayerContentsDisplayDelegate> layerContentsDisplayDelegate() final;
@@ -87,6 +96,17 @@ private:
 
     const Ref<Thread> m_thread;
     bool m_hasActiveRecording : 1 { false };
+    bool m_needsSurfaceSwitch : 1 { false };
+    bool m_usesMSAA : 1 { false };
+
+    // While the compositor holds a frame, the next one goes to a spare surface instead of a copy-on-write of the whole surface.
+    struct SpareSurface {
+        sk_sp<SkSurface> surface;
+        IntRect dirtyRect; // What changed since this surface was last in use.
+    };
+    static constexpr size_t maxSpareSurfaces = 2;
+    Deque<SpareSurface, maxSpareSurfaces> m_spareSurfaces;
+    std::unique_ptr<Timer> m_releaseSpareSurfacesTimer;
     SkPictureRecorder m_pictureRecorder;
     std::unique_ptr<SkiaSwitchableCanvas> m_switchableCanvas;
     std::unique_ptr<GraphicsContextSkia> m_canvasRecordingContext;

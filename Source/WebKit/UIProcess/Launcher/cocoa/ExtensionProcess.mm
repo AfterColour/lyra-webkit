@@ -31,7 +31,6 @@
 #import "ExtensionCapability.h"
 #import "ExtensionKitSPI.h"
 #import <BrowserEngineKit/BrowserEngineKit.h>
-#import <wtf/CrossThreadCopier.h>
 
 namespace WebKit {
 
@@ -93,6 +92,7 @@ PlatformGrant ExtensionProcess::grantCapability(const PlatformCapability& capabi
     return grant;
 }
 
+#if HAVE(VISIBILITY_PROPAGATION_VIEW)
 RetainPtr<UIInteraction> ExtensionProcess::createVisibilityPropagationInteraction() const
 {
     RetainPtr<UIInteraction> interaction;
@@ -104,11 +104,7 @@ RetainPtr<UIInteraction> ExtensionProcess::createVisibilityPropagationInteractio
     });
     return interaction;
 }
-
-ExtensionProcess ExtensionProcess::isolatedCopy() &&
-{
-    return ExtensionProcess { crossThreadCopy(WTF::move(m_process)) };
-}
+#endif
 
 } // namespace WebKit
 

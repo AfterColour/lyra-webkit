@@ -78,13 +78,13 @@ enum class HDRTransferFunction : uint8_t {
 };
 HDRTransferFunction hdrTransferFunctionForPixelBuffer(CVPixelBufferRef);
 
-// The linear headroom the importExternalTexture() and copyExternalImageToTexture() shaders tone map
-// an HDR frame to, from the linearHeadroom asked for. The shaders take 0 to mean no limit, which is
-// what Infinity asks for. A linearHeadroom below 1, or NaN, tone maps to SDR, as before there was a
-// headroom to ask for. That includes unspecifiedLinearHeadroom, which WebCore sends while
-// WebGPUImportLinearHeadroomEnabled is off, and any other value arriving over IPC which no page could
+// The linear HDR headroom the importExternalTexture() and copyExternalImageToTexture() shaders tone map
+// an HDR frame to, from the linearHDRHeadroom asked for. The shaders take 0 to mean no limit, which is
+// what Infinity asks for. A linearHDRHeadroom below 1, or NaN, tone maps to SDR, as before there was a
+// headroom to ask for. That includes unspecifiedLinearHDRHeadroom, which WebCore sends while
+// WebGPUImportLinearHDRHeadroomEnabled is off, and any other value arriving over IPC which no page could
 // have passed.
-float shaderTargetHeadroom(float linearHeadroom);
+float shaderTargetHeadroom(float linearHDRHeadroom);
 
 // https://gpuweb.github.io/gpuweb/#gpuqueue
 // A device owns its default queue, not the other way around.
@@ -155,7 +155,6 @@ public:
     id<MTLIndirectCommandBuffer> trimICB(id<MTLIndirectCommandBuffer> dest, id<MTLIndirectCommandBuffer> src, NSUInteger newSize);
     id<MTLDevice> _Nullable metalDevice() const;
     std::pair<id<MTLBuffer>, uint64_t> newTemporaryBufferWithBytes(std::span<uint8_t> data, bool noCopy);
-    void stageBufferWrite(id<MTLBuffer>, uint64_t bufferOffset, std::span<uint8_t> data);
     void encodeStagedCopy(id<MTLBuffer> temporaryBuffer, uint64_t temporaryBufferOffset, id<MTLBuffer>, uint64_t bufferOffset, uint64_t size, bool finalizeAfterCopy);
     uint64_t submittedCommandBufferCount() const { return m_submittedCommandBufferCount; }
     uint64_t completedCommandBufferCount() const { return m_completedCommandBufferCount; }
@@ -223,9 +222,50 @@ private:
     // existing m_temporaryBuffer because unsubmitted encoders and completion handlers hold slices.
     id<MTLBuffer> _Nullable m_temporaryBuffer;
     uint64_t m_temporaryBufferOffset { 0 };
+    struct ExternalImageStagingTexture : ThreadSafeRefCounted<ExternalImageStagingTexture> {
+        static Ref<ExternalImageStagingTexture> create(MTLPixelFormat pixelFormat, uint32_t width, uint32_t height, size_t byteSize, id<MTLTexture> texture)
+        {
+            return adoptRef(*new ExternalImageStagingTexture(pixelFormat, width, height, byteSize, texture));
+        }
+
+        MTLPixelFormat pixelFormat { MTLPixelFormatInvalid };
+        uint32_t width { 0 };
+        uint32_t height { 0 };
+        size_t byteSize { 0 };
+        std::atomic<bool> inUse { true };
+        RetainPtr<id<MTLTexture>> texture;
+
+    private:
+        ExternalImageStagingTexture(MTLPixelFormat format, uint32_t w, uint32_t h, size_t sizeInBytes, id<MTLTexture> tex)
+            : pixelFormat(format)
+            , width(w)
+            , height(h)
+            , byteSize(sizeInBytes)
+            , texture(tex)
+        {
+        }
+    };
+
+    class ExternalImageStagingTextureCache final : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ExternalImageStagingTextureCache> {
+    public:
+        static Ref<ExternalImageStagingTextureCache> create();
+
+        RefPtr<ExternalImageStagingTexture> takeOrReuse(MTLPixelFormat, uint32_t width, uint32_t height);
+        void insert(Ref<ExternalImageStagingTexture>&&);
+        void clear();
+
+    private:
+        ExternalImageStagingTextureCache() = default;
+
+        Lock m_lock;
+        Vector<Ref<ExternalImageStagingTexture>> m_entries WTF_GUARDED_BY_LOCK(m_lock);
+        size_t m_totalBytes WTF_GUARDED_BY_LOCK(m_lock) { 0 };
+    };
+
     // Kept in recording order; Queue::resolveProvisionalTextureClears relies on earlier entries
     // from unsubmitted or dropped encoders appearing before later entries from the committing encoder.
     Vector<ProvisionalTextureClear> m_provisionalTextureClears;
+    RefPtr<ExternalImageStagingTextureCache> m_externalImageStagingTextureCache;
     OSObjectPtr<dispatch_queue_t> m_deferredCommitQueue;
     std::shared_ptr<std::atomic<uint32_t>> m_inFlightDeferredCommits { std::make_shared<std::atomic<uint32_t>>(0) };
     HashMap<const void*, Function<void(id<MTLCommandBuffer>)>> m_deferredPassReplays;

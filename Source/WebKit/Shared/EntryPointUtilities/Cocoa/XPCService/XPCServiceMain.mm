@@ -33,6 +33,7 @@
 #import "XPCServiceEntryPoint.h"
 #import "XPCUtilities.h"
 #import <CoreFoundation/CoreFoundation.h>
+#import <dlfcn.h>
 #import <mach/mach.h>
 #import <pal/spi/cf/CFUtilitiesSPI.h>
 #import <pal/spi/cocoa/CoreServicesSPI.h>
@@ -44,7 +45,6 @@
 #import <wtf/RetainPtr.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/WTFProcess.h>
-#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/darwin/XPCExtras.h>
 #import <wtf/spi/cocoa/OSLogSPI.h>
@@ -71,7 +71,9 @@ static void setAppleLanguagesPreference()
     if (overrideLanguagesFromBootstrap().isEmpty())
         return;
     LOG_WITH_STREAM(Language, stream << "Overriding user prefered language: " << overrideLanguagesFromBootstrap());
-    overrideUserPreferredLanguages(overrideLanguagesFromBootstrap());
+    overrideUserPreferredLanguages(WTF::map(overrideLanguagesFromBootstrap(), [](auto& language) -> RefPtr<StringImpl> {
+        return language.impl();
+    }));
 }
 
 static void initializeCFPrefs()
@@ -114,7 +116,7 @@ static void checkFrameworkVersion(xpc_object_t message)
 {
     auto uiProcessWebKitBundleVersion = xpcDictionaryGetString(message, "WebKitBundleVersion"_s);
     auto webkitBundleVersion = ASCIILiteral { WEBKIT_BUNDLE_VERSION };
-    if (!uiProcessWebKitBundleVersion.isNull() && uiProcessWebKitBundleVersion != webkitBundleVersion) {
+    if (uiProcessWebKitBundleVersion && uiProcessWebKitBundleVersion != webkitBundleVersion) {
         auto errorMessage = makeString("WebKit framework version mismatch: "_s, uiProcessWebKitBundleVersion, " != "_s, webkitBundleVersion);
         logAndSetCrashLogMessage(makeUTF8CString(errorMessage));
         crashDueWebKitFrameworkVersionMismatch();
@@ -128,7 +130,7 @@ static bool s_isWebProcess = false;
 
 static void setUserDirSuffix(String&& suffix)
 {
-#if PLATFORM(IOS_FAMILY)
+#if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
     if (_set_user_dir_suffix(makeUTF8CString(suffix).legacyCStringPointer())) {
         RELEASE_LOG(IPC, "Successfully set temp dir");
         confstr(_CS_DARWIN_USER_TEMP_DIR, nullptr, 0);
@@ -205,7 +207,7 @@ void XPCServiceEventHandler(xpc_connection_t peer)
 
             String uiProcessName = xpcDictionaryGetString(event, "ui-process-name"_s);
 
-            CFStringRef entryPointFunctionName = nullptr;
+            const char* entryPointFunctionName = nullptr;
             if (serviceName.startsWith(webContentServiceName)) {
 #if ENABLE(CLOSE_WEBCONTENT_XPC_CONNECTION_POST_LAUNCH)
                 s_isWebProcess = true;
@@ -215,33 +217,29 @@ void XPCServiceEventHandler(xpc_connection_t peer)
 #else
                 setUserDirSuffix(webContentServiceName);
 #endif
-                entryPointFunctionName = CFSTR(STRINGIZE_VALUE_OF(WEBCONTENT_SERVICE_INITIALIZER));
+                entryPointFunctionName = STRINGIZE_VALUE_OF(WEBCONTENT_SERVICE_INITIALIZER);
             } else if (serviceName == networkingServiceName) {
                 setUserDirSuffix(networkingServiceName);
-                entryPointFunctionName = CFSTR(STRINGIZE_VALUE_OF(NETWORK_SERVICE_INITIALIZER));
+                entryPointFunctionName = STRINGIZE_VALUE_OF(NETWORK_SERVICE_INITIALIZER);
             } else if (serviceName == gpuServiceName) {
 #if USE(EXTENSIONKIT)
                 setUserDirSuffix(WTF::move(uiProcessName));
 #else
                 setUserDirSuffix(gpuServiceName);
 #endif
-                entryPointFunctionName = CFSTR(STRINGIZE_VALUE_OF(GPU_SERVICE_INITIALIZER));
+                entryPointFunctionName = STRINGIZE_VALUE_OF(GPU_SERVICE_INITIALIZER);
             } else if (serviceName == modelServiceName)
-                entryPointFunctionName = CFSTR(STRINGIZE_VALUE_OF(MODEL_SERVICE_INITIALIZER));
+                entryPointFunctionName = STRINGIZE_VALUE_OF(MODEL_SERVICE_INITIALIZER);
             else {
-                RELEASE_LOG_ERROR(IPC, "XPCServiceEventHandler: Unexpected 'service-name': %{public}s", makeUTF8CString(serviceName));
+                RELEASE_LOG_ERROR(IPC, "XPCServiceEventHandler: Unexpected 'service-name': %{public}s", serviceName);
                 return;
             }
 
-            RetainPtr webKitBundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.WebKit"));
-            if (!webKitBundle) {
-                RetainPtr webKitFrameworkURL = adoptCF(CFURLCreateWithFileSystemPath(nullptr, CFSTR("/System/Library/Frameworks/WebKit.framework"), kCFURLPOSIXPathStyle, true));
-                webKitBundle = adoptCF(CFBundleCreate(nullptr, webKitFrameworkURL.get()));
-            }
+            // Use the image the service linked rather than loading a bundle by identifier.
             typedef void (*InitializerFunction)(xpc_connection_t, xpc_object_t);
-            InitializerFunction initializerFunctionPtr = reinterpret_cast<InitializerFunction>(CFBundleGetFunctionPointerForName(webKitBundle.get(), entryPointFunctionName));
+            InitializerFunction initializerFunctionPtr = reinterpret_cast<InitializerFunction>(dlsym(RTLD_DEFAULT, entryPointFunctionName));
             if (!initializerFunctionPtr) {
-                RELEASE_LOG_FAULT(IPC, "Exiting: Unable to find entry point in WebKit.framework with name: %s", [bridge_cast(entryPointFunctionName) UTF8String]);
+                RELEASE_LOG_FAULT(IPC, "Exiting: Unable to find entry point in WebKit.framework with name: %s", entryPointFunctionName);
                 [[NSRunLoop mainRunLoop] performBlock:^{
                     exitProcess(EXIT_FAILURE);
                 }];
@@ -283,11 +281,10 @@ void XPCServiceEventHandler(xpc_connection_t peer)
 
 int XPCServiceMain(int, const char**)
 {
+#if (PLATFORM(MAC) || PLATFORM(MACCATALYST)) && ASAN_ENABLED
     SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr bootstrap = adoptOSObject(xpc_copy_bootstrap());
 
     if (bootstrap) {
-#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-#if ASAN_ENABLED
         // EXC_RESOURCE on ASAN builds freezes the process for several minutes: rdar://65027596
         if (auto* disableFreezingOnExcResource = getenv("DISABLE_FREEZING_ON_EXC_RESOURCE")) {
             if (equalIgnoringASCIICase(disableFreezingOnExcResource, "yes"_s) || equalIgnoringASCIICase(disableFreezingOnExcResource, "true"_s) || equalIgnoringASCIICase(disableFreezingOnExcResource, "1"_s)) {
@@ -299,9 +296,8 @@ int XPCServiceMain(int, const char**)
                     WTFLogAlways("debug.toggle_address_reuse is now 1.\n");
             }
         }
-#endif
-#endif
     }
+#endif
 
     xpc_main(XPCServiceEventHandler);
     return 0;

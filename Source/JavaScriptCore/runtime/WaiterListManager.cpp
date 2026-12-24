@@ -35,6 +35,7 @@
 #include "VMTrapsInlines.h"
 #include <wtf/DataLog.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/ParkingLot.h>
 #include <wtf/RawPointer.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -58,19 +59,46 @@ Waiter::Waiter(VM* vm)
 Waiter::Waiter(JSPromise* promise)
     : m_vm(&promise->vm())
     , m_globalObject(promise->realm())
-    , m_ticket(m_vm->deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, *m_vm, promise, { }))
+    , m_ticket(protect(m_vm->deferredWorkTimer)->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, *m_vm, promise, { }))
     , m_isAsync(true)
 {
+}
+
+template<typename Functor>
+void Waiter::waitUntil(Lock& listLock, const TimeWithDynamicClockType& timeout, NOESCAPE const Functor& shouldStop) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    ASSERT(!m_isAsync);
+    // Waiter uses ParkingLot directly instead of a Condition. With a Condition, shouldStop() would be checked before
+    // parking, and a notify() that came in between would find no parked thread and do nothing. Here the check runs
+    // inside parkConditionally(), under the bucket lock that notify() also takes. So a notify() either finds this
+    // thread parked, or runs before the check, and then the check sees what the notifier changed.
+    bool didUnlock = false;
+    ParkingLot::parkConditionally(this,
+        [&] {
+            return !shouldStop();
+        },
+        [&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+            listLock.unlock();
+            didUnlock = true;
+        },
+        timeout);
+    if (didUnlock)
+        listLock.lock();
+}
+
+void Waiter::notify()
+{
+    ASSERT(!m_isAsync);
+    // The callback form is the one documented to take the bucket lock even when nobody is parked.
+    ParkingLot::unparkOne(this, [](ParkingLot::UnparkResult) -> intptr_t {
+        return 0;
+    });
 }
 
 
 WaiterListManager& WaiterListManager::singleton()
 {
-    static LazyNeverDestroyed<WaiterListManager> manager;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        manager.construct();
-    });
+    static NeverDestroyed<WaiterListManager> manager;
     return manager;
 }
 
@@ -98,7 +126,7 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
         dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> added a new SyncWaiter=", syncWaiter.get(), " to a waiterList for ptr ", RawPointer(ptr));
 
         while (syncWaiter->isOnList() && time.now() < time && !isTerminating())
-            syncWaiter->condition().waitUntil(list->lock, time.approximate<WallTime>());
+            syncWaiter->waitUntil(list->lock, time.approximate<WallTime>(), isTerminating);
 
         if (isTerminating()) {
             if (syncWaiter->isOnList()) {
@@ -181,8 +209,9 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSync(VM& vm, int64_t* p
     return waitSyncImpl(vm, ptr, expected, timeout);
 }
 
-void WaiterListManager::timeoutAsyncWaiter(void* ptr, Ref<Waiter>&& waiter)
+void WaiterListManager::timeoutAsyncWaiter(void* ptr, Ref<Waiter>&& waiterMoveIn)
 {
+    Ref waiter = WTF::move(waiterMoveIn);
     dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> timeoutAsyncWaiter ", waiter.get(), ") for ptr ", RawPointer(ptr));
     if (RefPtr<WaiterList> list = findList(ptr)) {
         Locker listLocker { list->lock };
@@ -215,8 +244,9 @@ unsigned WaiterListManager::notifyWaiter(void* ptr, unsigned count)
     return notified;
 }
 
-void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<Waiter>&& waiter, const ResolveResult resolveResult)
+void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<Waiter>&& waiterMoveIn, const ResolveResult resolveResult)
 {
+    const Ref waiter = WTF::move(waiterMoveIn);
     ASSERT(!waiter->isOnList());
 
     if (waiter->isAsync()) {
@@ -230,7 +260,7 @@ void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<W
         return;
     }
 
-    waiter->condition().notifyOne();
+    waiter->notify();
 }
 
 size_t WaiterListManager::waiterListSize(void* ptr)
@@ -259,7 +289,7 @@ size_t WaiterListManager::totalWaiterCount()
 void Waiter::scheduleWorkAndClear(const AbstractLocker& listLocker, DeferredWorkTimer::Task&& task)
 {
     ASSERT(m_isAsync && m_vm && !isOnList());
-    if (m_vm->deferredWorkTimer->scheduleWorkSoonIfActive(m_ticket, WTF::move(task)))
+    if (protect(m_vm->deferredWorkTimer)->scheduleWorkSoonIfActive(m_ticket, WTF::move(task)))
         clearTicket(listLocker);
     clearTimer(listLocker);
 }
@@ -268,9 +298,23 @@ void Waiter::cancelAndClear(const AbstractLocker& listLocker)
 {
     ASSERT(m_isAsync);
     if (auto ticket = this->ticket(listLocker)) {
-        m_vm->deferredWorkTimer->cancelPendingWork(*ticket);
+        protect(m_vm->deferredWorkTimer)->cancelPendingWork(*ticket);
         clearTicket(listLocker);
     }
+    clearTimer(listLocker);
+}
+
+void Waiter::cancelSoonAndClear(const AbstractLocker& listLocker)
+{
+    ASSERT(m_isAsync);
+    // On the waiter's own thread, cancel now instead of keeping the ticket and its promise alive until doWork().
+    if (m_vm->currentThreadIsHoldingAPILock()) {
+        cancelAndClear(listLocker);
+        return;
+    }
+
+    m_vm->deferredWorkTimer->cancelPendingWorkSoon(m_ticket);
+    clearTicket(listLocker);
     clearTimer(listLocker);
 }
 
@@ -332,22 +376,15 @@ void WaiterListManager::unregister(uint8_t* arrayPtr, size_t size)
                     "> unregister SAB is cancelling waiter=", *waiter,
                     " in WaiterList for ptr ", RawPointer(entry.key));
 
-                // If the SharedArrayBuffer is about destructing, then no VM is
-                // referencing the buffer. That means no blocking SyncWaiter
-                // on the buffer for any VM.
+                // No VM references a buffer being destroyed, so none can be blocked on it synchronously.
                 ASSERT(waiter->isAsync());
-                // If the AsyncWaiter has a valid timer, then let it timeout. Otherwise un-task it.
-                // See example, waitasync-timeout-finite-gc.js.
-                //
-                // OK, let's say if the ticket has a valid timer and its globalObject is about being
-                // destructed later but before the timeout. Then, we cannot cancel the work from
-                // `unregister(JSGlobalObject* globalObject)` since the waiter is already removed
-                // from the lists by this code. So, should we keep it in the list? No, in either
-                // case, we have to remove it since all lists associating to the SAB (about destructing)
-                // must be removed. This is because there may be a new SAB with a waiter at the same address.
-                // Therefore, we will let `clearWeakTickets` to handle this special case.
-                if (!waiter->hasTimer(listLocker))
-                    waiter->cancelAndClear(listLocker);
+                // Every waiter must leave the list, since a new buffer may reuse this address. Waiters with
+                // a timer are left to time out (see waitasync-timeout-finite-gc.js), and if their global
+                // object dies first, JSGlobalObject::clearWeakTickets() cancels them.
+                if (!waiter->hasTimer(listLocker)) {
+                    // Another agent may drop the last reference to the buffer, so this can run on any thread.
+                    waiter->cancelSoonAndClear(listLocker);
+                }
                 return true;
             });
 

@@ -96,7 +96,7 @@ public:
     }
 
     JSValue jsString(CloneBase&);
-    const String& string() const { return m_string; }
+    const String& string() const LIFETIME_BOUND { return m_string; }
     String takeString() { return WTF::move(m_string); }
 
 private:
@@ -143,7 +143,7 @@ public:
     JSValue toJSArrayBuffer(Ref<ArrayBuffer>&& arrayBuffer)
     {
         VM& vm = m_lexicalGlobalObject->vm();
-        return vm.m_typedArrayController->toJS(m_lexicalGlobalObject, m_globalObject, arrayBuffer.get());
+        return vm.m_typedArrayController->toJS(m_lexicalGlobalObject, m_globalObject, Ref { WTF::move(arrayBuffer) }.get());
     }
 
     // END: hooks for embedders.
@@ -600,7 +600,14 @@ protected:
             if (!reFlags.has_value())
                 return JSValue();
             VM& vm = m_lexicalGlobalObject->vm();
-            RegExp* regExp = RegExp::create(vm, pattern->string(), reFlags.value());
+            RegExp* regExp = RegExp::create(vm, pattern->string().impl(), reFlags.value());
+            if (!regExp->isValid()) [[unlikely]] {
+                // Re-parsing a pattern that was valid when it was serialized can still fail.
+                // For example, Yarr's offset setup reports TooManyDisjunctions when it runs out of native stack.
+                SERIALIZE_TRACE("FAIL deserialize");
+                fail();
+                return JSValue();
+            }
             return RegExpObject::create(vm, m_globalObject->regExpStructure(), regExp);
         }
         case NumberObjectTag: {
@@ -689,7 +696,7 @@ protected:
                 fail();
                 return JSValue();
             }
-            return ErrorInstance::create(m_lexicalGlobalObject, WTF::move(message), toErrorType(serializedErrorType), { line, column }, WTF::move(sourceURL), WTF::move(stackString), WTF::move(causeString));
+            return ErrorInstance::create(m_lexicalGlobalObject, message.releaseImpl(), toErrorType(serializedErrorType), { line, column }, sourceURL.releaseImpl(), stackString.releaseImpl(), causeString.releaseImpl());
         }
 #if ENABLE(WEBASSEMBLY)
         case WasmModuleTag: {
@@ -1194,7 +1201,7 @@ inline JSValue CachedString::jsString(CloneBase& deserializer)
 {
     if (!m_jsString) {
         auto& vm = deserializer.m_lexicalGlobalObject->vm();
-        m_jsString = JSC::jsString(vm, m_string);
+        m_jsString = JSC::jsString(vm, m_string.impl());
         deserializer.m_keepAliveBuffer.appendWithCrashOnOverflow(m_jsString);
     }
     return m_jsString;

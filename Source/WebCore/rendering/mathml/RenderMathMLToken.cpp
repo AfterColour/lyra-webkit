@@ -73,7 +73,6 @@ MathMLTokenElement& RenderMathMLToken::element()
 
 void RenderMathMLToken::updateTokenContent()
 {
-    RenderMathMLBlock::updateFromElement();
     setMathVariantGlyphDirty();
 }
 
@@ -81,7 +80,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderMathMLToken::computeIntrinsicLogicalWidt
 {
     ASSERT(hasInvalidContentLogicalWidths());
 
-    if (document().settings().coreMathMLDeprecateLegacyMathvariant())
+    if (pageSettings().coreMathMLDeprecateLegacyMathvariant)
         return RenderMathMLBlock::computeIntrinsicLogicalWidthContributions();
 
     if (m_mathVariantGlyphDirty)
@@ -131,18 +130,6 @@ void RenderMathMLToken::setMathVariantGlyphDirty()
 {
     m_mathVariantGlyphDirty = true;
     setNeedsLayoutAndInvalidateContentLogicalWidths();
-}
-
-void RenderMathMLToken::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderMathMLBlock::styleDidChange(diff, oldStyle);
-    setMathVariantGlyphDirty();
-}
-
-void RenderMathMLToken::updateFromElement()
-{
-    RenderMathMLBlock::updateFromElement();
-    setMathVariantGlyphDirty();
 }
 
 std::optional<LayoutUnit> RenderMathMLToken::firstLineBaseline() const

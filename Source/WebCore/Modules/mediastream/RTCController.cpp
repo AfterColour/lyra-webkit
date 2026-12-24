@@ -78,7 +78,7 @@ bool RTCController::shouldDisableICECandidateFiltering(Document& document)
     if (!m_shouldFilterICECandidates)
         return true;
     return notFound != m_filteringDisabledOrigins.findIf([&] (const auto& origin) {
-        return matchDocumentOrigin(document, origin.topOrigin, origin.clientOrigin);
+        return matchDocumentOrigin(document, protect(origin.topOrigin), protect(origin.clientOrigin));
     });
 }
 
@@ -183,7 +183,7 @@ void RTCController::startGatheringLogs(Document& document, LogCallback&& callbac
 #if USE(LIBWEBRTC)
     if (!m_logSink) {
         m_logSink = makeUnique<LibWebRTCLogSink>([weakThis = WeakPtr { *this }](auto&& logLevel, auto&& logMessage) {
-            ensureOnMainThread([weakThis, logMessage = fromStdString(logMessage).isolatedCopy(), logLevel] mutable {
+            ensureOnMainThread([weakThis, logMessage = fromStdString(logMessage), logLevel] mutable {
                 if (RefPtr protectedThis = weakThis.get())
                     protectedThis->m_callback("backend-logs"_s, WTF::move(logMessage), toWebRTCLogLevel(logLevel), nullptr);
             });

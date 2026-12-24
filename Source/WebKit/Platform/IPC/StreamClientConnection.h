@@ -32,6 +32,7 @@
 #include "MessageNames.h"
 #include "StreamClientConnectionBuffer.h"
 #include "StreamServerConnection.h"
+#include "WebKitSharedExportMacros.h"
 #include <atomic>
 #include <wtf/CheckedPtr.h>
 #include <wtf/MonotonicTime.h>
@@ -57,7 +58,7 @@ namespace IPC {
 // The whole IPC::Connection message order is not preserved.
 //
 // The StreamClientConnection trusts the StreamServerConnection.
-class StreamClientConnection final : public ThreadSafeRefCounted<StreamClientConnection>, public CanMakeThreadSafeCheckedPtr<StreamClientConnection>, private MessageReceiveQueue {
+class WEBKIT_SHARED_EXPORT StreamClientConnection final : public ThreadSafeRefCounted<StreamClientConnection>, public CanMakeThreadSafeCheckedPtr<StreamClientConnection>, private MessageReceiveQueue {
     WTF_MAKE_TZONE_ALLOCATED(StreamClientConnection);
     WTF_MAKE_NONCOPYABLE(StreamClientConnection);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(StreamClientConnection);
@@ -158,6 +159,8 @@ private:
     }
     Error trySendDestinationIDIfNeeded(uint64_t destinationID, Timeout);
     std::optional<std::span<uint8_t>> tryAcquire(Timeout);
+    // The error of a failed tryAcquire().
+    Error acquireFailureError() const;
     void sendProcessOutOfStreamMessage(std::span<uint8_t>);
     using WakeUpServer = StreamClientConnectionBuffer::WakeUpServer;
     void wakeUpServerBatched(WakeUpServer);
@@ -165,7 +168,7 @@ private:
 
 #if ENABLE(CORE_IPC_SIGNPOSTS)
     enum class SignpostState : uint8_t { NotChecked, Disabled, Enabled };
-    static inline std::atomic<SignpostState> s_signpostState { SignpostState::NotChecked };
+    static std::atomic<SignpostState> s_signpostState;
 
     static void signpostsEnabledSlow();
     static uintptr_t generateSignpostIdentifier();
@@ -225,7 +228,7 @@ Error StreamClientConnection::send(T&& message, ObjectIdentifierGeneric<U, V> de
             return error;
         span = tryAcquire(timeout);
         if (!span)
-            return Error::FailedToAcquireBufferSpan;
+            return acquireFailureError();
     }
 
     if constexpr (T::isStreamEncodable) {
@@ -411,7 +414,7 @@ StreamClientConnection::SendSyncResult<T> StreamClientConnection::sendSync(T&& m
 
     auto span = tryAcquire(timeout);
     if (!span)
-        return { Error::FailedToAcquireBufferSpan };
+        return { acquireFailureError() };
 
     if constexpr (T::isStreamEncodable) {
         if (auto sendResult = trySendStreamWithLargerSpanRetry(span, [&](auto streamSpan) { return trySendSyncStream(message, timeout, streamSpan); }))
@@ -492,7 +495,7 @@ inline Error StreamClientConnection::trySendDestinationIDIfNeeded(uint64_t desti
 
     auto span = tryAcquire(timeout);
     if (!span)
-        return Error::FailedToAcquireBufferSpan;
+        return acquireFailureError();
 
     StreamConnectionEncoder encoder { MessageName::SetStreamDestinationID, *span };
     if (!(encoder << destinationID)) {
@@ -509,10 +512,19 @@ inline std::optional<std::span<uint8_t>> StreamClientConnection::tryAcquire(Time
 {
     if (auto span = m_buffer.acquireNoWait())
         return span;
-    // The buffer is full. If a batch is pending, the server may be asleep and nothing else will wake it, so it would
+    // The buffer is full. A closed connection has no server to free space, so do not wait for it. This is
+    // checked only here, as most messages find buffer space and need not pay for the check.
+    if (!m_connection->isValid()) [[unlikely]]
+        return std::nullopt;
+    // If a batch is pending, the server may be asleep and nothing else will wake it, so it would
     // never free the space waited for below. Flush the batch first. This does nothing if no batch is pending.
     flushBatch();
     return m_buffer.tryAcquire(timeout);
+}
+
+inline Error StreamClientConnection::acquireFailureError() const
+{
+    return m_connection->isValid() ? Error::FailedToAcquireBufferSpan : Error::InvalidConnection;
 }
 
 inline void StreamClientConnection::sendProcessOutOfStreamMessage(std::span<uint8_t> span)

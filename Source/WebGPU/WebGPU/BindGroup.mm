@@ -750,7 +750,7 @@ static id<MTLTexture> gbTextureFromRGB(id<MTLTexture> texture, bool alphaFirst, 
     return [texture newTextureViewWithPixelFormat:texture.pixelFormat textureType:texture.textureType levels:NSMakeRange(0, texture.mipmapLevelCount) slices:NSMakeRange(0, texture.arrayLength) swizzle:swizzle];
 }
 
-Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixelBufferRef pixelBuffer, std::optional<WebGPU::PredefinedColorSpace> destinationColorSpace, float linearHeadroom, PremultiplyAlpha premultiplyAlpha) const
+Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixelBufferRef pixelBuffer, std::optional<WebGPU::PredefinedColorSpace> destinationColorSpace, float linearHDRHeadroom, PremultiplyAlpha premultiplyAlpha) const
 {
 #if HAVE(COREVIDEO_METAL_SUPPORT)
     // Only a shader which converts the frame's color itself needs the matrix, which is zero otherwise.
@@ -764,7 +764,7 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
         primariesConversionMatrix.columns[0].w = static_cast<float>(hdrTransferFunctionForPixelBuffer(pixelBuffer));
         bool destinationIsLinear = *destinationColorSpace == WebGPU::PredefinedColorSpace::SRGBLinear || *destinationColorSpace == WebGPU::PredefinedColorSpace::DisplayP3Linear;
         primariesConversionMatrix.columns[1].w = destinationIsLinear ? 1.f : 0.f;
-        primariesConversionMatrix.columns[2].w = shaderTargetHeadroom(linearHeadroom);
+        primariesConversionMatrix.columns[2].w = shaderTargetHeadroom(linearHDRHeadroom);
     }
 
     auto premultiplyParameters = premultiplyAlpha == PremultiplyAlpha::Yes ? premultiplyAlphaParameters(pixelBuffer) : PremultiplyAlphaParameters { };
@@ -776,7 +776,7 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
     std::optional<MTLTextureSwizzleChannels> firstPlaneSwizzle, secondPlaneSwizzle;
 
     CVMetalTextureCacheFlush(m_coreVideoTextureCache.get(), 0);
-    const bool supportsExtendedFormats = [m_device supportsFamily:MTLGPUFamilyApple4];
+    const bool supportsExtendedFormats = supportsFamily(m_device, MTLGPUFamilyApple4);
     RetainPtr ioSurface = CVPixelBufferGetIOSurface(pixelBuffer);
     if (!ioSurface || isIntel()) {
         auto planeCount = std::max<size_t>(CVPixelBufferGetPlaneCount(pixelBuffer), 1);
@@ -910,7 +910,7 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
 #else
     UNUSED_PARAM(pixelBuffer);
     UNUSED_PARAM(destinationColorSpace);
-    UNUSED_PARAM(linearHeadroom);
+    UNUSED_PARAM(linearHDRHeadroom);
     UNUSED_PARAM(premultiplyAlpha);
     return { };
 #endif
@@ -1676,7 +1676,7 @@ RefPtr<WebGPU::BindGroup> Device::createBindGroup(const WebGPU::BindGroupDescrip
                     VALIDATION_ERROR(@"External texture was created from a different device");
                     return BindGroup::createInvalid(*this);
                 }
-                auto textureData = createExternalTextureFromPixelBuffer(protect(externalTexture->pixelBuffer()), externalTexture->colorSpace(), externalTexture->linearHeadroom(), PremultiplyAlpha::Yes);
+                auto textureData = createExternalTextureFromPixelBuffer(protect(externalTexture->pixelBuffer()), externalTexture->colorSpace(), externalTexture->linearHDRHeadroom(), PremultiplyAlpha::Yes);
                 id<MTLTexture> texture0 = textureData.texture0 ?: placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
                 auto metalStage = metalRenderStage(stage);
                 if (stage != ShaderStage::Undefined) {
@@ -1928,7 +1928,7 @@ bool BindGroup::updateExternalTextures(WebGPU::ExternalTexture& apiExternalTextu
         return false;
 
     Ref device = m_device;
-    auto textureData = device->createExternalTextureFromPixelBuffer(protect(externalTexture.pixelBuffer()), externalTexture.colorSpace(), externalTexture.linearHeadroom(), Device::PremultiplyAlpha::Yes);
+    auto textureData = device->createExternalTextureFromPixelBuffer(protect(externalTexture.pixelBuffer()), externalTexture.colorSpace(), externalTexture.linearHDRHeadroom(), Device::PremultiplyAlpha::Yes);
     id<MTLTexture> texture0 = textureData.texture0 ?: device->placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
     id<MTLTexture> texture1 = textureData.texture1 ?: device->placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
     externalTexture.updateExternalTextures(texture0, texture1);
@@ -1973,7 +1973,13 @@ bool BindGroup::updateExternalTextures(WebGPU::ExternalTexture& apiExternalTextu
 
 void BindGroup::releaseDestroyedResources()
 {
-    replaceDestroyedResourcesWithPlaceholders(m_resources);
+    if (!replaceDestroyedResourcesWithPlaceholders(m_resources))
+        return;
+
+    m_vertexArgumentBuffer = { };
+    m_fragmentArgumentBuffer = { };
+    m_computeArgumentBuffer = { };
+    m_validatedBindGroup.clear();
 }
 
 bool BindGroup::makeSubmitInvalid(ShaderStage stage, const BindGroupLayout* pipelineLayout) const

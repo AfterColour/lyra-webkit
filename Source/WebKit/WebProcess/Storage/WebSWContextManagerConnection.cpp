@@ -132,7 +132,7 @@ void WebSWContextManagerConnection::stop()
 void WebSWContextManagerConnection::updatePreferencesStore(WebPreferencesStore&& store)
 {
     if (!isMainRunLoop()) {
-        callOnMainRunLoop([protectedThis = Ref { *this }, store = WTF::move(store).isolatedCopy()]() mutable {
+        callOnMainRunLoop([protectedThis = Ref { *this }, store = WTF::move(store)] mutable {
             protectedThis->updatePreferencesStore(WTF::move(store));
         });
         return;
@@ -159,7 +159,7 @@ void WebSWContextManagerConnection::installServiceWorker(ServiceWorkerContextDat
 {
     assertIsCurrent(m_queue.get());
 
-    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, contextData = WTF::move(contextData).isolatedCopy(), workerData = WTF::move(workerData).isolatedCopy(), userAgent = WTF::move(userAgent).isolatedCopy(), workerThreadMode, inspectable, advancedPrivacyProtections]() mutable {
+    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, contextData = WTF::move(contextData), workerData = WTF::move(workerData), userAgent = WTF::move(userAgent), workerThreadMode, inspectable, advancedPrivacyProtections] mutable {
         auto pageConfiguration = pageConfigurationWithEmptyClients(m_pageID, WebProcess::singleton().sessionID());
         pageConfiguration.badgeClient = WebBadgeClient::create();
         pageConfiguration.databaseProvider = WebDatabaseProvider::getOrCreate(m_pageGroupID);
@@ -205,7 +205,7 @@ void WebSWContextManagerConnection::installServiceWorker(ServiceWorkerContextDat
         WebPage::setHasLaunchedWebContentProcess();
 #endif
 
-        page->setupForRemoteWorker(contextData.scriptURL, contextData.registration.key.topOrigin(), contextData.referrerPolicy, advancedPrivacyProtections, contextData.globalPrivacyControlEnabled);
+        page->setupForRemoteWorker(contextData.scriptURL, contextData.registration.key.topOrigin(), contextData.referrerPolicy, contextData.ipAddressSpace, advancedPrivacyProtections, contextData.globalPrivacyControlEnabled);
 
         if (RefPtr serviceWorkerPageMainFrame = serviceWorkerPage ? serviceWorkerPage->localMainFrame() : nullptr) {
             RefPtr serviceWorkerPageDocumentLoader = serviceWorkerPageMainFrame->loader().documentLoader();
@@ -287,7 +287,7 @@ void WebSWContextManagerConnection::installServiceWorker(ServiceWorkerContextDat
 void WebSWContextManagerConnection::setUserAgent(String&& userAgent)
 {
     if (!isMainThread()) {
-        callOnMainRunLoop([protectedThis = Ref { *this }, userAgent = WTF::move(userAgent).isolatedCopy()]() mutable {
+        callOnMainRunLoop([protectedThis = Ref { *this }, userAgent = WTF::move(userAgent)] mutable {
             protectedThis->setUserAgent(WTF::move(userAgent));
         });
         return;
@@ -403,12 +403,12 @@ void WebSWContextManagerConnection::firePushEvent(ServiceWorkerIdentifier identi
         data = Vector<uint8_t> { *ipcData };
 
     auto inQueueCallback = [queue = m_queue, callback = WTF::move(callback)](bool result, std::optional<NotificationPayload>&& resultPayload) mutable {
-        queue->dispatch([result, resultPayload = crossThreadCopy(WTF::move(resultPayload)), callback = WTF::move(callback)]() mutable {
+        queue->dispatch([result, resultPayload = WTF::move(resultPayload), callback = WTF::move(callback)] mutable {
             callback(result, WTF::move(resultPayload));
         });
     };
 
-    callOnMainRunLoop([identifier, data = WTF::move(data), proposedPayload = crossThreadCopy(WTF::move(proposedPayload)), callback = WTF::move(inQueueCallback)]() mutable {
+    callOnMainRunLoop([identifier, data = WTF::move(data), proposedPayload = WTF::move(proposedPayload), callback = WTF::move(inQueueCallback)] mutable {
         SWContextManager::singleton().firePushEvent(identifier, WTF::move(data), WTF::move(proposedPayload), WTF::move(callback));
     });
 }
@@ -422,7 +422,7 @@ void WebSWContextManagerConnection::fireNotificationEvent(ServiceWorkerIdentifie
             callback(result);
         });
     };
-    callOnMainRunLoop([identifier, data = WTF::move(data).isolatedCopy(), eventType, callback = WTF::move(inQueueCallback)]() mutable {
+    callOnMainRunLoop([identifier, data = WTF::move(data), eventType, callback = WTF::move(inQueueCallback)] mutable {
         SWContextManager::singleton().fireNotificationEvent(identifier, WTF::move(data), eventType, WTF::move(callback));
     });
 }
@@ -436,7 +436,7 @@ void WebSWContextManagerConnection::fireBackgroundFetchEvent(ServiceWorkerIdenti
             callback(result);
         });
     };
-    callOnMainRunLoop([identifier, info = WTF::move(info).isolatedCopy(), callback = WTF::move(inQueueCallback)]() mutable {
+    callOnMainRunLoop([identifier, info = WTF::move(info), callback = WTF::move(inQueueCallback)] mutable {
         SWContextManager::singleton().fireBackgroundFetchEvent(identifier, WTF::move(info), WTF::move(callback));
     });
 }
@@ -450,7 +450,7 @@ void WebSWContextManagerConnection::fireBackgroundFetchClickEvent(ServiceWorkerI
             callback(result);
         });
     };
-    callOnMainRunLoop([identifier, info = WTF::move(info).isolatedCopy(), callback = WTF::move(inQueueCallback)]() mutable {
+    callOnMainRunLoop([identifier, info = WTF::move(info), callback = WTF::move(inQueueCallback)] mutable {
         SWContextManager::singleton().fireBackgroundFetchClickEvent(identifier, WTF::move(info), WTF::move(callback));
     });
 }
@@ -540,8 +540,8 @@ void WebSWContextManagerConnection::postMessageToServiceWorkerClient(const Scrip
 
     Vector<URL> blobURLs;
     if (auto& serializedScriptValue = message.message) {
-        blobURLs = serializedScriptValue->blobURLs().map([](auto& blobURL) {
-            return URL { blobURL };
+        blobURLs = protect(serializedScriptValue)->blobURLs().map([](auto& blobURL) {
+            return URL { blobURL.impl() };
         });
     }
 
@@ -785,7 +785,7 @@ void WebSWContextManagerConnection::dispatchMessageFromInspector(WebCore::Servic
 {
     assertIsCurrent(m_queue.get());
 
-    callOnMainRunLoop([identifier, message = WTF::move(message).isolatedCopy()]() mutable {
+    callOnMainRunLoop([identifier, message = WTF::move(message)] mutable {
         if (RefPtr serviceWorkerThreadProxy = SWContextManager::singleton().serviceWorkerThreadProxy(identifier))
             serviceWorkerThreadProxy->inspectorProxy().sendMessageToWorker(WTF::move(message));
     });

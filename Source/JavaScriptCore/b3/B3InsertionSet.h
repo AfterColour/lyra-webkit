@@ -57,7 +57,7 @@ public:
         m_insertions.append(insertion);
     }
 
-    Value* insertValue(size_t index, Value* value)
+    Value* insertValue(size_t index, Value* value LIFETIME_BOUND)
     {
         appendInsertion(Insertion(index, value));
         return value;
@@ -74,9 +74,16 @@ public:
     
     Value* insertClone(size_t index, Value*);
 
-    void execute(BasicBlock*);
+    void execute(BasicBlock* block)
+    {
+        if (isEmpty())
+            return;
+        executeSlow(block);
+    }
 
 private:
+    void executeSlow(BasicBlock*);
+
     Procedure& m_procedure;
     Vector<Insertion, 8> m_insertions;
 

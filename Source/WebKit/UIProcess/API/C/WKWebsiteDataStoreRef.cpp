@@ -168,27 +168,27 @@ void WKWebsiteDataStoreSetResourceLoadStatisticsDebugModeWithCompletionHandler(W
 
 void WKWebsiteDataStoreSetResourceLoadStatisticsPrevalentResourceForDebugMode(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, void* context, WKWebsiteDataStoreStatisticsDebugModeFunction completionHandler)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setPrevalentResourceForDebugMode(URL { protect(WebKit::toImpl(host))->string() }, [context, completionHandler] {
+    protect(WebKit::toImpl(dataStoreRef))->setPrevalentResourceForDebugMode(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, completionHandler] {
         completionHandler(context);
     });
 }
 void WKWebsiteDataStoreSetStatisticsLastSeen(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, double seconds, void* context, WKWebsiteDataStoreStatisticsLastSeenFunction completionHandler)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setLastSeen(URL { protect(WebKit::toImpl(host))->string() }, Seconds { seconds }, [context, completionHandler] {
+    protect(WebKit::toImpl(dataStoreRef))->setLastSeen(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, Seconds { seconds }, [context, completionHandler] {
         completionHandler(context);
     });
 }
 
 void WKWebsiteDataStoreSetStatisticsMergeStatistic(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, WKStringRef topFrameDomain1, WKStringRef topFrameDomain2, double lastSeen, bool hadUserInteraction, double mostRecentUserInteraction, bool isGrandfathered, bool isPrevalent, bool isVeryPrevalent, unsigned dataRecordsRemoved, void* context, WKWebsiteDataStoreStatisticsMergeStatisticFunction completionHandler)
 {
-    protect(WebKit::toImpl(dataStoreRef))->mergeStatisticForTesting(URL { protect(WebKit::toImpl(host))->string() }, URL { protect(WebKit::toImpl(topFrameDomain1))->string() }, URL { protect(WebKit::toImpl(topFrameDomain2))->string() }, Seconds { lastSeen }, hadUserInteraction, Seconds { mostRecentUserInteraction }, isGrandfathered, isPrevalent, isVeryPrevalent, dataRecordsRemoved, [context, completionHandler] {
+    protect(WebKit::toImpl(dataStoreRef))->mergeStatisticForTesting(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, URL { protect(WebKit::toImpl(topFrameDomain1))->string().releaseImpl() }, URL { protect(WebKit::toImpl(topFrameDomain2))->string().releaseImpl() }, Seconds { lastSeen }, hadUserInteraction, Seconds { mostRecentUserInteraction }, isGrandfathered, isPrevalent, isVeryPrevalent, dataRecordsRemoved, [context, completionHandler] {
         completionHandler(context);
     });
 }
 
 void WKWebsiteDataStoreSetStatisticsExpiredStatistic(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, unsigned numberOfOperatingDaysPassed, bool hadUserInteraction, bool isScheduledForAllButCookieDataRemoval, bool isPrevalent, void* context, WKWebsiteDataStoreStatisticsMergeStatisticFunction completionHandler)
 {
-    protect(WebKit::toImpl(dataStoreRef))->insertExpiredStatisticForTesting(URL { protect(WebKit::toImpl(host))->string() }, numberOfOperatingDaysPassed, hadUserInteraction, isScheduledForAllButCookieDataRemoval, isPrevalent, [context, completionHandler] {
+    protect(WebKit::toImpl(dataStoreRef))->insertExpiredStatisticForTesting(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, numberOfOperatingDaysPassed, hadUserInteraction, isScheduledForAllButCookieDataRemoval, isPrevalent, [context, completionHandler] {
         completionHandler(context);
     });
 }
@@ -198,11 +198,11 @@ void WKWebsiteDataStoreSetStatisticsPrevalentResource(WKWebsiteDataStoreRef data
     Ref websiteDataStore = *WebKit::toImpl(dataStoreRef);
 
     if (value)
-        websiteDataStore->setPrevalentResource(URL { protect(WebKit::toImpl(host))->string() }, [context, completionHandler] {
+        websiteDataStore->setPrevalentResource(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, completionHandler] {
             completionHandler(context);
         });
     else
-        websiteDataStore->clearPrevalentResource(URL { protect(WebKit::toImpl(host))->string() }, [context, completionHandler] {
+        websiteDataStore->clearPrevalentResource(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, completionHandler] {
             completionHandler(context);
         });
 }
@@ -212,11 +212,11 @@ void WKWebsiteDataStoreSetStatisticsVeryPrevalentResource(WKWebsiteDataStoreRef 
     Ref websiteDataStore = *WebKit::toImpl(dataStoreRef);
 
     if (value)
-        websiteDataStore->setVeryPrevalentResource(URL { protect(WebKit::toImpl(host))->string() }, [context, completionHandler] {
+        websiteDataStore->setVeryPrevalentResource(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, completionHandler] {
             completionHandler(context);
         });
     else
-        websiteDataStore->clearPrevalentResource(URL { protect(WebKit::toImpl(host))->string() }, [context, completionHandler] {
+        websiteDataStore->clearPrevalentResource(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, completionHandler] {
             completionHandler(context);
         });
 }
@@ -230,35 +230,35 @@ void WKWebsiteDataStoreDumpResourceLoadStatistics(WKWebsiteDataStoreRef dataStor
 
 void WKWebsiteDataStoreIsStatisticsPrevalentResource(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, void* context, WKWebsiteDataStoreIsStatisticsPrevalentResourceFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->isPrevalentResource(URL { protect(WebKit::toImpl(host))->string() }, [context, callback](bool isPrevalentResource) {
+    protect(WebKit::toImpl(dataStoreRef))->isPrevalentResource(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, callback](bool isPrevalentResource) {
         callback(isPrevalentResource, context);
     });
 }
 
 void WKWebsiteDataStoreIsStatisticsVeryPrevalentResource(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, void* context, WKWebsiteDataStoreIsStatisticsPrevalentResourceFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->isVeryPrevalentResource(URL { protect(WebKit::toImpl(host))->string() }, [context, callback](bool isVeryPrevalentResource) {
+    protect(WebKit::toImpl(dataStoreRef))->isVeryPrevalentResource(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, callback](bool isVeryPrevalentResource) {
         callback(isVeryPrevalentResource, context);
     });
 }
 
 void WKWebsiteDataStoreIsStatisticsRegisteredAsSubresourceUnder(WKWebsiteDataStoreRef dataStoreRef, WKStringRef subresourceHost, WKStringRef topFrameHost, void* context, WKWebsiteDataStoreIsStatisticsRegisteredAsSubresourceUnderFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->isRegisteredAsSubresourceUnder(URL { protect(WebKit::toImpl(subresourceHost))->string() }, URL { protect(WebKit::toImpl(topFrameHost))->string() }, [context, callback](bool isRegisteredAsSubresourceUnder) {
+    protect(WebKit::toImpl(dataStoreRef))->isRegisteredAsSubresourceUnder(URL { protect(WebKit::toImpl(subresourceHost))->string().releaseImpl() }, URL { protect(WebKit::toImpl(topFrameHost))->string().releaseImpl() }, [context, callback](bool isRegisteredAsSubresourceUnder) {
         callback(isRegisteredAsSubresourceUnder, context);
     });
 }
 
 void WKWebsiteDataStoreIsStatisticsRegisteredAsSubFrameUnder(WKWebsiteDataStoreRef dataStoreRef, WKStringRef subFrameHost, WKStringRef topFrameHost, void* context, WKWebsiteDataStoreIsStatisticsRegisteredAsSubFrameUnderFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->isRegisteredAsSubFrameUnder(URL { protect(WebKit::toImpl(subFrameHost))->string() }, URL { protect(WebKit::toImpl(topFrameHost))->string() }, [context, callback](bool isRegisteredAsSubFrameUnder) {
+    protect(WebKit::toImpl(dataStoreRef))->isRegisteredAsSubFrameUnder(URL { protect(WebKit::toImpl(subFrameHost))->string().releaseImpl() }, URL { protect(WebKit::toImpl(topFrameHost))->string().releaseImpl() }, [context, callback](bool isRegisteredAsSubFrameUnder) {
         callback(isRegisteredAsSubFrameUnder, context);
     });
 }
 
 void WKWebsiteDataStoreIsStatisticsRegisteredAsRedirectingTo(WKWebsiteDataStoreRef dataStoreRef, WKStringRef hostRedirectedFrom, WKStringRef hostRedirectedTo, void* context, WKWebsiteDataStoreIsStatisticsRegisteredAsRedirectingToFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->isRegisteredAsRedirectingTo(URL { protect(WebKit::toImpl(hostRedirectedFrom))->string() }, URL { protect(WebKit::toImpl(hostRedirectedTo))->string() }, [context, callback](bool isRegisteredAsRedirectingTo) {
+    protect(WebKit::toImpl(dataStoreRef))->isRegisteredAsRedirectingTo(URL { protect(WebKit::toImpl(hostRedirectedFrom))->string().releaseImpl() }, URL { protect(WebKit::toImpl(hostRedirectedTo))->string().releaseImpl() }, [context, callback](bool isRegisteredAsRedirectingTo) {
         callback(isRegisteredAsRedirectingTo, context);
     });
 }
@@ -268,74 +268,74 @@ void WKWebsiteDataStoreSetStatisticsHasHadUserInteraction(WKWebsiteDataStoreRef 
     Ref dataStore = *protect(WebKit::toImpl(dataStoreRef));
 
     if (value)
-        dataStore->logUserInteraction(URL { protect(WebKit::toImpl(host))->string() }, [context, completionHandler] {
+        dataStore->logUserInteraction(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, completionHandler] {
             completionHandler(context);
         });
     else
-        dataStore->clearUserInteraction(URL { protect(WebKit::toImpl(host))->string() }, [context, completionHandler] {
+        dataStore->clearUserInteraction(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, completionHandler] {
             completionHandler(context);
         });
 }
 
 void WKWebsiteDataStoreIsStatisticsHasHadUserInteraction(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, void* context, WKWebsiteDataStoreIsStatisticsHasHadUserInteractionFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->hasHadUserInteraction(URL { protect(WebKit::toImpl(host))->string() }, [context, callback](bool hasHadUserInteraction) {
+    protect(WebKit::toImpl(dataStoreRef))->hasHadUserInteraction(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, callback](bool hasHadUserInteraction) {
         callback(hasHadUserInteraction, context);
     });
 }
 
 void WKWebsiteDataStoreIsStatisticsOnlyInDatabaseOnce(WKWebsiteDataStoreRef dataStoreRef, WKStringRef subHost, WKStringRef topHost, void* context, WKWebsiteDataStoreIsStatisticsOnlyInDatabaseOnceFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->isRelationshipOnlyInDatabaseOnce(URL { protect(WebKit::toImpl(subHost))->string() }, URL { protect(WebKit::toImpl(topHost))->string() }, [context, callback](bool onlyInDatabaseOnce) {
+    protect(WebKit::toImpl(dataStoreRef))->isRelationshipOnlyInDatabaseOnce(URL { protect(WebKit::toImpl(subHost))->string().releaseImpl() }, URL { protect(WebKit::toImpl(topHost))->string().releaseImpl() }, [context, callback](bool onlyInDatabaseOnce) {
         callback(onlyInDatabaseOnce, context);
     });
 }
 
 void WKWebsiteDataStoreSetStatisticsGrandfathered(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, bool value)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setGrandfathered(URL { protect(WebKit::toImpl(host))->string() }, value, [] { });
+    protect(WebKit::toImpl(dataStoreRef))->setGrandfathered(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, value, [] { });
 }
 
 void WKWebsiteDataStoreIsStatisticsGrandfathered(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, void* context, WKWebsiteDataStoreIsStatisticsGrandfatheredFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->isGrandfathered(URL { protect(WebKit::toImpl(host))->string() }, [context, callback](bool isGrandfathered) {
+    protect(WebKit::toImpl(dataStoreRef))->isGrandfathered(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, callback](bool isGrandfathered) {
         callback(isGrandfathered, context);
     });
 }
 
 void WKWebsiteDataStoreSetStatisticsSubframeUnderTopFrameOrigin(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, WKStringRef topFrameHost)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setSubframeUnderTopFrameDomain(URL { protect(WebKit::toImpl(host))->string() }, URL { protect(WebKit::toImpl(topFrameHost))->string() }, [] { });
+    protect(WebKit::toImpl(dataStoreRef))->setSubframeUnderTopFrameDomain(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, URL { protect(WebKit::toImpl(topFrameHost))->string().releaseImpl() }, [] { });
 }
 
 void WKWebsiteDataStoreSetStatisticsSubresourceUnderTopFrameOrigin(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, WKStringRef topFrameHost)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setSubresourceUnderTopFrameDomain(URL { protect(WebKit::toImpl(host))->string() }, URL { protect(WebKit::toImpl(topFrameHost))->string() }, [] { });
+    protect(WebKit::toImpl(dataStoreRef))->setSubresourceUnderTopFrameDomain(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, URL { protect(WebKit::toImpl(topFrameHost))->string().releaseImpl() }, [] { });
 }
 
 void WKWebsiteDataStoreSetStatisticsSubresourceUniqueRedirectTo(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, WKStringRef hostRedirectedTo)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setSubresourceUniqueRedirectTo(URL { protect(WebKit::toImpl(host))->string() }, URL { protect(WebKit::toImpl(hostRedirectedTo))->string() }, [] { });
+    protect(WebKit::toImpl(dataStoreRef))->setSubresourceUniqueRedirectTo(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, URL { protect(WebKit::toImpl(hostRedirectedTo))->string().releaseImpl() }, [] { });
 }
 
 void WKWebsiteDataStoreSetStatisticsSubresourceUniqueRedirectFrom(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, WKStringRef hostRedirectedFrom)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setSubresourceUniqueRedirectFrom(URL { protect(WebKit::toImpl(host))->string() }, URL { protect(WebKit::toImpl(hostRedirectedFrom))->string() }, [] { });
+    protect(WebKit::toImpl(dataStoreRef))->setSubresourceUniqueRedirectFrom(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, URL { protect(WebKit::toImpl(hostRedirectedFrom))->string().releaseImpl() }, [] { });
 }
 
 void WKWebsiteDataStoreSetStatisticsTopFrameUniqueRedirectTo(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, WKStringRef hostRedirectedTo)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setTopFrameUniqueRedirectTo(URL { protect(WebKit::toImpl(host))->string() }, URL { protect(WebKit::toImpl(hostRedirectedTo))->string() }, [] { });
+    protect(WebKit::toImpl(dataStoreRef))->setTopFrameUniqueRedirectTo(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, URL { protect(WebKit::toImpl(hostRedirectedTo))->string().releaseImpl() }, [] { });
 }
 
 void WKWebsiteDataStoreSetStatisticsTopFrameUniqueRedirectFrom(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, WKStringRef hostRedirectedFrom)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setTopFrameUniqueRedirectFrom(URL { protect(WebKit::toImpl(host))->string() }, URL { protect(WebKit::toImpl(hostRedirectedFrom))->string() }, [] { });
+    protect(WebKit::toImpl(dataStoreRef))->setTopFrameUniqueRedirectFrom(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, URL { protect(WebKit::toImpl(hostRedirectedFrom))->string().releaseImpl() }, [] { });
 }
 
 void WKWebsiteDataStoreSetStatisticsCrossSiteLoadWithLinkDecoration(WKWebsiteDataStoreRef dataStoreRef, WKStringRef fromHost, WKStringRef toHost, bool wasFiltered, void* context, WKWebsiteDataStoreSetStatisticsCrossSiteLoadWithLinkDecorationFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setCrossSiteLoadWithLinkDecorationForTesting(URL { protect(WebKit::toImpl(fromHost))->string() }, URL { protect(WebKit::toImpl(toHost))->string() }, wasFiltered, [context, callback] {
+    protect(WebKit::toImpl(dataStoreRef))->setCrossSiteLoadWithLinkDecorationForTesting(URL { protect(WebKit::toImpl(fromHost))->string().releaseImpl() }, URL { protect(WebKit::toImpl(toHost))->string().releaseImpl() }, wasFiltered, [context, callback] {
         callback(context);
     });
 }
@@ -424,14 +424,14 @@ void WKWebsiteDataStoreStatisticsClearThroughWebsiteDataRemoval(WKWebsiteDataSto
 
 void WKWebsiteDataStoreStatisticsDeleteCookiesForTesting(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, bool includeHttpOnlyCookies, void* context, WKWebsiteDataStoreStatisticsDeleteCookiesForTestingFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->deleteCookiesForTesting(URL { protect(WebKit::toImpl(host))->string() }, includeHttpOnlyCookies, [context, callback] {
+    protect(WebKit::toImpl(dataStoreRef))->deleteCookiesForTesting(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, includeHttpOnlyCookies, [context, callback] {
         callback(context);
     });
 }
 
 void WKWebsiteDataStoreStatisticsHasLocalStorage(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, void* context, WKWebsiteDataStoreStatisticsHasLocalStorageFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->hasLocalStorageForTesting(URL { protect(WebKit::toImpl(host))->string() }, [context, callback](bool hasLocalStorage) {
+    protect(WebKit::toImpl(dataStoreRef))->hasLocalStorageForTesting(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, callback](bool hasLocalStorage) {
         callback(hasLocalStorage, context);
     });
 }
@@ -445,7 +445,7 @@ void WKWebsiteDataStoreSetStatisticsCacheMaxAgeCap(WKWebsiteDataStoreRef dataSto
 
 void WKWebsiteDataStoreStatisticsHasIsolatedSession(WKWebsiteDataStoreRef dataStoreRef, WKStringRef host, void* context, WKWebsiteDataStoreStatisticsHasIsolatedSessionFunction callback)
 {
-    protect(WebKit::toImpl(dataStoreRef))->hasIsolatedSessionForTesting(URL { protect(WebKit::toImpl(host))->string() }, [context, callback](bool hasIsolatedSession) {
+    protect(WebKit::toImpl(dataStoreRef))->hasIsolatedSessionForTesting(URL { protect(WebKit::toImpl(host))->string().releaseImpl() }, [context, callback](bool hasIsolatedSession) {
         callback(hasIsolatedSession, context);
     });
 }
@@ -501,23 +501,30 @@ void WKWebsiteDataStoreSetResourceLoadStatisticsFirstPartyWebsiteDataRemovalMode
     });
 }
 
+void WKWebsiteDataStoreSetScriptWrittenStorageRemovalEnabledForTesting(WKWebsiteDataStoreRef dataStoreRef, bool enabled, void* context, WKWebsiteDataStoreSetScriptWrittenStorageRemovalEnabledForTestingFunction completionHandler)
+{
+    protect(WebKit::toImpl(dataStoreRef))->setScriptWrittenStorageRemovalEnabledForTesting(enabled, [context, completionHandler] {
+        completionHandler(context);
+    });
+}
+
 void WKWebsiteDataStoreSetResourceLoadStatisticsToSameSiteStrictCookiesForTesting(WKWebsiteDataStoreRef dataStoreRef, WKStringRef hostName, void* context, WKWebsiteDataStoreSetResourceLoadStatisticsToSameSiteStrictCookiesForTestingFunction completionHandler)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setResourceLoadStatisticsToSameSiteStrictCookiesForTesting(URL { protect(WebKit::toImpl(hostName))->string() }, [context, completionHandler] {
+    protect(WebKit::toImpl(dataStoreRef))->setResourceLoadStatisticsToSameSiteStrictCookiesForTesting(URL { protect(WebKit::toImpl(hostName))->string().releaseImpl() }, [context, completionHandler] {
         completionHandler(context);
     });
 }
 
 void WKWebsiteDataStoreSetResourceLoadStatisticsFirstPartyHostCNAMEDomainForTesting(WKWebsiteDataStoreRef dataStoreRef, WKStringRef firstPartyURLString, WKStringRef cnameURLString, void* context, WKWebsiteDataStoreSetResourceLoadStatisticsFirstPartyHostCNAMEDomainForTestingFunction completionHandler)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setResourceLoadStatisticsFirstPartyHostCNAMEDomainForTesting(URL { protect(WebKit::toImpl(firstPartyURLString))->string() }, URL { protect(WebKit::toImpl(cnameURLString))->string() }, [context, completionHandler] {
+    protect(WebKit::toImpl(dataStoreRef))->setResourceLoadStatisticsFirstPartyHostCNAMEDomainForTesting(URL { protect(WebKit::toImpl(firstPartyURLString))->string().releaseImpl() }, URL { protect(WebKit::toImpl(cnameURLString))->string().releaseImpl() }, [context, completionHandler] {
         completionHandler(context);
     });
 }
 
 void WKWebsiteDataStoreSetResourceLoadStatisticsThirdPartyCNAMEDomainForTesting(WKWebsiteDataStoreRef dataStoreRef, WKStringRef cnameURLString, void* context, WKWebsiteDataStoreSetResourceLoadStatisticsThirdPartyCNAMEDomainForTestingFunction completionHandler)
 {
-    protect(WebKit::toImpl(dataStoreRef))->setResourceLoadStatisticsThirdPartyCNAMEDomainForTesting(URL { protect(WebKit::toImpl(cnameURLString))->string() }, [context, completionHandler] {
+    protect(WebKit::toImpl(dataStoreRef))->setResourceLoadStatisticsThirdPartyCNAMEDomainForTesting(URL { protect(WebKit::toImpl(cnameURLString))->string().releaseImpl() }, [context, completionHandler] {
         completionHandler(context);
     });
 }
@@ -531,7 +538,7 @@ void WKWebsiteDataStoreSetAppBoundDomainsForTesting(WKArrayRef originURLsRef, vo
     domains.reserveInitialCapacity(newSize);
     for (size_t i = 0; i < newSize; ++i) {
         if (RefPtr originURL = originURLsArray->at<API::URL>(i))
-            domains.add(WebCore::RegistrableDomain { URL { originURL->string() } });
+            domains.add(WebCore::RegistrableDomain { URL { originURL->string().impl() } });
     }
 
     WebKit::WebsiteDataStore::setAppBoundDomainsForTesting(WTF::move(domains), [context, completionHandler] {
@@ -556,7 +563,7 @@ void WKWebsiteDataStoreSetManagedDomainsForTesting(WKArrayRef originURLsRef, voi
         if (!originURL)
             continue;
 
-        domains.add(WebCore::RegistrableDomain { URL { originURL->string() } });
+        domains.add(WebCore::RegistrableDomain { URL { originURL->string().impl() } });
     }
 
     WebKit::WebsiteDataStore::setManagedDomainsForTesting(WTF::move(domains), [context, completionHandler] {
@@ -583,6 +590,7 @@ void WKWebsiteDataStoreStatisticsResetToConsistentState(WKWebsiteDataStoreRef da
     store->setResourceLoadStatisticsShouldBlockThirdPartyCookiesForTesting(false, WebCore::ThirdPartyCookieBlockingMode::OnlyAccordingToPerDomainPolicy, [callbackAggregator] { });
     store->setResourceLoadStatisticsShouldEnbleSameSiteStrictEnforcementForTesting(true, [callbackAggregator] { });
     store->setResourceLoadStatisticsFirstPartyWebsiteDataRemovalModeForTesting(false, [callbackAggregator] { });
+    store->setScriptWrittenStorageRemovalEnabledForTesting(true, [callbackAggregator] { });
     store->resetParametersToDefaultValues([callbackAggregator] { });
     store->scheduleClearInMemoryAndPersistent(WebKit::ShouldGrandfatherStatistics::No, [callbackAggregator] { });
 }
@@ -665,7 +673,7 @@ void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRe
 
 static WebCore::RegistrableDomain registrableDomainForHost(WKStringRef host)
 {
-    return WebCore::RegistrableDomain { URL { makeString("https://"_s, protect(WebKit::toImpl(host))->string()) } };
+    return WebCore::RegistrableDomain { URL { String { makeString("https://"_s, protect(WebKit::toImpl(host))->string()) }.impl() } };
 }
 
 void WKWebsiteDataStoreGetDataSizeForSite(WKWebsiteDataStoreRef dataStoreRef, WKWebsiteDataKinds kinds, WKStringRef host, void* context, WKWebsiteDataStoreGetDataSizeForSiteCallback callback)
@@ -913,7 +921,7 @@ void WKWebsiteDataStoreSetStorageAccessForTesting(WKWebsiteDataStoreRef dataStor
 void WKWebsiteDataStoreRevokeLocalNetworkAccessPermissionsForTesting(WKWebsiteDataStoreRef dataStoreRef, WKStringRef originString, void* context, WKWebsiteDataStoreRevokeLocalNetworkAccessPermissionsForTestingFunction completionHandler)
 {
     Ref store = *WebKit::toImpl(dataStoreRef);
-    store->removeLocalNetworkAccessPermissions(WebCore::SecurityOriginData::fromURL(URL { protect(WebKit::toImpl(originString))->string() }));
+    store->removeLocalNetworkAccessPermissions(WebCore::SecurityOriginData::fromURL(URL { protect(WebKit::toImpl(originString))->string().releaseImpl() }));
     completionHandler(context);
 }
 

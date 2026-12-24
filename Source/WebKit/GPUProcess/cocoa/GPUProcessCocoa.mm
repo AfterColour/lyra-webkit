@@ -31,8 +31,8 @@
 #import "GPUConnectionToWebProcess.h"
 #import "GPUProcessCreationParameters.h"
 #import "Logging.h"
-#import "MediaPermissionUtilities.h"
 #import "RemoteRenderingBackend.h"
+#import "VisibleDomain.h"
 #import <WebCore/AV1UtilitiesCocoa.h>
 #import <WebCore/LocalizedStrings.h>
 #import <WebCore/RealtimeMediaSourceCenter.h>
@@ -56,6 +56,11 @@
 #import "WKProcessExtension.h"
 #endif
 
+#if ENABLE(VIDEO_TARGET)
+#import "VideoReceiverEndpointManager.h"
+#import "VideoReceiverEndpointMessage.h"
+#endif
+
 #if HAVE(SYSTEM_STATUS)
 #import "SystemStatusSPI.h"
 #import <pal/ios/SystemStatusSoftLink.h>
@@ -74,7 +79,7 @@ RetainPtr<NSDictionary> GPUProcess::additionalStateForDiagnosticReport() const
     auto stateDictionary = adoptNS([[NSMutableDictionary alloc] initWithCapacity:1]);
     if (!m_webProcessConnections.isEmpty()) {
         auto webProcessConnectionInfo = adoptNS([[NSMutableDictionary alloc] initWithCapacity:m_webProcessConnections.size()]);
-        for (auto& identifierAndConnection : m_webProcessConnections) {
+        for (auto& identifierAndConnection : borrow(m_webProcessConnections)) {
             auto& [webProcessIdentifier, connection] = identifierAndConnection;
             auto& backendMap = connection->remoteRenderingBackendMap();
             if (backendMap.isEmpty())
@@ -82,7 +87,7 @@ RetainPtr<NSDictionary> GPUProcess::additionalStateForDiagnosticReport() const
 
             auto stateInfo = adoptNS([[NSMutableDictionary alloc] initWithCapacity:backendMap.size()]);
             // FIXME: Log some additional diagnostic state on RemoteRenderingBackend.
-            [webProcessConnectionInfo setObject:stateInfo.get() forKey:webProcessIdentifier.loggingString().createNSString().get()];
+            [webProcessConnectionInfo setObject:stateInfo.get() forKey:createNSString(webProcessIdentifier.loggingString()).get()];
         }
 
         if ([webProcessConnectionInfo count])
@@ -235,6 +240,30 @@ void GPUProcess::unregisterMemoryAttributionID(const String& attributionID, Comp
 #endif
 }
 #endif
+#endif
+
+#if ENABLE(VIDEO_TARGET)
+void GPUProcess::handleXPCEndpointMessage(id message, const String& messageName)
+{
+    if (messageName == VideoReceiverEndpointMessage::messageName()) {
+        auto endpointMessage = VideoReceiverEndpointMessage::decode(message);
+        if (!endpointMessage.processIdentifier())
+            return;
+
+        if (RefPtr connection = webProcessConnection(*endpointMessage.processIdentifier()))
+            connection->videoReceiverEndpointManager().handleVideoReceiverEndpointMessage(endpointMessage);
+        return;
+    }
+
+    if (messageName == VideoReceiverSwapEndpointsMessage::messageName()) {
+        auto endpointMessage = VideoReceiverSwapEndpointsMessage::decode(message);
+        if (!endpointMessage.processIdentifier())
+            return;
+
+        if (RefPtr connection = webProcessConnection(*endpointMessage.processIdentifier()))
+            connection->videoReceiverEndpointManager().handleVideoReceiverSwapEndpointsMessage(endpointMessage);
+    }
+}
 #endif
 
 void GPUProcess::postWillTakeSnapshotNotification(CompletionHandler<void()>&& completionHandler)

@@ -99,7 +99,8 @@ WebInspectorBackend::WebInspectorBackend(WebPage& page)
 
 WebInspectorBackend::~WebInspectorBackend()
 {
-    disableNetworkInstrumentation();
+    tearDownInstrumentation();
+    ASSERT(!m_hasRemoteInstrumentationConnection);
 
     if (RefPtr frontendConnection = m_frontendConnection)
         frontendConnection->invalidate();
@@ -189,6 +190,23 @@ void WebInspectorBackend::close()
     closeFrontendConnection();
 }
 
+void WebInspectorBackend::disconnectFromPage()
+{
+    // WebPage::close() can run in a nested run loop while WebPage::dispatchMessage() still holds a ref to this backend.
+    tearDownInstrumentation();
+    close();
+}
+
+void WebInspectorBackend::tearDownInstrumentation()
+{
+    disableNetworkInstrumentation();
+
+    // Don't call disablePageInstrumentation(): its applyLocally() would run media query listeners in the closing page.
+    m_framePageAgentProxies.clear();
+    m_pageInstrumentationEnabled = false;
+    updateRemoteInstrumentation();
+}
+
 void WebInspectorBackend::evaluateScriptForTest(const String& script)
 {
     if (!m_page->corePage())
@@ -275,6 +293,7 @@ void WebInspectorBackend::stopElementSelection()
 
 void WebInspectorBackend::elementSelectionChanged(bool active)
 {
+    m_isElementSelectionActive = active;
     protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebInspectorBackendProxy::ElementSelectionChanged(active), m_page->identifier());
 }
 
@@ -417,6 +436,24 @@ void WebInspectorBackend::ensureNetworkInstrumentationForFrame(LocalFrame& frame
     m_frameNetworkAgentProxies.add(frameID, WTF::move(proxy));
 }
 
+void WebInspectorBackend::updateRemoteInstrumentation()
+{
+    bool shouldConnect = m_networkInstrumentationEnabled || m_pageInstrumentationEnabled;
+    if (m_hasRemoteInstrumentationConnection == shouldConnect)
+        return;
+
+    RefPtr page = m_page;
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    if (!corePage)
+        return;
+
+    m_hasRemoteInstrumentationConnection = shouldConnect;
+    if (shouldConnect)
+        corePage->inspectorController().connectRemoteInstrumentation();
+    else
+        corePage->inspectorController().disconnectRemoteInstrumentation();
+}
+
 void WebInspectorBackend::enableNetworkInstrumentation()
 {
     if (!m_page)
@@ -429,7 +466,7 @@ void WebInspectorBackend::enableNetworkInstrumentation()
     if (!m_networkInstrumentationEnabled) {
         m_networkInstrumentationEnabled = true;
         corePage->settings().setDeveloperExtrasEnabled(true);
-        corePage->inspectorController().connectRemoteInstrumentation();
+        updateRemoteInstrumentation();
 
         // Use the page's content size limit, and buffer certificates only when the page opts in, matching PageNetworkAgent.
         CheckedRef resourceDataStore = m_resourceDataStore;
@@ -456,14 +493,15 @@ void WebInspectorBackend::disableNetworkInstrumentation()
     // InspectorNetworkAgent::disable().
     m_extraRequestHeaders.clear();
     m_resourceCachingDisabled = false;
+    CheckedRef { m_resourceDataStore }->setClearResourceDataOnNavigate(true);
 
     if (!m_page)
         return;
 
-    if (RefPtr corePage = m_page->corePage()) {
+    if (RefPtr corePage = m_page->corePage())
         corePage->setResourceCachingDisabledByWebInspector(false);
-        corePage->inspectorController().disconnectRemoteInstrumentation();
-    }
+
+    updateRemoteInstrumentation();
 
     // Loads that Web Inspector paused go on unchanged once nobody can resolve them.
     if (RefPtr page = m_page)
@@ -607,7 +645,7 @@ void WebInspectorBackend::searchInRequest(WebCore::ResourceLoaderIdentifier reso
         return;
     }
 
-    auto matches = Inspector::ContentSearchUtilities::searchInTextByLines(resourceData->content(), query, caseSensitive, isRegex);
+    auto matches = Inspector::ContentSearchUtilities::searchInTextByLines(resourceData->content().impl(), query.impl(), caseSensitive, isRegex);
     completionHandler(convertSearchMatches(matches.get()), String());
 }
 
@@ -632,7 +670,7 @@ void WebInspectorBackend::searchInFrameResource(WebCore::FrameIdentifier frameID
         return;
     }
 
-    URL parsedURL({ }, url);
+    URL parsedURL({ }, url.impl());
 
     String content;
     bool success = false;
@@ -653,7 +691,7 @@ void WebInspectorBackend::searchInFrameResource(WebCore::FrameIdentifier frameID
         return;
     }
 
-    auto matches = Inspector::ContentSearchUtilities::searchInTextByLines(content, query, caseSensitive, isRegex);
+    auto matches = Inspector::ContentSearchUtilities::searchInTextByLines(content.impl(), query.impl(), caseSensitive, isRegex);
     completionHandler(convertSearchMatches(matches.get()), String());
 }
 
@@ -674,7 +712,7 @@ void WebInspectorBackend::searchInFramesAndRequests(Vector<WebCore::FrameIdentif
 
     auto searchType = isRegex ? Inspector::ContentSearchUtilities::SearchType::Regex : Inspector::ContentSearchUtilities::SearchType::ContainsString;
     auto searchCaseSensitive = caseSensitive ? Inspector::ContentSearchUtilities::SearchCaseSensitive::Yes : Inspector::ContentSearchUtilities::SearchCaseSensitive::No;
-    auto regex = Inspector::ContentSearchUtilities::createRegularExpressionForString(query, searchType, searchCaseSensitive);
+    auto regex = Inspector::ContentSearchUtilities::createRegularExpressionForString(query.impl(), searchType, searchCaseSensitive);
 
     for (auto frameID : frameIDs) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
@@ -688,9 +726,9 @@ void WebInspectorBackend::searchInFramesAndRequests(Vector<WebCore::FrameIdentif
             auto textContent = Inspector::ResourceUtilities::textContentForCachedResource(*cachedResource);
             if (!textContent)
                 continue;
-            auto urlString = cachedResource->url().string();
+            String urlString = cachedResource->url().string();
             cachedResourceURLs.add(urlString);
-            int matchesCount = Inspector::ContentSearchUtilities::countRegularExpressionMatches(regex, *textContent);
+            int matchesCount = Inspector::ContentSearchUtilities::countRegularExpressionMatches(regex, textContent->impl());
             if (!matchesCount)
                 continue;
             Inspector::SearchResult result;
@@ -709,7 +747,7 @@ void WebInspectorBackend::searchInFramesAndRequests(Vector<WebCore::FrameIdentif
         // (e.g. a stylesheet is both a CachedResource and a buffered data-store entry).
         if (cachedResourceURLs.contains(entry.url()))
             return;
-        int matchesCount = Inspector::ContentSearchUtilities::countRegularExpressionMatches(regex, entry.content());
+        int matchesCount = Inspector::ContentSearchUtilities::countRegularExpressionMatches(regex, entry.content().impl());
         if (!matchesCount)
             return;
         Inspector::SearchResult result;
@@ -739,6 +777,11 @@ void WebInspectorBackend::setResourceCachingDisabled(bool disabled)
     RefPtr page = m_page.get();
     if (RefPtr corePage = page ? page->corePage() : nullptr)
         corePage->setResourceCachingDisabledByWebInspector(disabled);
+}
+
+void WebInspectorBackend::setClearResourceDataOnNavigate(bool clearResourceDataOnNavigate)
+{
+    CheckedRef { m_resourceDataStore }->setClearResourceDataOnNavigate(clearResourceDataOnNavigate);
 }
 
 void WebInspectorBackend::ensurePageInstrumentationForFrame(LocalFrame& frame)
@@ -821,6 +864,7 @@ void WebInspectorBackend::enablePageInstrumentation()
 
     RefPtr corePage = m_page->corePage();
     corePage->settings().setDeveloperExtrasEnabled(true);
+    updateRemoteInstrumentation();
 
     // Install every proxy before applying anything: applyLocally() can run page script synchronously
     // (media query change listeners), and that script can detach a frame later in the snapshot.
@@ -849,6 +893,7 @@ void WebInspectorBackend::disablePageInstrumentation()
     // DisablePageInstrumentation IPC, not process teardown).
     m_framePageAgentProxies.clear();
     m_pageInstrumentationEnabled = false;
+    updateRemoteInstrumentation();
 
     // Reset so a later re-enable seeds fresh proxies as off; the UIProcess ProxyingPageAgent also
     // resets on disable().
@@ -895,7 +940,7 @@ void WebInspectorBackend::setSettingOverride(const String& settingName, std::opt
 void WebInspectorBackend::setBootstrapScript(const String& source)
 {
     m_bootstrapScript = source;
-    for (auto& proxy : m_framePageAgentProxies.values())
+    for (auto& proxy : borrow(m_framePageAgentProxies).values())
         proxy->setBootstrapScript(source);
 }
 
@@ -999,7 +1044,7 @@ void WebInspectorBackend::getFrameResourceContent(WebCore::FrameIdentifier frame
     // primitives, the same way searchInFrameResource() does above. Runs on the main thread (same
     // dispatch as getFrameResourceData) because it touches Document / CachedResourceLoader /
     // DocumentLoader.
-    URL parsedURL({ }, url);
+    URL parsedURL({ }, url.impl());
     URL loaderURL = loader->url();
 
     String content;

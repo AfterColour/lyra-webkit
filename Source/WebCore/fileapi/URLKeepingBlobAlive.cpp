@@ -73,9 +73,9 @@ void URLKeepingBlobAlive::unregisterBlobURLHandleIfNecessary()
         ThreadableBlobRegistry::unregisterBlobURLHandle(m_url, m_topOrigin);
 }
 
-URLKeepingBlobAlive URLKeepingBlobAlive::isolatedCopy() const
+URLKeepingBlobAlive URLKeepingBlobAlive::clone() const
 {
-    return { m_url.isolatedCopy(), crossThreadCopy(m_topOrigin) };
+    return { m_url, m_topOrigin };
 }
 
 } // namespace WebCore

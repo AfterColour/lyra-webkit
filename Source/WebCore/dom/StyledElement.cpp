@@ -103,7 +103,7 @@ Ref<MutableStyleProperties> StyledElement::ensureMutableInlineStyle()
     }
     if (auto* mutableProperties = dynamicDowncast<MutableStyleProperties>(*inlineStyle))
         return *mutableProperties;
-    Ref mutableProperties = inlineStyle->mutableCopy();
+    Ref mutableProperties = protect(inlineStyle)->mutableCopy();
     inlineStyle = mutableProperties.copyRef();
     return mutableProperties;
 }
@@ -166,7 +166,7 @@ void StyledElement::setInlineStyleFromString(const AtomString& newStyleString)
     else
         inlineStyle = CSSParser::parseInlineStyleDeclaration(newStyleString, *this);
 
-    if (usesStyleBasedEditability(*inlineStyle))
+    if (usesStyleBasedEditability(*protect(inlineStyle)))
         document().setHasElementUsingStyleBasedEditability();
 }
 
@@ -511,6 +511,38 @@ void StyledElement::addPropertyToPresentationalHintStyle(MutableStyleProperties&
 void StyledElement::addPropertyToPresentationalHintStyle(MutableStyleProperties& style, CSSPropertyID propertyID, Ref<CSSValue>&& value)
 {
     style.setProperty(propertyID, WTF::move(value));
+}
+
+void StyledElement::addVerticalAlignToPresentationalHintStyle(MutableStyleProperties& style, CSSValueID identifier)
+{
+    // The longhands of `vertical-align` that aren't set by the keyword are reset to their initial value, as the shorthand would.
+    auto alignmentBaseline = CSSValueID::Baseline;
+    std::optional<CSSValueID> baselineShift;
+    switch (identifier) {
+    case CSSValueID::Baseline:
+        break;
+    case CSSValueID::Sub:
+    case CSSValueID::Super:
+    case CSSValueID::Top:
+    case CSSValueID::Bottom:
+        baselineShift = identifier;
+        break;
+    case CSSValueID::Middle:
+    case CSSValueID::TextTop:
+    case CSSValueID::TextBottom:
+    case CSSValueID::WebkitBaselineMiddle:
+        alignmentBaseline = identifier;
+        break;
+    default:
+        ASSERT_NOT_REACHED();
+        return;
+    }
+    addPropertyToPresentationalHintStyle(style, CSSPropertyID::BaselineSource, CSSValueID::Auto);
+    addPropertyToPresentationalHintStyle(style, CSSPropertyID::AlignmentBaseline, alignmentBaseline);
+    if (baselineShift)
+        addPropertyToPresentationalHintStyle(style, CSSPropertyID::BaselineShift, *baselineShift);
+    else
+        addPropertyToPresentationalHintStyle(style, CSSPropertyID::BaselineShift, 0, CSSUnitType::Px);
 }
 
 void StyledElement::mapLanguageAttributeToLocale(const AtomString& value, MutableStyleProperties& style)

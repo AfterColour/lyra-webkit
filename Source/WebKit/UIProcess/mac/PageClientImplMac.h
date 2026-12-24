@@ -258,6 +258,9 @@ private:
 
     bool everMagnifiedDuringCurrentGesture() const final;
 
+    void frameInspectorHighlightsDidChange() final;
+    void frameInspectorHighlightPageGeometryMayHaveChanged() final;
+
     void requestDOMPasteAccess(WebCore::DOMPasteAccessCategory, WebCore::DOMPasteRequiresInteraction, WebCore::FrameIdentifier, const WebCore::IntRect&, const String&, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&&) final;
 
     void makeViewBlank(bool) final;
@@ -360,6 +363,7 @@ private:
     void positionInformationDidChange(const InteractionInformationAtPosition&, std::optional<WebCore::FrameIdentifier>) override;
 
     bool isViewVisible(NSView *, NSWindow *) const final;
+    bool boundingBoxIntersectsView(const WebCore::FloatRect&) const;
     bool isPageClientImpl() const final { return true; }
 
     WeakObjCPtr<NSView> m_view;

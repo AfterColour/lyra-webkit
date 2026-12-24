@@ -133,6 +133,7 @@ namespace JSC::B3 {
     macro(ProxyObject_handlerPrototypeStructureID, ProxyObject::offsetOfHandlerPrototypeStructureID(), Mutability::Mutable) \
     macro(ProxyObject_handlerTrapsOffsetsCache, ProxyObject::offsetOfHandlerTrapsOffsetsCache(), Mutability::Mutable) \
     macro(RegExp_flags, RegExp::offsetOfFlags(), Mutability::Mutable) \
+    macro(RegExp_directMatchOnly8BitJITCode, RegExp::offsetOfDirectMatchOnly8BitJITCode(), Mutability::Mutable) \
     macro(RegExp_minimumSize, RegExp::offsetOfMinimumSize(), Mutability::Mutable) \
     macro(RegExpObject_regExpAndFlags, RegExpObject::offsetOfRegExpAndFlags(), Mutability::Mutable) \
     macro(RegExpObject_lastIndex, RegExpObject::offsetOfLastIndex(), Mutability::Mutable) \
@@ -151,7 +152,7 @@ namespace JSC::B3 {
     macro(ScopedArgumentsTable_arguments, ScopedArgumentsTable::offsetOfArguments(), Mutability::Mutable) \
     macro(ScopedArgumentsTable_length, ScopedArgumentsTable::offsetOfLength(), Mutability::Mutable) \
     macro(StringImpl_data, StringImpl::dataOffset(), Mutability::Immutable) \
-    macro(StringImpl_hashAndFlags, StringImpl::flagsOffset(), Mutability::Mutable) \
+    macro(StringImpl_state, StringImpl::stateOffset(), Mutability::Mutable) \
     macro(StringImpl_length, StringImpl::lengthMemoryOffset(), Mutability::Immutable) \
     macro(Structure_bitField, Structure::bitFieldOffset(), Mutability::Mutable) \
     macro(Structure_classInfo, Structure::classInfoOffset(), Mutability::Immutable) \
@@ -303,7 +304,7 @@ public:
 
     AbsoluteAbstractHeap absolute;
 
-    IndexedAbstractHeap* forIndexingType(IndexingType indexingType)
+    IndexedAbstractHeap* forIndexingType(IndexingType indexingType) LIFETIME_BOUND
     {
         switch (indexingType) {
         case ALL_BLANK_INDEXING_TYPES:
@@ -328,7 +329,7 @@ public:
         }
     }
 
-    IndexedAbstractHeap& forArrayType(DFG::Array::Type type)
+    IndexedAbstractHeap& forArrayType(DFG::Array::Type type) LIFETIME_BOUND
     {
         switch (type) {
         case DFG::Array::Int32:

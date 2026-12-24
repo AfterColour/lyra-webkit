@@ -918,7 +918,7 @@ public:
         m_needsFullActivation = info->needsFullActivation;
         m_needsSuperBinding = info->needsSuperBinding;
         UniquedStringImplPtrSet& destSet = m_usedVariables.last();
-        for (auto& variable : info->usedVariables())
+        for (RefPtr variable : info->usedVariables())
             destSet.add(variable.get());
     }
 
@@ -1614,6 +1614,21 @@ private:
         return m_lexer->nextTokenIsColon();
     }
 
+    ALWAYS_INLINE bool nextCharacterEndsOperand() const
+    {
+        switch (m_lexer->nextCharacter()) {
+        case ',':
+        case ')':
+        case ']':
+        case ';':
+        case '}':
+        case ':':
+            return true;
+        default:
+            return false;
+        }
+    }
+
     ALWAYS_INLINE bool consume(JSTokenType expected, OptionSet<LexerFlags> flags = { })
     {
         bool result = m_token.m_type == expected;
@@ -1663,12 +1678,12 @@ private:
         return m_token.m_startPosition.offset;
     }
     
-    ALWAYS_INLINE const JSTextPosition& tokenStartPosition()
+    ALWAYS_INLINE const JSTextPosition& tokenStartPosition() LIFETIME_BOUND
     {
         return m_token.m_startPosition;
     }
 
-    ALWAYS_INLINE const JSTextPosition& tokenEndPosition()
+    ALWAYS_INLINE const JSTextPosition& tokenEndPosition() LIFETIME_BOUND
     {
         return m_token.m_endPosition;
     }

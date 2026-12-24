@@ -274,13 +274,6 @@ TEST(WTF, StringReplaceWithLiteral)
     EXPECT_EQ(UTF8CString { u8"résumé"_span }, makeUTF8CString(testString));
 }
 
-TEST(WTF, StringIsolatedCopy)
-{
-    String original = "1234"_s;
-    auto copy = WTF::move(original).isolatedCopy();
-    EXPECT_FALSE(original.impl() == copy.impl());
-}
-
 TEST(WTF, StringToDouble)
 {
     bool ok = false;
@@ -677,7 +670,7 @@ TEST(WTF, StringSharedAcrossThreads)
                 if (string.hash() != expectedHashes[j])
                     ++failureCount;
                 RefPtr existingAtom = AtomStringImpl::lookUp(string.impl());
-                if (existingAtom && existingAtom != string.impl())
+                if (existingAtom && !isSameImpl(existingAtom, string.impl()))
                     ++failureCount;
                 AtomString atom { string };
                 if (atom.impl() != string.impl())

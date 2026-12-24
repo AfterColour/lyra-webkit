@@ -55,6 +55,7 @@ enum class MouseEventPolicy : uint8_t;
 enum class ScreenOrientationType : uint8_t;
 
 class CertificateInfo;
+class ResourceError;
 class ResourceResponse;
 class ResourceRequest;
 
@@ -85,6 +86,7 @@ class RemotePageWebDeviceOrientationUpdateProviderProxy;
 struct FrameInfoData;
 struct FrameTreeCreationParameters;
 struct NavigationActionData;
+struct URLSchemeTaskParameters;
 
 using LayerHostingContextID = uint32_t;
 
@@ -124,6 +126,9 @@ public:
 #if ENABLE(MODEL_PROCESS)
     bool hasModelElement() const { return m_hasModelElement; }
 #endif
+#if ENABLE(MEDIA_STREAM)
+    bool shouldListenToVoiceActivity() const { return m_shouldListenToVoiceActivity; }
+#endif
 
     void disconnect(ShouldSendCloseMessage = ShouldSendCloseMessage::Yes);
     bool isDisconnected() const { return m_disconnected; }
@@ -147,11 +152,16 @@ private:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) final;
     void didReceiveSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&) final;
     void isPlayingMediaDidChange(WebCore::MediaProducerMediaStateFlags);
+    void startURLSchemeTask(IPC::Connection&, URLSchemeTaskParameters&&);
+    void loadSynchronousURLSchemeTask(IPC::Connection&, URLSchemeTaskParameters&&, CompletionHandler<void(const WebCore::ResourceResponse&, const WebCore::ResourceError&, Vector<uint8_t>&&)>&&);
 
     void setNetworkRequestsInProgress(bool);
     void setCanShortCircuitHorizontalWheelEvents(bool);
 #if ENABLE(MODEL_PROCESS)
     void setHasModelElement(bool hasModelElement) { m_hasModelElement = hasModelElement; }
+#endif
+#if ENABLE(MEDIA_STREAM)
+    void setShouldListenToVoiceActivity(bool);
 #endif
 
     const WebCore::PageIdentifier m_webPageID;
@@ -186,6 +196,9 @@ private:
     bool m_canShortCircuitHorizontalWheelEvents { true };
 #if ENABLE(MODEL_PROCESS)
     bool m_hasModelElement { false };
+#endif
+#if ENABLE(MEDIA_STREAM)
+    bool m_shouldListenToVoiceActivity { false };
 #endif
     bool m_disconnected { false };
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)

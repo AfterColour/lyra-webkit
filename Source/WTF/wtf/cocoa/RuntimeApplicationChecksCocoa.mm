@@ -357,57 +357,63 @@ void setProcessIsExtension(bool processIsExtension)
 }
 
 #if !ASSERT_MSG_DISABLED
-static bool applicationBundleIdentifierOverrideWasQueried;
+static bool cachedApplicationCheckWasEvaluatedSinceLastClear;
 #endif
 
 // The application bundle identifier gets set to the UIProcess bundle identifier by the WebProcess and
 // the Networking upon initialization. It is unset otherwise.
-NODELETE static String& bundleIdentifierOverride()
+NODELETE static RefPtr<StringImpl>& bundleIdentifierOverride()
 {
-    static NeverDestroyed<String> identifierOverride;
-#if !ASSERT_MSG_DISABLED
-    applicationBundleIdentifierOverrideWasQueried = true;
-#endif
+    static NeverDestroyed<RefPtr<StringImpl>> identifierOverride;
     return identifierOverride;
 }
 
-NODELETE static String& bundleIdentifier()
+NODELETE static RefPtr<StringImpl>& bundleIdentifier()
 {
-    static NeverDestroyed<String> identifier;
+    static NeverDestroyed<RefPtr<StringImpl>> identifier;
     return identifier;
 }
 
-String applicationBundleIdentifier()
+RefPtr<StringImpl> applicationBundleIdentifier()
 {
     // The override only gets set in WebKitTestRunner. If unset, we use the bundle identifier set
     // in WebKit2's WebProcess and NetworkProcess. If that is also unset, we use the main bundle identifier.
     auto identifier = bundleIdentifierOverride();
-    RELEASE_ASSERT(identifier.isNull() || RunLoop::isMain());
-    if (identifier.isNull())
+    RELEASE_ASSERT(!identifier || RunLoop::isMain());
+    if (!identifier)
         identifier = bundleIdentifier();
     ASSERT_WITH_MESSAGE(!isInAuxiliaryProcess() || !!identifier, "applicationBundleIsEqualTo() and applicationBundleStartsWith() must not be called before setApplicationBundleIdentifier() in auxiliary processes");
-    return identifier.isNull() ? String([[NSBundle mainBundle] bundleIdentifier]) : identifier;
+    return !identifier ? StringImpl::create([[NSBundle mainBundle] bundleIdentifier]) : identifier;
 }
 
-void setApplicationBundleIdentifier(const String& identifier)
+RefPtr<StringImpl> applicationBundleIdentifierForProcessLaunch()
+{
+    if (RefPtr identifier = bundleIdentifier())
+        return identifier;
+    ASSERT_WITH_MESSAGE(!isInAuxiliaryProcess(), "applicationBundleIdentifierForProcessLaunch() must not be called before setApplicationBundleIdentifier() in auxiliary processes");
+    return StringImpl::create([[NSBundle mainBundle] bundleIdentifier]);
+}
+
+void setApplicationBundleIdentifier(StringImpl* identifier)
 {
     RELEASE_ASSERT(RunLoop::isMain());
     bundleIdentifier() = identifier;
 }
 
-void setApplicationBundleIdentifierOverride(const String& identifier)
+void setApplicationBundleIdentifierOverride(StringImpl* identifier)
 {
     RELEASE_ASSERT(RunLoop::isMain());
-    ASSERT_WITH_MESSAGE(!applicationBundleIdentifierOverrideWasQueried, "applicationBundleIsEqualTo() and applicationBundleStartsWith() must not be called before setApplicationBundleIdentifierOverride()");
+    ASSERT_WITH_MESSAGE(!cachedApplicationCheckWasEvaluatedSinceLastClear, "applicationBundleIsEqualTo() and applicationBundleStartsWith() must not be called before setApplicationBundleIdentifierOverride()");
+    ASSERT_WITH_MESSAGE(!bundleIdentifierOverride(), "clearApplicationBundleIdentifierTestingOverride() must be called before setApplicationBundleIdentifierOverride() is called again");
     bundleIdentifierOverride() = identifier;
 }
 
 void clearApplicationBundleIdentifierTestingOverride()
 {
     RELEASE_ASSERT(RunLoop::isMain());
-    bundleIdentifierOverride() = String();
+    bundleIdentifierOverride() = nullptr;
 #if !ASSERT_MSG_DISABLED
-    applicationBundleIdentifierOverrideWasQueried = false;
+    cachedApplicationCheckWasEvaluatedSinceLastClear = false;
 #endif
 }
 
@@ -437,9 +443,20 @@ bool isInBaseSystem()
 #endif
 }
 
-static bool applicationBundleIsEqualTo(const String& bundleIdentifierString)
+static bool applicationBundleIsEqualTo(ASCIILiteral bundleIdentifier)
 {
-    return applicationBundleIdentifier() == bundleIdentifierString;
+#if !ASSERT_MSG_DISABLED
+    cachedApplicationCheckWasEvaluatedSinceLastClear = true;
+#endif
+    return applicationBundleIdentifier() == bundleIdentifier;
+}
+
+static bool applicationBundleStartsWith(ASCIILiteral prefix)
+{
+#if !ASSERT_MSG_DISABLED
+    cachedApplicationCheckWasEvaluatedSinceLastClear = true;
+#endif
+    return startsWith(applicationBundleIdentifier(), prefix);
 }
 
 bool CocoaApplication::isAppleBooks()
@@ -456,7 +473,7 @@ bool CocoaApplication::isWebkitTestRunner()
 
 bool CocoaApplication::isAppleApplication()
 {
-    static bool isAppleApplication = applicationBundleIdentifier().startsWith("com.apple."_s);
+    static bool isAppleApplication = applicationBundleStartsWith("com.apple."_s);
     return isAppleApplication;
 }
 
@@ -481,8 +498,7 @@ bool CocoaApplication::shouldOSFaultLogForAppleApplicationUsingWebKit1()
         if (!isAppleApplication())
             return false;
 
-        String bundleIdentifier = applicationBundleIdentifier();
-        if (bundleIdentifier.startsWith("com.apple.InstallerRemotePluginService."_s))
+        if (applicationBundleStartsWith("com.apple.InstallerRemotePluginService."_s))
             return false;
         if (applicationBundleIsEqualTo("com.apple.WebKit.TestWebKitAPI"_s))
             return false;
@@ -507,7 +523,7 @@ bool MacApplication::isSafari()
 {
     static bool isSafari = applicationBundleIsEqualTo("com.apple.Safari"_s)
         || isSafariTechnologyPreview()
-        || applicationBundleIdentifier().startsWith("com.apple.Safari."_s);
+        || applicationBundleStartsWith("com.apple.Safari."_s);
     return isSafari;
 }
 
@@ -567,7 +583,7 @@ bool MacApplication::isHRBlock()
 
 bool MacApplication::isTurboTax()
 {
-    static bool isTurboTax = applicationBundleIdentifier().startsWith("com.intuit.turbotax."_s);
+    static bool isTurboTax = applicationBundleStartsWith("com.intuit.turbotax."_s);
     return isTurboTax;
 }
 
@@ -703,7 +719,7 @@ bool IOSApplication::isEssentialSkeleton()
 
 bool IOSApplication::isUNIQLOApp()
 {
-    static bool isUNIQLO = applicationBundleIdentifier().startsWith("com.uniqlo"_s);
+    static bool isUNIQLO = applicationBundleStartsWith("com.uniqlo"_s);
     return isUNIQLO;
 }
 
@@ -733,13 +749,13 @@ bool IOSApplication::isHimalaya()
 
 bool IOSApplication::isTableau()
 {
-    static bool isTableau = applicationBundleIdentifier().startsWith("com.tableausoftware"_s);
+    static bool isTableau = applicationBundleStartsWith("com.tableausoftware"_s);
     return isTableau;
 }
 
 bool IOSApplication::isTubular()
 {
-    static bool isTubular = applicationBundleIdentifier().startsWith("com.aaronbrannan.youtubeAVP"_s);
+    static bool isTubular = applicationBundleStartsWith("com.aaronbrannan.youtubeAVP"_s);
     return isTubular;
 }
 

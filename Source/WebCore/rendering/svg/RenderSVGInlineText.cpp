@@ -53,7 +53,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGInlineText);
 
-static String applySVGWhitespaceRules(const String& string, bool preserveWhiteSpace)
+String RenderSVGInlineText::applySVGWhitespaceRules(const String& string, bool preserveWhiteSpace)
 {
     String newString = string;
     if (preserveWhiteSpace) {
@@ -78,7 +78,7 @@ static String applySVGWhitespaceRules(const String& string, bool preserveWhiteSp
     return newString;
 }
 
-static bool preservesSegmentBreaks(const Style::ComputedStyle& style)
+bool RenderSVGInlineText::preservesSegmentBreaks(const Style::ComputedStyle& style)
 {
     return style.whiteSpaceCollapse() != WhiteSpaceCollapse::Collapse;
 }
@@ -115,33 +115,6 @@ void RenderSVGInlineText::setRenderedText(const String& text)
         textAncestor->setNeedsLayout();
 }
 
-void RenderSVGInlineText::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderText::styleDidChange(diff, oldStyle);
-    updateScaledFont();
-    if (oldStyle && (oldStyle->writingMode() != style().writingMode() || oldStyle->unicodeBidi() != style().unicodeBidi()))
-        m_hasValidTextMetrics = false;
-
-    bool newPreserves = preservesSegmentBreaks(style());
-    bool oldPreserves = oldStyle && preservesSegmentBreaks(*oldStyle);
-    if (oldPreserves && !newPreserves) {
-        setText(applySVGWhitespaceRules(originalText(), false), true);
-        return;
-    }
-
-    if (!oldPreserves && newPreserves) {
-        setText(applySVGWhitespaceRules(originalText(), true), true);
-        return;
-    }
-
-    if (diff != Style::DifferenceResult::Layout)
-        return;
-
-    // The text metrics may be influenced by style changes.
-    if (CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
-        textAncestor->setNeedsLayout();
-}
-
 FloatRect RenderSVGInlineText::floatLinesBoundingBox() const
 {
     FloatRect boundingBox;
@@ -174,7 +147,7 @@ static int offsetForPositionInFragment(const InlineIterator::SVGTextBox& textBox
     AffineTransform fragmentTransform;
     fragment.buildFragmentTransform(fragmentTransform);
     if (!fragmentTransform.isIdentity())
-        textRun.setHorizontalGlyphStretch(narrowPrecisionToFloat(fragmentTransform.xScale()));
+        textRun.spacing().horizontalGlyphStretch = narrowPrecisionToFloat(fragmentTransform.xScale());
 
     const bool includePartialGlyphs = true;
     return fragment.characterOffset - textBox.start() + textBox.renderer().scaledFont().offsetForPosition(textRun, position * scalingFactor, includePartialGlyphs);
@@ -191,7 +164,7 @@ PositionWithAffinity RenderSVGInlineText::positionForPoint(const LayoutPoint& po
     // Map local point to absolute point, as the character origins stored in the text fragments use absolute coordinates.
     FloatPoint absolutePoint(point);
     CheckedRef textRoot = firstTextBox->formattingContextRoot();
-    absolutePoint.moveBy(document().settings().layerBasedSVGEngineEnabled() ? textRoot->nominalSVGLayoutLocation() : textRoot->location());
+    absolutePoint.moveBy(pageSettings().layerBasedSVGEngineEnabled ? textRoot->nominalSVGLayoutLocation() : textRoot->location());
 
     float closestDistance = std::numeric_limits<float>::max();
     float closestDistancePosition = 0;
@@ -242,8 +215,8 @@ void RenderSVGInlineText::updateScaledFont()
 
 static float computeScalingFactorForRenderer(const RenderObject& renderer)
 {
-    if (renderer.document().settings().layerBasedSVGEngineEnabled()) {
-        if (CheckedPtr layerRenderer = lineageOfType<RenderLayerModelObject>(renderer).first())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled) {
+        if (CheckedPtr layerRenderer = selfOrAncestorOfType<RenderLayerModelObject>(renderer))
             return SVGTransformComputation(*layerRenderer).calculateScreenFontSizeScalingFactor();
     }
     return SVGRenderingContext::calculateScreenFontSizeScalingFactor(renderer);
@@ -252,8 +225,8 @@ static float computeScalingFactorForRenderer(const RenderObject& renderer)
 float RenderSVGInlineText::computeNonScalingStrokeScaleForRenderer(const RenderObject& renderer)
 {
     auto transform = [&] -> AffineTransform {
-        if (renderer.document().settings().layerBasedSVGEngineEnabled()) {
-            if (CheckedPtr layerRenderer = lineageOfType<RenderLayerModelObject>(renderer).first())
+        if (renderer.pageSettings().layerBasedSVGEngineEnabled) {
+            if (CheckedPtr layerRenderer = selfOrAncestorOfType<RenderLayerModelObject>(renderer))
                 return SVGTransformComputation(*layerRenderer).computeTransformToSVGRoot();
             return { };
         }

@@ -38,6 +38,8 @@ namespace WebCore {
 
 using HTTPHeaderSet = HashSet<String, ASCIICaseInsensitiveHash>;
 
+class HTTPHeaderMap;
+class MIMEType;
 class ResourceResponse;
 enum class HTTPHeaderName : uint16_t;
 
@@ -96,6 +98,7 @@ StringView filenameFromHTTPContentDisposition(StringView value LIFETIME_BOUND);
 String decodedFilenameFromHTTPContentDisposition(StringView);
 WEBCORE_EXPORT String extractMIMETypeFromMediaType(const String&);
 WEBCORE_EXPORT StringView extractCharsetFromMediaType(StringView mediaType LIFETIME_BOUND);
+std::optional<MIMEType> extractMIMEType(const HTTPHeaderMap&);
 XSSProtectionDisposition parseXSSProtectionHeader(const String& header, String& failureReason, unsigned& failurePosition, String& reportURL);
 AtomString extractReasonPhraseFromHTTPStatusLine(const String&);
 WEBCORE_EXPORT XFrameOptionsDisposition parseXFrameOptionsHeader(NOESCAPE_FOR_SWIFT StringView);

@@ -330,6 +330,16 @@ enum class PredefinedColorSpaceTag : uint8_t {
 #if ENABLE(PREDEFINED_COLOR_SPACE_DISPLAY_P3)
     DisplayP3Linear = 3,
 #endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+    Rec2100HLG = 4,
+    Rec2100PQ = 5,
+    Rec2100Linear = 6,
+#endif
+};
+
+enum class ImageDataPixelFormatTag : uint8_t {
+    RgbaUnorm8 = 0,
+    RgbaFloat16 = 1,
 };
 
 enum ColorSpaceTag {
@@ -405,9 +415,13 @@ enum class CryptoKeyUsageTag : uint8_t {
     DeriveKey = 4,
     DeriveBits = 5,
     WrapKey = 6,
-    UnwrapKey = 7
+    UnwrapKey = 7,
+    EncapsulateKey = 8,
+    EncapsulateBits = 9,
+    DecapsulateKey = 10,
+    DecapsulateBits = 11
 };
-const uint8_t cryptoKeyUsageTagMaximumValue = 7;
+const uint8_t cryptoKeyUsageTagMaximumValue = 11;
 
 enum class CryptoAlgorithmIdentifierTag {
     RSAES_PKCS1_v1_5 = 0,
@@ -1175,14 +1189,14 @@ public:
         if (RefPtr list = JSFileList::toWrapped(vm, obj)) {
             write(FileListTag);
             write(list->length());
-            for (auto& file : list->files())
+            for (Ref file : list->files())
                 write(file.get());
             return true;
         }
         if (RefPtr blob = JSBlob::toWrapped(vm, obj)) {
             write(BlobTag);
-            m_blobHandles.append(blob->handle().isolatedCopy());
-            write(blob->url().string());
+            m_blobHandles.append(blob->handle());
+            write(String { blob->url().string() });
             write(blob->type());
             static_assert(sizeof(uint64_t) == sizeof(decltype(blob->size())));
             uint64_t size = blob->size();
@@ -1209,6 +1223,7 @@ public:
             write(dataLength);
             write(protect(data->data().arrayBufferView())->span());
             write(data->colorSpace());
+            write(data->pixelFormat());
             return true;
         }
         if (obj->inherits<JSMessagePort>()) {
@@ -1441,9 +1456,9 @@ private:
 
     void write(const File& file)
     {
-        m_blobHandles.append(file.handle().isolatedCopy());
+        m_blobHandles.append(file.handle());
         write(file.path());
-        write(file.url().string());
+        write(String { file.url().string() });
         write(file.type());
         write(file.name());
         if (m_forStorage == SerializationForStorage::No)
@@ -1471,6 +1486,31 @@ private:
             break;
         case PredefinedColorSpace::DisplayP3Linear:
             JSC::StructuredCloneInternal::writeLittleEndian<uint8_t>(m_buffer, static_cast<uint8_t>(PredefinedColorSpaceTag::DisplayP3Linear));
+            break;
+#endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+        case PredefinedColorSpace::Rec2100HLG:
+            JSC::StructuredCloneInternal::writeLittleEndian<uint8_t>(m_buffer, static_cast<uint8_t>(PredefinedColorSpaceTag::Rec2100HLG));
+            break;
+        case PredefinedColorSpace::Rec2100PQ:
+            JSC::StructuredCloneInternal::writeLittleEndian<uint8_t>(m_buffer, static_cast<uint8_t>(PredefinedColorSpaceTag::Rec2100PQ));
+            break;
+        case PredefinedColorSpace::Rec2100Linear:
+            JSC::StructuredCloneInternal::writeLittleEndian<uint8_t>(m_buffer, static_cast<uint8_t>(PredefinedColorSpaceTag::Rec2100Linear));
+            break;
+#endif
+        }
+    }
+
+    void write(ImageDataPixelFormat pixelFormat)
+    {
+        switch (pixelFormat) {
+        case ImageDataPixelFormat::RgbaUnorm8:
+            JSC::StructuredCloneInternal::writeLittleEndian<uint8_t>(m_buffer, static_cast<uint8_t>(ImageDataPixelFormatTag::RgbaUnorm8));
+            break;
+#if ENABLE(PIXEL_FORMAT_RGBA16F)
+        case ImageDataPixelFormat::RgbaFloat16:
+            JSC::StructuredCloneInternal::writeLittleEndian<uint8_t>(m_buffer, static_cast<uint8_t>(ImageDataPixelFormatTag::RgbaFloat16));
             break;
 #endif
         }
@@ -1685,6 +1725,14 @@ private:
             write(CryptoKeyUsageTag::WrapKey);
         if (usages & CryptoKeyUsageUnwrapKey)
             write(CryptoKeyUsageTag::UnwrapKey);
+        if (usages & CryptoKeyUsageEncapsulateKey)
+            write(CryptoKeyUsageTag::EncapsulateKey);
+        if (usages & CryptoKeyUsageEncapsulateBits)
+            write(CryptoKeyUsageTag::EncapsulateBits);
+        if (usages & CryptoKeyUsageDecapsulateKey)
+            write(CryptoKeyUsageTag::DecapsulateKey);
+        if (usages & CryptoKeyUsageDecapsulateBits)
+            write(CryptoKeyUsageTag::DecapsulateBits);
 
         switch (key->keyClass()) {
         case CryptoKeyClass::HMAC:
@@ -2151,7 +2199,7 @@ private:
         if (!m_canCreateDOMObject)
             return true;
 
-        file = File::deserialize(protect(executionContext(m_lexicalGlobalObject)).get(), filePath, URL { url->string() }, type->string(), name->string(), optionalLastModified);
+        file = File::deserialize(protect(executionContext(m_lexicalGlobalObject)).get(), filePath, URL { url->string().impl() }, type->string(), name->string(), optionalLastModified);
         return true;
     }
 
@@ -2187,6 +2235,39 @@ private:
         case PredefinedColorSpaceTag::DisplayP3Linear:
             result = PredefinedColorSpace::DisplayP3Linear;
             return true;
+#endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+        case PredefinedColorSpaceTag::Rec2100HLG:
+            result = PredefinedColorSpace::Rec2100HLG;
+            return true;
+        case PredefinedColorSpaceTag::Rec2100PQ:
+            result = PredefinedColorSpace::Rec2100PQ;
+            return true;
+        case PredefinedColorSpaceTag::Rec2100Linear:
+            result = PredefinedColorSpace::Rec2100Linear;
+            return true;
+#endif
+        default:
+            return false;
+        }
+    }
+
+    NODELETE bool read(ImageDataPixelFormat& result)
+    {
+        uint8_t tag;
+        if (!read(tag))
+            return false;
+
+        switch (static_cast<ImageDataPixelFormatTag>(tag)) {
+        case ImageDataPixelFormatTag::RgbaUnorm8:
+            result = ImageDataPixelFormat::RgbaUnorm8;
+            return true;
+        case ImageDataPixelFormatTag::RgbaFloat16:
+#if ENABLE(PIXEL_FORMAT_RGBA16F)
+            result = ImageDataPixelFormat::RgbaFloat16;
+            return true;
+#else
+            return false;
 #endif
         default:
             return false;
@@ -2614,6 +2695,18 @@ private:
             case CryptoKeyUsageTag::UnwrapKey:
                 usages |= CryptoKeyUsageUnwrapKey;
                 break;
+            case CryptoKeyUsageTag::EncapsulateKey:
+                usages |= CryptoKeyUsageEncapsulateKey;
+                break;
+            case CryptoKeyUsageTag::EncapsulateBits:
+                usages |= CryptoKeyUsageEncapsulateBits;
+                break;
+            case CryptoKeyUsageTag::DecapsulateKey:
+                usages |= CryptoKeyUsageDecapsulateKey;
+                break;
+            case CryptoKeyUsageTag::DecapsulateBits:
+                usages |= CryptoKeyUsageDecapsulateBits;
+                break;
             }
         }
 
@@ -2858,14 +2951,8 @@ private:
             return JSValue();
         }
 
-        if (!m_offscreenCanvases[index]) {
-            if (!m_detachedOffscreenCanvases[index]) {
-                SERIALIZE_TRACE("FAIL deserialize");
-                fail();
-                return JSValue();
-            }
+        if (!m_offscreenCanvases[index])
             m_offscreenCanvases[index] = OffscreenCanvas::create(*protect(executionContext(m_lexicalGlobalObject)), WTF::move(m_detachedOffscreenCanvases.at(index)));
-        }
         return getJSValue(protect(*m_offscreenCanvases[index]));
     }
 
@@ -3255,7 +3342,7 @@ private:
         // it with the serialized one so the clone reports the same stack as the original did.
         if (hasErrorInformation) {
             if (auto* errorInstance = dynamicDowncast<JSC::ErrorInstance>(result.getObject()))
-                errorInstance->setErrorInfoForEmbedderError(JSC::LineColumn { line, column }, WTF::move(sourceURL), WTF::move(stack));
+                errorInstance->setErrorInfoForEmbedderError(JSC::LineColumn { line, column }, sourceURL.releaseImpl(), stack.releaseImpl());
         }
         return result;
     }
@@ -3413,8 +3500,14 @@ public:
                     return JSValue();
             }
 
+            auto resultPixelFormat = ImageDataPixelFormat::RgbaUnorm8;
+            if (m_majorVersion >= 17) {
+                if (!read(resultPixelFormat))
+                    return JSValue();
+            }
+
             if (length) {
-                auto area = IntSize(width, height).area<RecordOverflow>() * 4;
+                auto area = IntSize(width, height).area<RecordOverflow>() * static_cast<int>(PixelBuffer::bytesPerPixel(toPixelFormat(resultPixelFormat)));
                 if (area.hasOverflowed() || area.value() != length) {
                     SERIALIZE_TRACE("FAIL deserialize");
                     fail();
@@ -3425,7 +3518,7 @@ public:
             if (!m_isDOMGlobalObject)
                 return jsNull();
 
-            auto result = ImageData::create(width, height, resultColorSpace, { }, bufferStart.first(length));
+            auto result = ImageData::create(width, height, resultColorSpace, ImageDataSettings { .colorSpace = std::nullopt, .pixelFormat = resultPixelFormat }, bufferStart.first(length));
             if (result.hasException()) {
                 SERIALIZE_TRACE("FAIL deserialize");
                 fail();
@@ -3449,7 +3542,7 @@ public:
                 return JSValue();
             if (!m_canCreateDOMObject)
                 return jsNull();
-            return getJSValue(Blob::deserialize(protect(executionContext(m_lexicalGlobalObject)).get(), URL { url->string() }, type->string(), size, memoryCost, blobFilePathForBlobURL(url->string())).get());
+            return getJSValue(Blob::deserialize(protect(executionContext(m_lexicalGlobalObject)).get(), URL { url->string().impl() }, type->string(), size, memoryCost, blobFilePathForBlobURL(url->string())).get());
         }
         case MessagePortReferenceTag: {
             uint32_t index;
@@ -3459,7 +3552,7 @@ public:
                 fail();
                 return JSValue();
             }
-            return getJSValue(m_messagePorts[index].get());
+            return getJSValue(protect(m_messagePorts[index]).get());
         }
         case InMemoryMessagePortTag: {
             uint32_t index;
@@ -3469,7 +3562,7 @@ public:
                 fail();
                 return JSValue();
             }
-            return getJSValue(m_inMemoryMessagePorts[index].get());
+            return getJSValue(protect(m_inMemoryMessagePorts[index]).get());
         }
         case CryptoKeyTag: {
             Vector<uint8_t> wrappedKey;
@@ -3788,7 +3881,7 @@ SerializedScriptValueInternals SerializedScriptValueInternals::clone() const
         .arrayBufferContentsArray = copyArrayBufferContentsArray(arrayBufferContentsArray),
 #if ENABLE(WEB_RTC)
         .detachedRTCDataChannels = detachedRTCDataChannels.map([](const auto& channel) {
-            return makeUnique<DetachedRTCDataChannel>(channel->identifier, channel->label.isolatedCopy(), channel->options.isolatedCopy(), channel->state);
+            return makeUnique<DetachedRTCDataChannel>(channel->identifier, String { channel->label }, RTCDataChannelInit { channel->options }, channel->state);
         }),
 #endif
 #if ENABLE(WEB_CODECS)
@@ -3798,11 +3891,6 @@ SerializedScriptValueInternals SerializedScriptValueInternals::clone() const
         .exposedMessagePortCount = exposedMessagePortCount,
         .nonSerializedDataToken = nonSerializedDataToken,
         .detachedImageBitmaps = detachedImageBitmaps,
-#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
-        .detachedOffscreenCanvases = detachedOffscreenCanvases.map([](const auto& canvas) {
-            return canvas->clone();
-        }),
-#endif
         .fileSystemHandleKeepAlives = fileSystemHandleKeepAlives.map([](const auto& alive) { return alive.copy(); }),
 #if ENABLE(WEB_CODECS)
         .serializedVideoFrames = serializedVideoFrames,
@@ -3825,6 +3913,9 @@ SerializedScriptValueInternals SerializedScriptValueInternals::clone() const
 #endif
         .sharedBufferContentsArray = copyArrayBufferContentsArray(sharedBufferContentsArray),
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
+        .detachedOffscreenCanvases = detachedOffscreenCanvases.map([](const auto& canvas) {
+            return canvas->clone();
+        }),
         .inMemoryOffscreenCanvases = inMemoryOffscreenCanvases,
 #endif
         .inMemoryMessagePorts = inMemoryMessagePorts,
@@ -3832,7 +3923,7 @@ SerializedScriptValueInternals SerializedScriptValueInternals::clone() const
         .wasmModulesArray = wasmModulesArray ? makeUnique<WasmModuleArray>(*wasmModulesArray) : nullptr,
         .wasmMemoryHandlesArray = wasmMemoryHandlesArray ? makeUnique<WasmMemoryHandleArray>(*wasmMemoryHandlesArray) : nullptr,
 #endif
-        .blobHandles = blobHandles.map([](const auto& handle) { return handle.isolatedCopy(); }),
+        .blobHandles = blobHandles.map([](const auto& handle) { return handle.clone(); }),
         .sharedStrings = sharedStrings,
         .memoryCost = memoryCost
     };
@@ -3851,7 +3942,9 @@ bool SerializedScriptValue::hasBlobURLs() const
 
 Vector<URLKeepingBlobAlive> SerializedScriptValue::blobHandles() const
 {
-    return crossThreadCopy(m_internals->blobHandles);
+    return m_internals->blobHandles.map([](auto& handle) {
+        return handle.clone();
+    });
 }
 
 const Vector<uint8_t>& SerializedScriptValue::wireBytes() const
@@ -3956,7 +4049,7 @@ size_t SerializedScriptValue::computeMemoryCost() const
 #endif
 
     for (auto& handle : m_internals->blobHandles)
-        cost += handle.url().string().sizeInBytes();
+        cost += sizeInBytes(handle.url().string());
 
     return cost;
 }
@@ -4061,7 +4154,7 @@ template<typename Transferable>
 static std::optional<HashSet<Ref<Transferable>>> canTransfer(const Vector<Ref<Transferable>>& transferables)
 {
     HashSet<Ref<Transferable>> visited;
-    for (auto& transferable : transferables) {
+    for (Ref transferable : transferables) {
         if (!transferable->canTransfer())
             return { };
         // Check the return value of add, we should not encounter duplicates.
@@ -4452,9 +4545,6 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
 #endif
         , .exposedMessagePortCount = exposedMessagePortsCount
         , .detachedImageBitmaps = WTF::move(detachedImageBitmaps)
-#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
-        , .detachedOffscreenCanvases = WTF::move(detachedCanvases)
-#endif
         , .fileSystemHandleKeepAlives = WTF::move(fileSystemHandleKeepAlives)
 #if ENABLE(WEB_CODECS)
         , .serializedVideoFrames = WTF::move(serializedVideoFrameData)
@@ -4473,6 +4563,7 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
 #endif
         , .sharedBufferContentsArray = WTF::move(sharedBuffers)
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
+        , .detachedOffscreenCanvases = WTF::move(detachedCanvases)
         , .inMemoryOffscreenCanvases = WTF::move(inMemoryOffscreenCanvases)
 #endif
         , .inMemoryMessagePorts = WTF::move(inMemoryMessagePorts)
@@ -4480,7 +4571,7 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
         , .wasmModulesArray = wasmModules.isEmpty() ? nullptr : makeUnique<WasmModuleArray>(WTF::move(wasmModules))
         , .wasmMemoryHandlesArray = makeUnique<WasmMemoryHandleArray>(WTF::move(wasmMemoryHandles))
 #endif
-        , .blobHandles = crossThreadCopy(WTF::move(blobHandles))
+        , .blobHandles = WTF::move(blobHandles)
         , .sharedStrings = WTF::move(sharedStrings)
     }));
 }
@@ -4619,8 +4710,8 @@ Ref<SerializedScriptValue> SerializedScriptValue::nullValue()
 
 Vector<String> SerializedScriptValue::blobURLs() const
 {
-    return m_internals->blobHandles.map([](auto& handle) {
-        return handle.url().string().isolatedCopy();
+    return m_internals->blobHandles.map([](auto& handle) -> String {
+        return handle.url().string();
     });
 }
 
@@ -4669,7 +4760,7 @@ IDBValue SerializedScriptValue::writeBlobsToDiskForIndexedDBSynchronously(bool i
     callOnMainThread([&protectedThis, &semaphore, &value, isEphemeral] {
         protectedThis->writeBlobsToDiskForIndexedDB(isEphemeral, [&semaphore, &value](IDBValue&& result) {
             ASSERT(isMainThread());
-            value.setAsIsolatedCopy(result);
+            value = WTF::move(result);
 
             semaphore.signal();
         });

@@ -84,6 +84,7 @@ public:
     bool replacedMaxLogicalHeightComputesAsNone() const;
 
     virtual RenderReplaced* embeddedSVGRoot() const { return nullptr; }
+    virtual void intrinsicSizeChanged();
 
     std::optional<double> preferredAspectRatio() const override;
     FloatSize preferredAspectRatioAsSize() const override;
@@ -107,11 +108,8 @@ protected:
 
     NODELETE bool isSelected() const;
 
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
     void setIntrinsicSize(const LayoutSize& intrinsicSize) { m_intrinsicSize = intrinsicSize; }
-    virtual void intrinsicSizeChanged();
-    virtual bool hasRelativeIntrinsicLogicalWidth() const { return false; }
 
     NODELETE LayoutRect localSelectionRect(bool checkWhetherSelected = true) const; // This is in local coordinates, but it's a physical rect (so the top left corner is physical top left).
 
@@ -124,6 +122,7 @@ protected:
     template<typename T> LayoutUnit computeReplacedLogicalHeightRespectingMinMaxHeight(T logicalHeight) const { return computeReplacedLogicalHeightRespectingMinMaxHeight(LayoutUnit(logicalHeight)); }
 
     virtual NaturalDimensions zoomedNaturalDimensions() const = 0;
+    virtual bool isSizedByNaturalDimensions() const { return false; }
 
 private:
     std::optional<LayoutSize> zoomedNaturalSize() const;
@@ -141,7 +140,7 @@ private:
 
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() final;
     void constrainIntrinsicLogicalWidthContributionsByMinMax(LayoutUnit& minContentLogicalWidthContribution, LayoutUnit& maxContentLogicalWidthContribution) const final;
-    virtual void paintReplaced(PaintInfo&, const LayoutPoint&) { }
+    virtual void paintReplaced(PaintInfo&, const LayoutPoint&) const { }
 
     RepaintRects localRectsForRepaint(RepaintOutlineBounds) const override;
 

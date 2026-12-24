@@ -109,6 +109,8 @@ public:
 
     // Returns true if the given rect is entirely inside the inner/outer shape.
     NODELETE bool innerShapeContains(const LayoutRect&) const;
+    // True if the location is inside the inner edge of the shape, which is what clips the contents of a box with non-visible overflow.
+    bool hitTestInnerShape(const HitTestLocation&, float deviceScaleFactor) const;
     NODELETE bool outerShapeContains(const LayoutRect&) const;
 
     bool shapeIntersectsHitTestLocation(const HitTestLocation&, float deviceScaleFactor) const;
@@ -139,6 +141,11 @@ public:
     FloatRect snappedOuterRect(float deviceScaleFactor) const;
     FloatRect snappedInnerRect(float deviceScaleFactor) const;
 
+    // The bounds of the outer edge. For a border-shape, these can extend beyond the border box.
+    FloatRect outerShapeBounds(float deviceScaleFactor) const;
+    // The bounds of the inner edge, which can also extend beyond the border box.
+    FloatRect innerShapeBounds(float deviceScaleFactor) const;
+
     bool hasNonZeroRadii() const { return m_borderRect.hasNonZeroRadii(); }
 
     NODELETE bool outerShapeIsRectangular() const;
@@ -157,6 +164,9 @@ public:
     Path pathForStrokeCenterline(float deviceScaleFactor) const;
 
     Path pathForOuterShape(float deviceScaleFactor) const;
+    // The bounds of the outer shape, expanded outwards by `distance` with the same miter joins as offsetting it. Only for a border-shape.
+    // This is cheaper than the bounds of pathForOuterShape() expanded, because it doesn't need path boolean operations.
+    FloatRect outerShapeBoundsExpandedBy(float distance, float deviceScaleFactor) const;
     // The outer shape, expanded by `bleed`. This is used when the outer edge is going to be clipped to the outer shape, so that antialiasing
     // of the clip is the only thing that produces a partially covered edge.
     Path pathForOuterShapeExpandedForBleed(float bleed, float deviceScaleFactor) const;
@@ -164,6 +174,8 @@ public:
 
     void addOuterShapeToPath(Path&, float deviceScaleFactor) const;
     void addInnerShapeToPath(Path&, float deviceScaleFactor) const;
+    // For an offset border-shape, adds the outer edge moved inwards by `inset`. This is used to paint the stripes of a double outline.
+    void addOuterEdgeInsetToPath(Path&, float inset, float deviceScaleFactor) const;
 
     // Returns nullopt for a single `border-shape`, which has no well-defined border area path.
     std::optional<Path> pathForBorderArea(float deviceScaleFactor) const;
@@ -198,17 +210,22 @@ private:
     LayoutRoundedRect m_borderRect;
     LayoutRoundedRect m_innerEdgeRect;
     RectEdges<LayoutUnit> m_borderWidths;
+    // Only set when border-shape is not none; used to resolve the margin-box and content-box geometry boxes.
+    RectEdges<LayoutUnit> m_margins;
+    RectEdges<LayoutUnit> m_padding;
     RectCorners<float> m_cornerCurvatures { 1.0f, 1.0f, 1.0f, 1.0f };
 
     std::optional<LayoutRoundedRect> m_offsetReferenceRect;
 
-    void applyBorderShapeStyle(const Style::ComputedStyle&);
+    void applyBorderShapeStyle(const UsedStyle&);
     // The geometry which a border-shape's paths are resolved against. These are the border box, padding box and border widths of the
     // element, which for an offset shape differ from the shape's own rects.
     struct BorderShapeReference {
         LayoutRect borderRect;
         LayoutRect paddingRect;
         RectEdges<LayoutUnit> borderWidths;
+        RectEdges<LayoutUnit> margins;
+        RectEdges<LayoutUnit> padding;
     };
     // How the edges of an offset border-shape are derived from the outer edge of the border-shape.
     struct OffsetFromBorderShape {
@@ -221,6 +238,9 @@ private:
     // The edges of the border-shape, before any offsetting.
     Path pathForBorderShapeOuterEdge(float deviceScaleFactor) const;
     Path pathForBorderShapeInnerEdge(float deviceScaleFactor) const;
+    // The outer edge of the border-shape, offset outwards by `distance` (inwards if negative).
+    Path pathForBorderShapeOuterEdgeOffsetBy(float distance, float deviceScaleFactor) const;
+    std::optional<Path> offsetBorderShapeAnalytically(float distance, float deviceScaleFactor) const;
     FloatRect borderShapeReferenceRect(const PathOperation&, bool isInnerShape, float deviceScaleFactor) const;
     Path pathForBorderShape(const PathOperation&, bool isInnerShape, float deviceScaleFactor) const;
     // For a single border-shape, the area covered by the stroke. Null if the platform can't compute it.

@@ -34,10 +34,6 @@
 
 #if USE(CG)
 
-#if PLATFORM(MAC)
-#define USE_PDFKIT_FOR_PDFDOCUMENTIMAGE 1
-#endif
-
 typedef struct CGPDFDocument *CGPDFDocumentRef;
 OBJC_CLASS PDFDocument;
 
@@ -70,7 +66,7 @@ private:
     void destroyDecodedData(bool destroyAll = true) override;
 
     FloatSize size(ImageOrientation = ImageOrientation::Orientation::FromImage) const;
-    NaturalDimensions unorientedNaturalDimensions() const override;
+    NaturalDimensions unorientedNaturalDimensions(const ImageRenditionOptions&) const override;
 
     bool hasSomethingToDraw() const final { return !size().isEmpty(); }
 
@@ -96,7 +92,7 @@ private:
 
     void decodedSizeChanged(size_t newCachedBytes);
 
-#if USE(PDFKIT_FOR_PDFDOCUMENTIMAGE)
+#if HAVE(PDFKIT)
     RetainPtr<PDFDocument> m_document;
 #else
     RetainPtr<CGPDFDocumentRef> m_document;

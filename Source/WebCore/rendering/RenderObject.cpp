@@ -31,7 +31,6 @@
 #include "AXUtilities.h"
 #include "BoundaryPointInlines.h"
 #include "ContainerNodeInlines.h"
-#include "DocumentView.h"
 #include "EditingInlines.h"
 #include "Editor.h"
 #include "ElementAncestorIteratorInlines.h"
@@ -43,7 +42,6 @@
 #include "GraphicsContext.h"
 #include "GraphicsLayer.h"
 #include "HTMLBRElement.h"
-#include "HTMLNames.h"
 #include "HitTestResult.h"
 #include "InspectorInstrumentation.h"
 #include "LayoutBox.h"
@@ -52,14 +50,13 @@
 #include "LocalFrame.h"
 #include "LocalFrameView.h"
 #include "Editing.h"
+#include "NodeName.h"
 #include "OutlinePainter.h"
 #include "Page.h"
 #include "PaintDispatcher.h"
 #include "PlatformRenderTheme.h"
-#include "PseudoElement.h"
 #include "ReferencedSVGResources.h"
 #include "RenderChildIterator.h"
-#include "RenderCounter.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderFragmentedFlow.h"
@@ -71,7 +68,6 @@
 #include "RenderLayerCompositor.h"
 #include "RenderLayerScrollableArea.h"
 #include "RenderLineBreak.h"
-#include "RenderListItem.h"
 #include "RenderMultiColumnFlow.h"
 #include "RenderMultiColumnSet.h"
 #include "RenderMultiColumnSpannerPlaceholder.h"
@@ -81,7 +77,6 @@
 #include "RenderSVGInline.h"
 #include "RenderSVGModelObject.h"
 #include "RenderScrollbarPart.h"
-#include "RenderTableRow.h"
 #include "RenderTextControl.h"
 #include "RenderTextFragment.h"
 #include "RenderTheme.h"
@@ -93,7 +88,6 @@
 #include "SVGRenderSupport.h"
 #include "ScrollAnchoringController.h"
 #include "SelectionGeometry.h"
-#include "Settings.h"
 #include "StyleDocumentScope.h"
 #include "StyleImage.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
@@ -117,11 +111,9 @@
 
 namespace WebCore {
 
-using namespace HTMLNames;
-
 WTF_MAKE_PREFERABLY_COMPACT_TZONE_ALLOCATED_IMPL(RenderObject);
 WTF_MAKE_PREFERABLY_COMPACT_TZONE_ALLOCATED_IMPL(RenderObject::RenderObjectRareData);
-WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderObject::StyleImageClient);
+WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(RenderObject::StyleImageClient);
 
 #if ASSERT_ENABLED
 
@@ -155,7 +147,7 @@ struct SameSizeAsRenderObject : public CanMakeSingleThreadWeakPtr<SameSizeAsRend
     SingleThreadPackedWeakPtr<RenderObject> m_next;
     uint8_t m_type;
     uint8_t m_typeSpecificFlags;
-    void* cachedResourceClient;
+    void* view;
 };
 
 #if CPU(ADDRESS64)
@@ -176,10 +168,12 @@ RenderObject::RenderObject(Type type, Node& node, OptionSet<TypeFlag> typeFlags,
     , m_typeFlags(node.isDocumentNode() ? (typeFlags | TypeFlag::IsAnonymous) : typeFlags)
     , m_type(type)
     , m_typeSpecificFlags(typeSpecificFlags)
+    , m_view(type == Type::View ? static_cast<RenderView*>(this) : node.document().renderView())
 {
     ASSERT(!typeFlags.contains(TypeFlag::IsAnonymous));
-    if (auto* renderView = node.document().renderView())
-        renderView->didCreateRenderer();
+    ASSERT(m_view);
+    if (type != Type::View)
+        m_view->didCreateRenderer();
 }
 
 RenderObject::~RenderObject()
@@ -209,19 +203,51 @@ RenderElement* RenderObject::firstNonAnonymousAncestor() const
     return ancestor;
 }
 
+ElementName RenderObject::elementName() const
+{
+    if (auto* element = dynamicDowncast<RenderElement>(*this))
+        return element->elementName();
+    return ElementName::Unknown;
+}
+
+bool RenderObject::isBody() const
+{
+    return elementName() == ElementName::HTML_body;
+}
+
+bool RenderObject::isFormControlElementRenderer() const
+{
+    switch (elementName()) {
+    case ElementName::HTML_button:
+    case ElementName::HTML_fieldset:
+    case ElementName::HTML_input:
+    case ElementName::HTML_output:
+    case ElementName::HTML_select:
+    case ElementName::HTML_textarea:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool RenderObject::isHR() const
+{
+    return elementName() == ElementName::HTML_hr;
+}
+
 bool RenderObject::isLegend() const
 {
-    return node() && node()->hasTagName(legendTag);
+    return elementName() == ElementName::HTML_legend;
 }
 
 bool RenderObject::isFieldset() const
 {
-    return node() && node()->hasTagName(fieldsetTag);
+    return elementName() == ElementName::HTML_fieldset;
 }
 
 bool RenderObject::isHTMLMarquee() const
 {
-    return node() && node()->renderer() == this && node()->hasTagName(marqueeTag);
+    return elementName() == ElementName::HTML_marquee;
 }
 
 void RenderObject::setFragmentedFlowStateIncludingDescendants(FragmentedFlowState state, SkipDescendentFragmentedFlow skipDescendentFragmentedFlow)
@@ -366,13 +392,17 @@ RenderObject* RenderObject::nextInPreOrderAfterChildren(const RenderObject* stay
 
 RenderObject* RenderObject::previousInPreOrder() const
 {
-    if (RenderObject* o = previousSibling()) {
-        while (CheckedPtr last = o->lastChildSlow())
-            o = last;
-        return o;
-    }
+    auto* previous = previousSibling();
+    if (!previous)
+        return parent();
 
-    return parent();
+    while (auto* element = dynamicDowncast<RenderElement>(*previous)) {
+        auto* lastChild = element->lastChild();
+        if (!lastChild)
+            break;
+        previous = lastChild;
+    }
+    return previous;
 }
 
 RenderObject* RenderObject::previousInPreOrder(const RenderObject* stayWithin) const
@@ -385,7 +415,10 @@ RenderObject* RenderObject::previousInPreOrder(const RenderObject* stayWithin) c
 
 RenderObject* RenderObject::childAt(unsigned index) const
 {
-    RenderObject* child = firstChildSlow();
+    auto* element = dynamicDowncast<RenderElement>(*this);
+    if (!element)
+        return nullptr;
+    auto* child = element->firstChild();
     for (unsigned i = 0; child && i < index; i++)
         child = child->nextSibling();
     return child;
@@ -393,104 +426,60 @@ RenderObject* RenderObject::childAt(unsigned index) const
 
 RenderObject* RenderObject::firstLeafChild() const
 {
-    RenderObject* r = firstChildSlow();
-    while (r) {
-        CheckedPtr<RenderObject> n;
-        n = r->firstChildSlow();
-        if (!n)
+    auto* element = dynamicDowncast<RenderElement>(*this);
+    if (!element)
+        return nullptr;
+    auto* leaf = element->firstChild();
+    while (auto* leafElement = dynamicDowncast<RenderElement>(leaf)) {
+        auto* firstChild = leafElement->firstChild();
+        if (!firstChild)
             break;
-        r = n;
+        leaf = firstChild;
     }
-    return r;
+    return leaf;
 }
 
 RenderObject* RenderObject::lastLeafChild() const
 {
-    RenderObject* r = lastChildSlow();
-    while (r) {
-        CheckedPtr<RenderObject> n;
-        n = r->lastChildSlow();
-        if (!n)
-            break;
-        r = n;
-    }
-    return r;
-}
-
-// Non-recursive version of the DFS search.
-CheckedPtr<RenderObject> RenderObject::traverseNext(const RenderObject* stayWithin, HeightTypeTraverseNextInclusionFunction inclusionFunction, int& currentDepth, int& newFixedDepth) const
-{
-    BlockContentHeightType overflowType;
-
-    // Check for suitable children.
-    for (CheckedPtr child = firstChildSlow(); child; child = child->nextSibling()) {
-        overflowType = inclusionFunction(*child);
-        if (overflowType != FixedHeight) {
-            currentDepth++;
-            if (overflowType == OverflowHeight)
-                newFixedDepth = currentDepth;
-            ASSERT(!stayWithin || child->isDescendantOf(stayWithin));
-            return child;
-        }
-    }
-
-    if (this == stayWithin)
+    auto* element = dynamicDowncast<RenderElement>(*this);
+    if (!element)
         return nullptr;
-
-    // Now we traverse other nodes if they exist, otherwise
-    // we go to the parent node and try doing the same.
-    const RenderObject* n = this;
-    while (n) {
-        while (n && !n->nextSibling() && (!stayWithin || n->parent() != stayWithin)) {
-            n = n->parent();
-            currentDepth--;
-        }
-        if (!n)
-            return nullptr;
-        for (CheckedPtr sibling = n->nextSibling(); sibling; sibling = sibling->nextSibling()) {
-            overflowType = inclusionFunction(*sibling);
-            if (overflowType != FixedHeight) {
-                if (overflowType == OverflowHeight)
-                    newFixedDepth = currentDepth;
-                ASSERT(!stayWithin || !n->nextSibling() || n->nextSibling()->isDescendantOf(stayWithin));
-                return sibling;
-            }
-        }
-        if (!stayWithin || n->parent() != stayWithin) {
-            n = n->parent();
-            currentDepth--;
-        } else
-            return nullptr;
+    auto* leaf = element->lastChild();
+    while (auto* leafElement = dynamicDowncast<RenderElement>(leaf)) {
+        auto* lastChild = leafElement->lastChild();
+        if (!lastChild)
+            break;
+        leaf = lastChild;
     }
-    return nullptr;
+    return leaf;
 }
 
 RenderLayer* RenderObject::enclosingLayer() const
 {
-    for (auto& renderer : lineageOfType<RenderLayerModelObject>(*this)) {
-        if (renderer.hasLayer())
-            return renderer.layer();
+    for (auto* renderer = this; renderer; renderer = renderer->parent()) {
+        if (renderer->hasLayer())
+            return downcast<RenderLayerModelObject>(*renderer).layer();
     }
     return nullptr;
 }
 
 RenderBox& RenderObject::enclosingBox() const
 {
-    return *lineageOfType<RenderBox>(const_cast<RenderObject&>(*this)).first();
+    return *selfOrAncestorOfType<RenderBox>(const_cast<RenderObject&>(*this));
 }
 
 RenderBoxModelObject& RenderObject::enclosingBoxModelObject() const
 {
-    return *lineageOfType<RenderBoxModelObject>(const_cast<RenderObject&>(*this)).first();
+    return *selfOrAncestorOfType<RenderBoxModelObject>(const_cast<RenderObject&>(*this));
 }
 
-static RenderBox* enclosingScrollableContainer(const RenderObject& renderer, std::optional<BoxAxis> axis)
+static CheckedPtr<RenderBox> enclosingScrollableContainer(const RenderObject& renderer, std::optional<BoxAxis> axis)
 {
     // Walk up the container chain to find the scrollable container that contains
     // this RenderObject. The important thing here is that `container()` respects
     // the containing block chain for positioned elements. This is important because
     // scrollable overflow does not establish a new containing block for children.
-    for (auto* candidate = renderer.container(); candidate; candidate = candidate->container()) {
+    for (CheckedPtr candidate = renderer.container(); candidate; candidate = candidate->container()) {
         // Currently the RenderView can look like it has scrollable overflow, but we never
         // want to return this as our container. Instead we should use the root element.
         if (candidate->isRenderView())
@@ -499,7 +488,7 @@ static RenderBox* enclosingScrollableContainer(const RenderObject& renderer, std
             continue;
         if (axis && !isScrollableOverflow(*axis == BoxAxis::Horizontal ? candidate->style().overflowX() : candidate->style().overflowY()))
             continue;
-        return downcast<RenderBox>(candidate);
+        return downcast<RenderBox>(WTF::move(candidate));
     }
 
     // If we reach the root, then the root element is the scrolling container.
@@ -507,12 +496,12 @@ static RenderBox* enclosingScrollableContainer(const RenderObject& renderer, std
     return documentElement ? documentElement->renderBox() : nullptr;
 }
 
-RenderBox* RenderObject::enclosingScrollableContainer() const
+CheckedPtr<RenderBox> RenderObject::enclosingScrollableContainer() const
 {
     return WebCore::enclosingScrollableContainer(*this, std::nullopt);
 }
 
-RenderBox* RenderObject::enclosingScrollableContainer(BoxAxis axis) const
+CheckedPtr<RenderBox> RenderObject::enclosingScrollableContainer(BoxAxis axis) const
 {
     return WebCore::enclosingScrollableContainer(*this, axis);
 }
@@ -523,9 +512,11 @@ static inline bool isLayoutBoundary(const RenderElement& renderer)
     if (renderer.isRenderView())
         return true;
 
-    auto& style = renderer.style();
+    if (renderer.isForceHiddenByLineClamp())
+        return false;
+
     if (auto* textControl = dynamicDowncast<RenderTextControl>(renderer)) {
-        if (!textControl->isFlexItem() && !textControl->isGridItem() && style.fieldSizing() != FieldSizing::Content) {
+        if (!textControl->isFlexItem() && !textControl->isGridItem() && renderer.style().fieldSizing() != FieldSizing::Content) {
             // Flexing type of layout systems may compute different size than what input's preferred width is which won't happen unless they run their layout as well.
             return true;
         }
@@ -543,10 +534,15 @@ static inline bool isLayoutBoundary(const RenderElement& renderer)
         return false;
     }
 
-    if (style.width().isSizingKeywordOrAuto() || style.height().isSizingKeywordOrAuto() || style.height().isPercentOrCalculated())
+    if (renderer.style().width().isSizingKeywordOrAuto() || renderer.style().height().isSizingKeywordOrAuto() || renderer.style().height().isPercentOrCalculated())
         return false;
 
-    if (renderer.document().settings().layerBasedSVGEngineEnabled() && renderer.isSVGLayerAwareRenderer())
+    // The descendants of a single-axis scroll container can be snap areas of the nearest scroll container in its overflow: clip
+    // axis, which only updates its snap offsets when it lays out.
+    if (renderer.style().overflowX() == Overflow::Clip || renderer.style().overflowY() == Overflow::Clip)
+        return false;
+
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled && renderer.isSVGLayerAwareRenderer())
         return false;
 
     // Table parts can't be relayout roots since the table is responsible for layouting all the parts.
@@ -604,13 +600,14 @@ void RenderObject::scheduleLayout(RenderElement* layoutRoot)
         protect(layoutRoot->view().frameView().layoutContext())->scheduleSubtreeLayout(*layoutRoot);
 }
 
-RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layoutRoot)
+CheckedPtr<RenderElement> RenderObject::markContainingBlocksForLayout(RenderElement* layoutRoot)
 {
     ASSERT(!isSetNeedsLayoutForbidden());
     if (is<RenderView>(*this))
         return downcast<RenderElement>(this);
 
-    auto* ancestor = container();
+    // Marking containing blocks only sets layout bits and cannot destroy renderers.
+    SUPPRESS_UNCHECKED_LOCAL auto* ancestor = container();
 
     bool simplifiedNormalFlowLayout = needsSimplifiedNormalFlowLayout() && !selfNeedsLayout() && !normalChildNeedsLayout();
     bool hasOutOfFlowPosition = isOutOfFlowPositioned();
@@ -621,7 +618,8 @@ RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layout
 
         // Don't mark the outermost object of an unrooted subtree. That object will be
         // marked when the subtree is added to the document.
-        auto* container = ancestor->container();
+        // Marking containing blocks only sets layout bits and cannot destroy renderers.
+        SUPPRESS_UNCHECKED_LOCAL auto* container = ancestor->container();
         if (!container && !ancestor->isRenderView()) {
             // Internal render tree shuffle.
             return { };
@@ -659,7 +657,8 @@ RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layout
         } else if (isLayoutBoundary(*ancestor))
             return ancestor;
 
-        if (auto* renderGrid = dynamicDowncast<RenderGrid>(container); renderGrid && renderGrid->isExtrinsicallySized())
+        // Marking containing blocks only sets layout bits and cannot destroy renderers.
+        if (SUPPRESS_UNCHECKED_LOCAL auto* renderGrid = dynamicDowncast<RenderGrid>(container); renderGrid && renderGrid->isExtrinsicallySized())
             simplifiedNormalFlowLayout = true;
 
         hasOutOfFlowPosition = ancestor->isOutOfFlowPositioned();
@@ -744,9 +743,9 @@ RenderBlock* RenderElement::nearestNonAnonymousContainingBlockIncludingSelf() co
     return downcast<RenderBlock>(renderer);
 }
 
-RenderBlock* RenderObject::containingBlockForPositionType(PositionType positionType, const RenderObject& renderer)
+RenderBlock* RenderObject::containingBlockForPositionType(Style::PositionType positionType, const RenderObject& renderer)
 {
-    if (positionType == PositionType::Static || positionType == PositionType::Relative || positionType == PositionType::Sticky) {
+    if (positionType == Style::PositionType::Static || positionType == Style::PositionType::Relative || positionType == Style::PositionType::Sticky) {
         auto containingBlockForObjectInFlow = [&] {
             auto* ancestor = renderer.parent();
             while (ancestor && ((ancestor->isInline() && !ancestor->isBlockLevelReplacedOrAtomicInline()) || !ancestor->isRenderBlock()))
@@ -765,14 +764,14 @@ RenderBlock* RenderObject::containingBlockForPositionType(PositionType positionT
         return ancestor->nearestNonAnonymousContainingBlockIncludingSelf();
     };
 
-    if (positionType == PositionType::Absolute) {
+    if (isAbsoluteOrSpatialAbsolute(positionType)) {
         CheckedPtr ancestor = renderer.parent();
         while (ancestor && !ancestor->canContainAbsolutelyPositionedObjects())
             ancestor = ancestor->parent();
         return containingBlockForOutOfFlowBox(ancestor.get());
     }
 
-    if (positionType == PositionType::Fixed) {
+    if (positionType == Style::PositionType::Fixed) {
         CheckedPtr ancestor = renderer.parent();
         while (ancestor && !ancestor->canContainFixedPositionObjects()) {
             if (isInTopLayerOrBackdrop(ancestor->style(), ancestor->element()))
@@ -790,7 +789,7 @@ RenderBlock* RenderObject::containingBlock() const
 {
     // FIXME: See https://bugs.webkit.org/show_bug.cgi?id=270977 for RenderLineBreak special treatment.
     if (isAnyOf<RenderText, RenderLineBreak>(*this))
-        return containingBlockForPositionType(PositionType::Static, *this);
+        return containingBlockForPositionType(Style::PositionType::Static, *this);
 
     auto containingBlockForRenderer = [](const auto& renderer) -> RenderBlock* {
         if (isInTopLayerOrBackdrop(renderer.style(), renderer.element()))
@@ -808,10 +807,10 @@ RenderBlock* RenderObject::containingBlock() const
     return containingBlockForRenderer(downcast<RenderElement>(*this));
 }
 
-// This function is similar in spirit to RenderText::absoluteRectsForRange, but returns rectangles
+// This function is similar in spirit to RenderText::absoluteQuadsForRange, but returns rectangles
 // which are annotated with additional state which helps iOS draw selections in its unique way.
 // No annotations are added in this class.
-// FIXME: Move to RenderText with absoluteRectsForRange()?
+// FIXME: Move to RenderText with absoluteQuadsForRange()?
 void RenderObject::collectSelectionGeometries(Vector<SelectionGeometry>& geometries, unsigned start, unsigned end)
 {
     Vector<FloatQuad> quads;
@@ -868,7 +867,7 @@ void RenderObject::absoluteFocusRingQuads(Vector<FloatQuad>& quads)
     // descendants.
     FloatPoint absolutePoint = localToAbsolute();
     auto rects = Paint::OutlinePainter::collectFocusRingRects(*elementRenderer, flooredLayoutPoint(absolutePoint), nullptr);
-    float deviceScaleFactor = document().deviceScaleFactor();
+    float deviceScaleFactor = documentState().deviceScaleFactor;
     for (auto rect : rects) {
         rect.moveBy(LayoutPoint(-absolutePoint));
         quads.append(localToAbsoluteQuad(FloatQuad(snapRectToDevicePixels(rect, deviceScaleFactor))));
@@ -901,6 +900,16 @@ LayoutRect RenderObject::subtreePaintRootRect(LayoutRect& topLevelRect, RespectT
 
 RenderObject::RepaintContainerStatus RenderObject::containerForRepaint() const
 {
+    return containerForRepaint(IncludeOwnFilterLayer::No);
+}
+
+RenderObject::RepaintContainerStatus RenderObject::containerForContentRepaint() const
+{
+    return containerForRepaint(IncludeOwnFilterLayer::Yes);
+}
+
+RenderObject::RepaintContainerStatus RenderObject::containerForRepaint(IncludeOwnFilterLayer includeOwnFilterLayer) const
+{
     CheckedPtr<const RenderLayerModelObject> repaintContainer;
     auto fullRepaintAlreadyScheduled = false;
 
@@ -916,7 +925,10 @@ RenderObject::RepaintContainerStatus RenderObject::containerForRepaint() const
                 }
             }
             if (hasRenderersWithPixelMovingFilter) {
-                if (CheckedPtr pixelMovingFilterLayer = enclosingLayer->enclosingPixelMovingFilterLayer()) {
+                // A filter painted into an ancestor backing is not applied to the content of a composited descendant.
+                bool excludeSelf = includeOwnFilterLayer == IncludeOwnFilterLayer::No && &enclosingLayer->renderer() == this;
+                CheckedPtr pixelMovingFilterLayer = enclosingLayer->enclosingPixelMovingFilterLayer(excludeSelf ? ExcludeSelf : IncludeSelf);
+                if (pixelMovingFilterLayer && (!repaintContainer || pixelMovingFilterLayer->enclosingRepaintTargetLayer() == repaintContainer->layer())) {
                     fullRepaintAlreadyScheduled = enclosingLayer->scheduledFullRepaintCoversContentPaintedBy(*enclosingLayer);
                     return { fullRepaintAlreadyScheduled, &pixelMovingFilterLayer->renderer() };
                 }
@@ -994,7 +1006,8 @@ void RenderObject::repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerMo
     if (!repaintContainer)
         repaintContainer = &view();
 
-    requestCanvasPaintEventIfNeeded(*this, repaintContainer.get());
+    CheckedPtr checkedRepaintContainer = repaintContainer.get();
+    requestCanvasPaintEventIfNeeded(*this, checkedRepaintContainer.get());
 
     if (CheckedPtr fragmentedFlow = dynamicDowncast<RenderFragmentedFlow>(*repaintContainer)) {
         fragmentedFlow->repaintRectangleInFragments(r);
@@ -1004,15 +1017,17 @@ void RenderObject::repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerMo
     if (!repaintContainer)
         return;
 
-    propagateRepaintToParentWithOutlineAutoIfNeeded(*repaintContainer, r);
+    propagateRepaintToParentWithOutlineAutoIfNeeded(*checkedRepaintContainer, r);
 
-    if (repaintContainer->hasFilter() && repaintContainer->layer() && repaintContainer->layer()->requiresFullLayerImageForFilters()) {
-        // The full repaint rect of a RenderBox is its visual overflow, which already includes the filter outsets.
-        auto useFilterOutsets = RenderLayer::UseFilterOutsets::Add;
-        if (rectIsPartial == RepaintRectIsPartial::No && repaintContainer.get() == this && is<RenderBox>(*this))
-            useFilterOutsets = RenderLayer::UseFilterOutsets::AlreadyIncluded;
-        protect(repaintContainer->layer())->setFilterBackendNeedsRepaintingInRect(r, useFilterOutsets);
-        return;
+    if (repaintContainer->hasFilter()) {
+        if (CheckedPtr layer = repaintContainer->layer(); layer && layer->requiresFullLayerImageForFilters()) {
+            // The full repaint rect of a RenderBox is its visual overflow, which already includes the filter outsets.
+            auto useFilterOutsets = RenderLayer::UseFilterOutsets::Add;
+            if (rectIsPartial == RepaintRectIsPartial::No && repaintContainer.get() == this && is<RenderBox>(*this))
+                useFilterOutsets = RenderLayer::UseFilterOutsets::AlreadyIncluded;
+            layer->setFilterBackendNeedsRepaintingInRect(r, useFilterOutsets);
+            return;
+        }
     }
 
     if (repaintContainer->isRenderView()) {
@@ -1022,7 +1037,7 @@ void RenderObject::repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerMo
         if (!viewHasCompositedLayer || view->layer()->backing()->paintsIntoWindow()) {
             LayoutRect rect = r;
             if (viewHasCompositedLayer && view->layer()->transform())
-                rect = LayoutRect(view->layer()->transform()->mapRect(snapRectToDevicePixels(rect, document().deviceScaleFactor())));
+                rect = LayoutRect(view->layer()->transform()->mapRect(snapRectToDevicePixels(rect, view->documentState().deviceScaleFactor)));
             view->repaintViewRectangle(rect);
             return;
         }
@@ -1050,7 +1065,7 @@ NODELETE static inline bool fullRepaintIsScheduled(const RenderObject& renderer)
 
 void RenderObject::issueRepaint(std::optional<LayoutRect> partialRepaintRect, ClipRepaintToLayer clipRepaintToLayer, ForceRepaint forceRepaint, std::optional<LayoutBoxExtent> additionalRepaintOutsets) const
 {
-    auto repaintContainer = containerForRepaint();
+    auto repaintContainer = containerForContentRepaint();
     if (!repaintContainer.renderer)
         repaintContainer = { fullRepaintIsScheduled(*this), &view() };
 
@@ -1078,7 +1093,7 @@ void RenderObject::repaint(ForceRepaint forceRepaint) const
 
     ASSERT(isDescendantOf(&view()) || is<RenderScrollbarPart>(this) || is<RenderReplica>(this));
 
-    if (view().printing())
+    if (documentState().printing)
         return;
     issueRepaint({ }, ClipRepaintToLayer::No, forceRepaint);
 }
@@ -1093,7 +1108,7 @@ void RenderObject::repaintRectangle(const LayoutRect& repaintRect, ClipRepaintTo
 {
     ASSERT(isDescendantOf(&view()) || is<RenderScrollbarPart>(this) || is<RenderReplica>(this));
 
-    if (view().printing())
+    if (documentState().printing)
         return;
     // FIXME: layoutDelta needs to be applied in parts before/after transforms and
     // repaint containers. https://bugs.webkit.org/show_bug.cgi?id=23308
@@ -1107,10 +1122,10 @@ void RenderObject::repaintSlowRepaintObject() const
     ASSERT(isDescendantOf(&view()) || is<RenderScrollbarPart>(this) || is<RenderReplica>(this));
 
     CheckedRef view = this->view();
-    if (view->printing())
+    if (documentState().printing)
         return;
 
-    CheckedPtr repaintContainer = containerForRepaint().renderer;
+    CheckedPtr repaintContainer = containerForContentRepaint().renderer;
 
     auto clipRepaintToLayer = ClipRepaintToLayer::Yes;
     IntRect repaintRect;
@@ -1151,7 +1166,7 @@ auto RenderObject::rectsForRepaintingAfterLayout(const RenderLayerModelObject* r
 
     auto result = computeRects(localRects, repaintContainer, visibleRectContextForRepaint());
     if (result.outlineBoundsRect)
-        result.outlineBoundsRect = LayoutRect(snapRectToDevicePixels(*result.outlineBoundsRect, document().deviceScaleFactor()));
+        result.outlineBoundsRect = LayoutRect(snapRectToDevicePixels(*result.outlineBoundsRect, documentState().deviceScaleFactor));
 
     return result;
 }
@@ -1368,7 +1383,7 @@ void RenderObject::showRenderTreeForThis() const
     TextStream stream(TextStream::LineMode::MultipleLine, TextStream::Formatting::SVGStyleRect);
     outputRenderTreeLegend(stream);
     root->outputRenderSubTreeAndMark(stream, this, 1);
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release()));
+    SAFE_WTFLOGALWAYS("%s", stream.release());
 }
 
 void RenderObject::showSubtreeForThis() const
@@ -1376,7 +1391,7 @@ void RenderObject::showSubtreeForThis() const
     TextStream stream(TextStream::LineMode::MultipleLine, TextStream::Formatting::SVGStyleRect);
     outputRenderTreeLegend(stream);
     outputRenderSubTreeAndMark(stream, this, 1);
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release()));
+    SAFE_WTFLOGALWAYS("%s", stream.release());
 }
 
 void RenderObject::showLineTreeForThis() const
@@ -1388,7 +1403,7 @@ void RenderObject::showLineTreeForThis() const
     outputRenderTreeLegend(stream);
     outputRenderObject(stream, false, 1);
     blockFlow->outputLineTree(stream, 2);
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release()));
+    SAFE_WTFLOGALWAYS("%s", stream.release());
 }
 
 static const RenderFragmentedFlow* enclosingFragmentedFlowFromRenderer(const RenderObject* renderer)
@@ -1671,7 +1686,7 @@ void RenderObject::mapLocalToContainer(const RenderLayerModelObject* ancestorCon
 
     // FIXME: this should call offsetFromContainer to share code, but I'm not sure it's ever called.
     LayoutPoint centerPoint(transformState.mappedPoint());
-    if (auto* parentAsBox = dynamicDowncast<RenderBox>(*parent)) {
+    if (CheckedPtr parentAsBox = dynamicDowncast<RenderBox>(*parent)) {
         if (mode.contains(MapCoordinatesMode::ApplyContainerFlip)) {
             if (parentAsBox->writingMode().isBlockFlipped())
                 transformState.move(parentAsBox->blockStartRelativeToPhysical(LayoutPoint(transformState.mappedPoint())) - centerPoint);
@@ -1730,7 +1745,7 @@ void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer
     CheckedPtr<RenderLayer> layer;
     if (hasLayer() && (layer = downcast<RenderLayerModelObject>(*this).layer()) && layer->transform())
         transform.multiply(layer->currentTransform());
-    else if (document().settings().layerBasedSVGEngineEnabled() && isSVGLayerAwareRenderer()) {
+    else if (pageSettings().layerBasedSVGEngineEnabled && isSVGLayerAwareRenderer()) {
         if (auto svgTransform = downcast<RenderLayerModelObject>(*this).nominalTransform(); !svgTransform.isIdentity())
             transform.multiply(TransformationMatrix(svgTransform));
     }
@@ -1910,10 +1925,10 @@ static inline RenderElement* containerForElement(const RenderObject& renderer, c
         return &renderElement->view();
     }
     auto position = renderElement->style().position();
-    if (position == PositionType::Static || position == PositionType::Relative || position == PositionType::Sticky)
+    if (position == Style::PositionType::Static || position == Style::PositionType::Relative || position == Style::PositionType::Sticky)
         return renderElement->parent();
     auto* parent = renderElement->parent();
-    if (position == PositionType::Absolute) {
+    if (isAbsoluteOrSpatialAbsolute(position)) {
         for (; parent && !parent->canContainAbsolutelyPositionedObjects(); parent = parent->parent()) {
             if (repaintContainerSkipped && repaintContainer == parent)
                 *repaintContainerSkipped = true;
@@ -2048,6 +2063,9 @@ void RenderObject::destroy()
 
     setIsBeingDestroyed();
 
+    // RenderTreeBuilder::destroy() does the same for a renderer whose destruction it delays.
+    if (CheckedPtr element = dynamicDowncast<RenderElement>(*this))
+        element->clearViewRegistrations();
     willBeDestroyed();
 
     if (auto* widgetRenderer = dynamicDowncast<RenderWidget>(*this)) {
@@ -2205,12 +2223,14 @@ CursorDirective RenderObject::getCursor(const LayoutPoint&, Cursor&) const
 
 bool RenderObject::useDarkAppearance() const
 {
-    return protect(document())->useDarkAppearance(&style());
+    // style() returns a member of this renderer, so it lives as long as the renderer.
+    SUPPRESS_UNCHECKED_ARG return protect(document())->useDarkAppearance(&style());
 }
 
 OptionSet<StyleColorOptions> RenderObject::styleColorOptions(StyleColorOptionsPurpose purpose) const
 {
-    return protect(document())->styleColorOptions(&style(), purpose);
+    // style() returns a member of this renderer, so it lives as long as the renderer.
+    SUPPRESS_UNCHECKED_ARG return protect(document())->styleColorOptions(&style(), purpose);
 }
 
 void RenderObject::setSelectionState(HighlightState state)
@@ -2501,7 +2521,7 @@ static Vector<FloatRect> borderAndTextRects(const SimpleRange& range, Coordinate
                     auto rootClippedBounds = renderer->computeClippedRectInContentCoordinates(renderer->borderBoundingBox());
                     if (!rootClippedBounds)
                         continue;
-                    auto snappedBounds = snapRectToDevicePixels(*rootClippedBounds, node->document().deviceScaleFactor());
+                    auto snappedBounds = snapRectToDevicePixels(*rootClippedBounds, renderer->documentState().deviceScaleFactor);
                     if (space == CoordinateSpace::Client)
                         protect(node->document())->convertAbsoluteToClientRect(snappedBounds, protect(renderer->style()));
                     rects.append(snappedBounds);
@@ -2546,25 +2566,6 @@ Vector<FloatRect> RenderObject::clientBorderAndTextRects(const SimpleRange& rang
 Vector<FloatRect> RenderObject::clientTextRects(const SimpleRange& range)
 {
     return borderAndTextRects(range, CoordinateSpace::Client, { }, TextOnly::Yes);
-}
-
-ScrollAnchoringController* RenderObject::searchParentChainForScrollAnchoringController(const RenderObject& renderer)
-{
-    if (renderer.hasLayer()) {
-        if (CheckedPtr scrollableArea = downcast<RenderLayerModelObject>(renderer).layer()->scrollableArea()) {
-            auto* controller = scrollableArea->scrollAnchoringController();
-            if (controller && controller->hasAnchorElement())
-                return controller;
-        }
-    }
-    for (CheckedPtr enclosingLayer = renderer.enclosingLayer(); enclosingLayer; enclosingLayer = enclosingLayer->parent()) {
-        if (CheckedPtr scrollableArea = enclosingLayer->scrollableArea()) {
-            auto* controller = scrollableArea->scrollAnchoringController();
-            if (controller && controller->hasAnchorElement())
-                return controller;
-        }
-    }
-    return protect(renderer.view().frameView())->scrollAnchoringController();
 }
 
 void RenderObject::RepaintRects::transform(const TransformationMatrix& matrix)
@@ -3341,7 +3342,7 @@ void printPaintOrderTreeForLiveDocuments()
             continue;
         if (document->frame() && document->frame()->isRootFrame())
             WTFLogAlways("----------------------root frame--------------------------\n");
-        SAFE_WTFLOGALWAYS("%s", makeUTF8CString(document->url().string()));
+        SAFE_WTFLOGALWAYS("%s", document->url());
         showPaintOrderTree(document->renderView());
     }
 }
@@ -3353,7 +3354,7 @@ void printRenderTreeForLiveDocuments()
             continue;
         if (document->frame() && document->frame()->isRootFrame())
             WTFLogAlways("----------------------root frame--------------------------\n");
-        SAFE_WTFLOGALWAYS("%s", makeUTF8CString(document->url().string()));
+        SAFE_WTFLOGALWAYS("%s", document->url());
         showRenderTree(document->renderView());
     }
 }
@@ -3365,7 +3366,7 @@ void printLayerTreeForLiveDocuments()
             continue;
         if (document->frame() && document->frame()->isRootFrame())
             WTFLogAlways("----------------------root frame--------------------------\n");
-        SAFE_WTFLOGALWAYS("%s", makeUTF8CString(document->url().string()));
+        SAFE_WTFLOGALWAYS("%s", document->url());
         showLayerTree(document->renderView());
     }
 }
@@ -3388,9 +3389,9 @@ void printAccessibilityTreeForLiveDocuments()
             continue;
         if (document->frame()) {
             if (document->frame()->isRootFrame())
-                SAFE_WTFLOGALWAYS("\nPID %d: Accessibility tree for root document %p %s", getpid(), document.ptr(), makeUTF8CString(document->url().string()));
+                SAFE_WTFLOGALWAYS("\nPID %d: Accessibility tree for root document %p %s", getpid(), document.ptr(), document->url());
             else
-                SAFE_WTFLOGALWAYS("\nPID %d: Accessibility tree for non-root document %p %s", getpid(), document.ptr(), makeUTF8CString(document->url().string()));
+                SAFE_WTFLOGALWAYS("\nPID %d: Accessibility tree for non-root document %p %s", getpid(), document.ptr(), document->url());
             dumpAccessibilityTreeToStderr(document.get());
         }
     }
@@ -3402,7 +3403,7 @@ void printGraphicsLayerTreeForLiveDocuments()
         if (!document->renderView())
             continue;
         if (document->frame() && document->frame()->isRootFrame()) {
-            SAFE_WTFLOGALWAYS("Graphics layer tree for root document %p %s", document.ptr(), makeUTF8CString(document->url().string()));
+            SAFE_WTFLOGALWAYS("Graphics layer tree for root document %p %s", document.ptr(), document->url());
             showGraphicsLayerTreeForCompositor(protect(document->renderView())->compositor());
         }
     }

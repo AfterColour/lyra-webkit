@@ -123,7 +123,7 @@ private:
     using FontSelectionHashMap = HashMap<FontSelectionKey, Ref<CSSSegmentedFontFace>, FontSelectionKeyHash, FontSelectionKeyHashTraits>;
     using FontFamilyCache = HashMap<String, FontSelectionHashMap, ASCIICaseInsensitiveHash>;
 
-    FontFamilyCache& cache(FontVariantCaps variantCaps) { return variantCaps == FontVariantCaps::Small ? m_smallCapsCache : m_cache; }
+    FontFamilyCache& cache(FontVariantCaps variantCaps) LIFETIME_BOUND { return variantCaps == FontVariantCaps::Small ? m_smallCapsCache : m_cache; }
 
     // m_faces should hold all the same fonts as the ones inside inside m_facesLookupTable.
     Vector<Ref<CSSFontFace>> m_faces; // We should investigate moving m_faces to FontFaceSet and making it reference FontFaces. This may clean up the font loading design.
@@ -131,7 +131,7 @@ private:
     HashMap<String, Vector<Ref<CSSFontFace>>, ASCIICaseInsensitiveHash> m_locallyInstalledFacesLookupTable;
     FontFamilyCache m_cache;
     FontFamilyCache m_smallCapsCache;
-    HashMap<StyleRuleFontFace*, CSSFontFace*> m_constituentCSSConnections;
+    HashMap<Ref<StyleRuleFontFace>, Ref<CSSFontFace>> m_constituentCSSConnections;
     size_t m_facesPartitionIndex { 0 }; // All entries in m_faces before this index are CSS-connected.
     Status m_status { Status::Loaded };
     WeakHashSet<FontModifiedObserver> m_fontModifiedObservers;

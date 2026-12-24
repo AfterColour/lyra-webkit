@@ -27,8 +27,10 @@
 
 #include "Decoder.h"
 #include "Encoder.h"
+#include "WebKitSharedExportMacros.h"
 #include <wtf/CheckedRef.h>
 #include <wtf/CrossThreadCopier.h>
+#include <wtf/HashSet.h>
 #include <wtf/HashTraits.h>
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/text/StringHash.h>
@@ -38,7 +40,7 @@ namespace WebKit {
 
 // FIXME: WebPreferencesStore should be RefCounted. See usage in WebProcessPool.cpp.
 
-struct WebPreferencesStore {
+struct WEBKIT_SHARED_EXPORT WebPreferencesStore {
     using Value = Variant<String, bool, uint32_t, double>;
     using ValueMap = MemoryCompactRobinHoodHashMap<String, Value>;
 
@@ -65,17 +67,23 @@ struct WebPreferencesStore {
 
     void logNonDefaultValues() const;
 
+    void setOverriddenValues(ValueMap&&);
+    const ValueMap& overriddenValues() const LIFETIME_BOUND { return m_overriddenValues; }
+    void reportSetIfMasked(const String& key);
+
     // For WebKitTestRunner usage.
     static void overrideBoolValueForKey(const String& key, bool value);
     static void removeTestRunnerOverrides();
 
     ValueMap m_values { };
     ValueMap m_overriddenDefaults { };
+    ValueMap m_overriddenValues { };
 
-    WebPreferencesStore isolatedCopy() const & { return { crossThreadCopy(m_values), crossThreadCopy(m_overriddenDefaults) }; }
-    WebPreferencesStore isolatedCopy() && { return { crossThreadCopy(WTF::move(m_values)), crossThreadCopy(WTF::move(m_overriddenDefaults)) }; }
+    HashSet<String> m_reportedMaskedKeys { };
 
     static ValueMap& defaults();
 };
 
 } // namespace WebKit
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::WebPreferencesStore> = true;

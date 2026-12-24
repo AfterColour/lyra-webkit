@@ -88,7 +88,7 @@ SocketStreamHandleImpl::SocketStreamHandleImpl(const URL& url, SocketStreamHandl
 
     ASSERT(url.protocolIs("ws"_s) || url.protocolIs("wss"_s));
 
-    URL httpsURL { makeString("https://"_s, m_url.host()) };
+    URL httpsURL { makeString("https://"_s, m_url.host()).releaseImpl() };
     lazyInitialize(m_httpsURL, httpsURL.createCFURL());
 
     // Don't check for HSTS violation for ephemeral sessions since
@@ -449,7 +449,7 @@ void SocketStreamHandleImpl::addCONNECTCredentials(CFHTTPMessageRef proxyRespons
 CFStringRef SocketStreamHandleImpl::copyCFStreamDescription(void* info)
 {
     SocketStreamHandleImpl* handle = static_cast<SocketStreamHandleImpl*>(info);
-    return makeString("WebKit socket stream, "_s, handle->m_url.string()).createCFString().leakRef();
+    return makeString("WebKit socket stream, "_s, protect(handle->m_url.string())).createCFString().leakRef();
 }
 
 void SocketStreamHandleImpl::readStreamCallback(CFReadStreamRef stream, CFStreamEventType type, void* clientCallBackInfo)

@@ -32,11 +32,11 @@
 #import "AXObjectCacheInlines.h"
 #import "ChromeClient.h"
 #import "FontCascadeInlines.h"
+#import "StyleBaselineShift.h"
 #import "StyleComputedStyle.h"
 #import "StyleShadow.h"
 #import "StyleSpeakAs.h"
 #import "StyleTextShadow.h"
-#import "StyleVerticalAlign.h"
 #import "TextIterator.h"
 #import <pal/cocoa/SPIConstants.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -96,9 +96,15 @@ std::optional<NSRange> AccessibilityObject::visibleCharacterRange() const
     if (!range)
         return std::nullopt;
 
+    auto elementStart = range->start;
     auto contentRect = unobscuredContentRect();
     auto elementRect = snappedIntRect(this->elementRect());
-    return makeNSRange(visibleCharacterRangeInternal(*range, contentRect, elementRect));
+    std::optional visibleRange = visibleCharacterRangeInternal(*range, contentRect, elementRect);
+    if (!visibleRange)
+        return NSMakeRange(NSNotFound, 0);
+
+    auto characters = characterRange(elementStart, *visibleRange);
+    return NSMakeRange(characters.location, characters.length);
 }
 
 // NSAttributedString support.
@@ -244,13 +250,13 @@ Color AccessibilityObject::backgroundColor() const
 bool AccessibilityObject::isSubscript() const
 {
     const CheckedPtr style = this->style();
-    return style && WTF::holdsAlternative<CSS::Keyword::Sub>(style->verticalAlignOutOfLine());
+    return style && style->baselineShiftOutOfLine().isSub();
 }
 
 bool AccessibilityObject::isSuperscript() const
 {
     const CheckedPtr style = this->style();
-    return style && WTF::holdsAlternative<CSS::Keyword::Super>(style->verticalAlignOutOfLine());
+    return style && style->baselineShiftOutOfLine().isSuper();
 }
 
 bool AccessibilityObject::hasTextShadow() const
@@ -271,13 +277,13 @@ AttributedStringStyle AccessibilityObject::stylesForAttributedString() const
     if (!style)
         return { };
 
-    auto& alignment = style->verticalAlignOutOfLine();
+    auto& alignment = style->baselineShiftOutOfLine();
     return {
         fontFrom(*style),
         textColorFrom(*style),
         backgroundColorFrom(*style),
-        WTF::holdsAlternative<CSS::Keyword::Sub>(alignment),
-        WTF::holdsAlternative<CSS::Keyword::Super>(alignment),
+        alignment.isSub(),
+        alignment.isSuper(),
         !style->textShadowOutOfLine().isNone(),
         lineDecorationStyle()
     };

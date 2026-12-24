@@ -83,7 +83,7 @@ static bool shouldTranscodeHEICImagesForPage(std::optional<WebPageProxyIdentifie
     if (!page)
         return false;
 
-    return protect(page->preferences())->needsSiteSpecificQuirks() && Quirks::shouldTranscodeHeicImagesForURL(URL { page->currentURL() });
+    return protect(page->preferences())->needsSiteSpecificQuirks() && Quirks::shouldTranscodeHeicImagesForURL(URL { page->currentURL().releaseImpl() });
 }
 
 #if ENABLE(ATTACHMENT_ELEMENT)
@@ -182,10 +182,13 @@ void WebPasteboardProxy::grantAccess(WebProcessProxy& process, const String& pas
     }
 
     auto changeCount = PlatformPasteboard(pasteboardName).changeCount();
-    auto changeCountsAndProcesses = m_pasteboardNameToAccessInformationMap.find(pasteboardName);
-    if (changeCountsAndProcesses != m_pasteboardNameToAccessInformationMap.end() && changeCountsAndProcesses->value.changeCount == changeCount) {
-        changeCountsAndProcesses->value.grantAccess(process, type);
-        return;
+    {
+        Borrow accessInformationMap { m_pasteboardNameToAccessInformationMap };
+        auto changeCountsAndProcesses = accessInformationMap->find(pasteboardName);
+        if (changeCountsAndProcesses != accessInformationMap->end() && changeCountsAndProcesses->value.changeCount == changeCount) {
+            changeCountsAndProcesses->value.grantAccess(process, type);
+            return;
+        }
     }
 
     m_pasteboardNameToAccessInformationMap.set(pasteboardName, PasteboardAccessInformation { changeCount, {{ process, type }} });
@@ -193,7 +196,7 @@ void WebPasteboardProxy::grantAccess(WebProcessProxy& process, const String& pas
 
 void WebPasteboardProxy::revokeAccess(WebProcessProxy& process)
 {
-    for (auto& changeCountAndProcesses : m_pasteboardNameToAccessInformationMap.values())
+    for (auto& changeCountAndProcesses : borrow(m_pasteboardNameToAccessInformationMap).values())
         changeCountAndProcesses.revokeAccess(process);
 }
 
@@ -232,8 +235,9 @@ std::optional<WebPasteboardProxy::PasteboardAccessType> WebPasteboardProxy::acce
         return PasteboardAccessType::TypesAndData;
     }
 
-    auto changeCountAndProcesses = m_pasteboardNameToAccessInformationMap.find(pasteboardName);
-    if (changeCountAndProcesses == m_pasteboardNameToAccessInformationMap.end())
+    Borrow accessInformationMap { m_pasteboardNameToAccessInformationMap };
+    auto changeCountAndProcesses = accessInformationMap->find(pasteboardName);
+    if (changeCountAndProcesses == accessInformationMap->end())
         return std::nullopt;
 
     auto& information = changeCountAndProcesses->value;
@@ -248,8 +252,9 @@ void WebPasteboardProxy::didModifyContentsOfPasteboard(IPC::Connection& connecti
     RefPtr process = webProcessProxyForConnection(connection);
     MESSAGE_CHECK(process, connection);
 
-    auto changeCountAndProcesses = m_pasteboardNameToAccessInformationMap.find(pasteboardName);
-    if (changeCountAndProcesses != m_pasteboardNameToAccessInformationMap.end() && previousChangeCount == changeCountAndProcesses->value.changeCount) {
+    Borrow accessInformationMap { m_pasteboardNameToAccessInformationMap };
+    auto changeCountAndProcesses = accessInformationMap->find(pasteboardName);
+    if (changeCountAndProcesses != accessInformationMap->end() && previousChangeCount == changeCountAndProcesses->value.changeCount) {
         if (auto accessType = changeCountAndProcesses->value.accessType(*process))
             changeCountAndProcesses->value = PasteboardAccessInformation { newChangeCount, {{ *process, *accessType }} };
     }
@@ -270,6 +275,18 @@ void WebPasteboardProxy::getPasteboardTypes(IPC::Connection& connection, const S
         completionHandler(WTF::move(pasteboardTypes));
     });
 }
+
+#if PLATFORM(MAC)
+static Vector<SandboxExtension::Handle> createPasteboardFileReadingExtensions(WebProcessProxy& process, const Vector<String>& pathnames, bool needsExtensions)
+{
+    return pathnames.map([&](auto& filename) {
+        if (!needsExtensions || ![[NSFileManager defaultManager] fileExistsAtPath:filename.createNSString().get()])
+            return SandboxExtension::Handle { };
+        process.addPreviouslyApprovedFileURL(URL::fileURLWithFileSystemPath(filename));
+        return valueOrDefault(SandboxExtension::createHandle(filename, SandboxExtension::Type::ReadOnly));
+    });
+}
+#endif // PLATFORM(MAC)
 
 void WebPasteboardProxy::getPasteboardPathnamesForType(IPC::Connection& connection, const String& pasteboardName, const String& pasteboardType, std::optional<WebPageProxyIdentifier> pageID,
     CompletionHandler<void(Vector<String>&& pathnames, Vector<SandboxExtension::Handle>&& sandboxExtensions)>&& completionHandler)
@@ -306,11 +323,7 @@ void WebPasteboardProxy::getPasteboardPathnamesForType(IPC::Connection& connecti
 
         if (indicesToTranscode.isEmpty()) {
             bool needsExtensions = pasteboardType == String(WebCore::legacyFilenamesPasteboardTypeSingleton());
-            auto sandboxExtensions = pathnames.map([needsExtensions](auto& filename) {
-                if (!needsExtensions || ![[NSFileManager defaultManager] fileExistsAtPath:filename.createNSString().get()])
-                    return SandboxExtension::Handle { };
-                return valueOrDefault(SandboxExtension::createHandle(filename, SandboxExtension::Type::ReadOnly));
-            });
+            auto sandboxExtensions = createPasteboardFileReadingExtensions(*process, pathnames, needsExtensions);
 #if ENABLE(ATTACHMENT_ELEMENT)
             addAllowedAttachmentFilePaths(connection, pageID, pathnames);
 #endif
@@ -330,12 +343,12 @@ void WebPasteboardProxy::getPasteboardPathnamesForType(IPC::Connection& connecti
         auto transcodingUTI = WebCore::UTIFromMIMEType(transcodingMIMEType);
         auto transcodingExtension = WebCore::MIMETypeRegistry::preferredExtensionForMIMEType(transcodingMIMEType);
 
-        sharedImageTranscodingQueueSingleton().dispatch([process = WTF::move(process), pathnames = crossThreadCopy(WTF::move(pathnames)), pathsToTranscode = crossThreadCopy(WTF::move(pathsToTranscode)), indicesToTranscode = WTF::move(indicesToTranscode), transcodingUTI = crossThreadCopy(WTF::move(transcodingUTI)), transcodingExtension = crossThreadCopy(WTF::move(transcodingExtension)), pasteboardType = crossThreadCopy(pasteboardType), completionHandler = WTF::move(completionHandler)] mutable {
+        sharedImageTranscodingQueueSingleton().dispatch([process = WTF::move(process), pathnames = WTF::move(pathnames), pathsToTranscode = WTF::move(pathsToTranscode), indicesToTranscode = WTF::move(indicesToTranscode), transcodingUTI = WTF::move(transcodingUTI), transcodingExtension = WTF::move(transcodingExtension), pasteboardType = String { pasteboardType }, completionHandler = WTF::move(completionHandler)] mutable {
             assertIsCurrent(sharedImageTranscodingQueueSingleton());
 
             auto transcodedPaths = transcodeImages(pathsToTranscode, transcodingUTI, transcodingExtension);
 
-            RunLoop::mainSingleton().dispatch([process = WTF::move(process), pathnames = crossThreadCopy(WTF::move(pathnames)), transcodedPaths = crossThreadCopy(WTF::move(transcodedPaths)), indicesToTranscode = WTF::move(indicesToTranscode), pasteboardType = WTF::move(pasteboardType), completionHandler = WTF::move(completionHandler)] mutable {
+            RunLoop::mainSingleton().dispatch([process = WTF::move(process), pathnames = WTF::move(pathnames), transcodedPaths = WTF::move(transcodedPaths), indicesToTranscode = WTF::move(indicesToTranscode), pasteboardType = WTF::move(pasteboardType), completionHandler = WTF::move(completionHandler)] mutable {
                 Vector<String> transcodedFilePaths;
                 for (size_t i = 0; i < indicesToTranscode.size(); ++i) {
                     if (!transcodedPaths[i].isEmpty()) {
@@ -350,11 +363,7 @@ void WebPasteboardProxy::getPasteboardPathnamesForType(IPC::Connection& connecti
                     protect(protect(process->websiteDataStore())->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AllowFilesAccessFromWebProcess(process->coreProcessIdentifier(), transcodedFilePaths), [] { });
 
                 bool needsExtensions = pasteboardType == String(WebCore::legacyFilenamesPasteboardTypeSingleton());
-                auto sandboxExtensions = pathnames.map([needsExtensions](auto& filename) {
-                    if (!needsExtensions || ![[NSFileManager defaultManager] fileExistsAtPath:filename.createNSString().get()])
-                        return SandboxExtension::Handle { };
-                    return valueOrDefault(SandboxExtension::createHandle(filename, SandboxExtension::Type::ReadOnly));
-                });
+                auto sandboxExtensions = createPasteboardFileReadingExtensions(*process, pathnames, needsExtensions);
 
                 completionHandler(WTF::move(pathnames), WTF::move(sandboxExtensions));
             });
@@ -497,8 +506,9 @@ void WebPasteboardProxy::setPasteboardTypes(IPC::Connection& connection, const S
 }
 
 #if PLATFORM(MAC)
-void WebPasteboardProxy::setPasteboardTypesForImageCopy(IPC::Connection& connection, const String& pasteboardName, const Vector<String>& pasteboardTypes, RefPtr<SharedBuffer>&& originalImageData, const String& originalImageType, std::optional<WebPageProxyIdentifier> pageID, CompletionHandler<void(int64_t)>&& completionHandler)
+void WebPasteboardProxy::setPasteboardTypesForImageCopy(IPC::Connection& connection, const String& pasteboardName, const Vector<String>& pasteboardTypes, RefPtr<SharedBuffer>&& originalImageDataMoveIn, const String& originalImageType, std::optional<WebPageProxyIdentifier> pageID, CompletionHandler<void(int64_t)>&& completionHandler)
 {
+    const RefPtr originalImageData = WTF::move(originalImageDataMoveIn);
     MESSAGE_CHECK_COMPLETION(!pasteboardName.isEmpty(), connection, completionHandler(0));
 
     for (auto& type : borrow(pasteboardTypes))
@@ -624,8 +634,9 @@ void WebPasteboardProxy::urlStringSuitableForLoading(IPC::Connection& connection
     });
 }
 
-void WebPasteboardProxy::setPasteboardBufferForType(IPC::Connection& connection, const String& pasteboardName, const String& pasteboardType, RefPtr<SharedBuffer>&& buffer, std::optional<WebPageProxyIdentifier> pageID, CompletionHandler<void(int64_t)>&& completionHandler)
+void WebPasteboardProxy::setPasteboardBufferForType(IPC::Connection& connection, const String& pasteboardName, const String& pasteboardType, RefPtr<SharedBuffer>&& bufferMoveIn, std::optional<WebPageProxyIdentifier> pageID, CompletionHandler<void(int64_t)>&& completionHandler)
 {
+    const RefPtr buffer = WTF::move(bufferMoveIn);
     MESSAGE_CHECK_COMPLETION(!pasteboardName.isEmpty(), connection, completionHandler(0));
     MESSAGE_CHECK_COMPLETION(!pasteboardType.isEmpty(), connection, completionHandler(0));
 
@@ -794,12 +805,12 @@ void WebPasteboardProxy::allPasteboardItemInfo(IPC::Connection& connection, cons
         auto pathsToTranscode = extractPathsToTranscode(transcodingInfo);
         auto [transcodingUTI, transcodingExtension] = heicTranscodingParameters();
 
-        sharedImageTranscodingQueueSingleton().dispatch([protectedConnection = Ref { connection }, pageID, process = WTF::move(process), allInfo = WTF::move(*allInfo), pathsToTranscode = crossThreadCopy(WTF::move(pathsToTranscode)), transcodingInfo = WTF::move(transcodingInfo), transcodingUTI = crossThreadCopy(WTF::move(transcodingUTI)), transcodingExtension = crossThreadCopy(WTF::move(transcodingExtension)), completionHandler = WTF::move(completionHandler)] mutable {
+        sharedImageTranscodingQueueSingleton().dispatch([protectedConnection = Ref { connection }, pageID, process = WTF::move(process), allInfo = WTF::move(*allInfo), pathsToTranscode = WTF::move(pathsToTranscode), transcodingInfo = WTF::move(transcodingInfo), transcodingUTI = WTF::move(transcodingUTI), transcodingExtension = WTF::move(transcodingExtension), completionHandler = WTF::move(completionHandler)] mutable {
             assertIsCurrent(sharedImageTranscodingQueueSingleton());
 
             auto transcodedPaths = transcodeImages(pathsToTranscode, transcodingUTI, transcodingExtension);
 
-            RunLoop::mainSingleton().dispatch([protectedConnection = WTF::move(protectedConnection), pageID, process = WTF::move(process), allInfo = WTF::move(allInfo), transcodedPaths = crossThreadCopy(WTF::move(transcodedPaths)), transcodingInfo = WTF::move(transcodingInfo), completionHandler = WTF::move(completionHandler)] mutable {
+            RunLoop::mainSingleton().dispatch([protectedConnection = WTF::move(protectedConnection), pageID, process = WTF::move(process), allInfo = WTF::move(allInfo), transcodedPaths = WTF::move(transcodedPaths), transcodingInfo = WTF::move(transcodingInfo), completionHandler = WTF::move(completionHandler)] mutable {
                 for (size_t i = 0; i < transcodingInfo.size(); ++i) {
                     if (!transcodedPaths[i].isEmpty())
                         borrow(allInfo[transcodingInfo[i].infoIndex].pathsForFileUpload)[transcodingInfo[i].pathIndex] = borrow(transcodedPaths)[i];
@@ -863,12 +874,12 @@ void WebPasteboardProxy::informationForItemAtIndex(IPC::Connection& connection, 
         auto pathsToTranscode = extractPathsToTranscode(transcodingInfo);
         auto [transcodingUTI, transcodingExtension] = heicTranscodingParameters();
 
-        sharedImageTranscodingQueueSingleton().dispatch([protectedConnection = Ref { connection }, pageID, process = WTF::move(process), info = WTF::move(*info), pathsToTranscode = crossThreadCopy(WTF::move(pathsToTranscode)), transcodingInfo = WTF::move(transcodingInfo), transcodingUTI = crossThreadCopy(WTF::move(transcodingUTI)), transcodingExtension = crossThreadCopy(WTF::move(transcodingExtension)), completionHandler = WTF::move(completionHandler)] mutable {
+        sharedImageTranscodingQueueSingleton().dispatch([protectedConnection = Ref { connection }, pageID, process = WTF::move(process), info = WTF::move(*info), pathsToTranscode = WTF::move(pathsToTranscode), transcodingInfo = WTF::move(transcodingInfo), transcodingUTI = WTF::move(transcodingUTI), transcodingExtension = WTF::move(transcodingExtension), completionHandler = WTF::move(completionHandler)] mutable {
             assertIsCurrent(sharedImageTranscodingQueueSingleton());
 
             auto transcodedPaths = transcodeImages(pathsToTranscode, transcodingUTI, transcodingExtension);
 
-            RunLoop::mainSingleton().dispatch([protectedConnection = WTF::move(protectedConnection), pageID, process = WTF::move(process), info = WTF::move(info), transcodedPaths = crossThreadCopy(WTF::move(transcodedPaths)), transcodingInfo = WTF::move(transcodingInfo), completionHandler = WTF::move(completionHandler)] mutable {
+            RunLoop::mainSingleton().dispatch([protectedConnection = WTF::move(protectedConnection), pageID, process = WTF::move(process), info = WTF::move(info), transcodedPaths = WTF::move(transcodedPaths), transcodingInfo = WTF::move(transcodingInfo), completionHandler = WTF::move(completionHandler)] mutable {
                 for (size_t i = 0; i < transcodingInfo.size(); ++i) {
                     if (!transcodedPaths[i].isEmpty())
                         borrow(info.pathsForFileUpload)[transcodingInfo[i].pathIndex] = borrow(transcodedPaths)[i];
@@ -987,7 +998,7 @@ static bool validateFrameIdentifiers(FrameIdentifier rootFrameIdentifier, const 
         return !frame || isInSubtree(*frame);
     };
 
-    for (auto& [frameIdentifier, archive] : localFrameArchives) {
+    for (auto& [frameIdentifier, archive] : borrow(localFrameArchives)) {
         if (!isAllowed(frameIdentifier))
             return false;
         Ref protectedArchive = archive;
@@ -1235,7 +1246,7 @@ void WebPasteboardProxy::createOneWebArchiveFromFrames(WebProcessProxy& requeste
         }).iterator->value.append(frameIdentifier);
     }
 
-    for (auto& [process, frameIDs] : frameByProcess) {
+    for (auto& [process, frameIDs] : borrow(frameByProcess)) {
         Ref protectedProcess = process;
         protectedProcess->sendWithAsyncReply(Messages::WebPage::GetWebArchivesForFrames(frameIDs, { }, { }), [frameIDs, callbackAggregator](auto&& result) {
             if (result.size() > frameIDs.size())

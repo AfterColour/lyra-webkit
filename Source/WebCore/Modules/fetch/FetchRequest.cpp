@@ -347,7 +347,7 @@ ExceptionOr<Ref<FetchRequest>> FetchRequest::create(ScriptExecutionContext& cont
         if (result.hasException())
             return result.releaseException();
     } else {
-        auto result = request->initializeWith(std::get<Ref<FetchRequest>>(input).get(), WTF::move(init));
+        auto result = request->initializeWith(protect(std::get<Ref<FetchRequest>>(input)).get(), WTF::move(init));
         if (result.hasException())
             return result.releaseException();
     }
@@ -357,6 +357,8 @@ ExceptionOr<Ref<FetchRequest>> FetchRequest::create(ScriptExecutionContext& cont
 
 Ref<FetchRequest> FetchRequest::create(ScriptExecutionContext& context, std::optional<FetchBody>&& body, Ref<FetchHeaders>&& headers, ResourceRequest&& request, FetchOptions&& options, String&& referrer)
 {
+    if (referrer.isEmpty())
+        referrer = "no-referrer"_s;
     auto result = adoptRef(*new FetchRequest(context, WTF::move(body), WTF::move(headers), WTF::move(request), WTF::move(options), WTF::move(referrer)));
     result->suspendIfNeeded();
     return result;
@@ -371,7 +373,7 @@ String FetchRequest::referrer() const
     return m_referrer;
 }
 
-const String& FetchRequest::urlString() const
+StringImpl* FetchRequest::urlString() const
 {
     return m_requestURL.url().string();
 }

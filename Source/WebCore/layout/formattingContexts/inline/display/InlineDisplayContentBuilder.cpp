@@ -32,7 +32,6 @@
 #include "InlineTextBoxStyle.h"
 #include "LayoutBoxGeometry.h"
 #include "LayoutBoxInlines.h"
-#include "LayoutInitialContainingBlock.h"
 #include "RubyFormattingContext.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "TextUtil.h"
@@ -92,8 +91,6 @@ InlineDisplayContentBuilder::InlineDisplayContentBuilder(InlineFormattingContext
     , m_lineBox(lineBox)
     , m_displayLine(displayLine)
 {
-    auto& initialContainingBlockGeometry = m_formattingContext.geometryForBox(protect(initialContainingBlock(root())), InlineFormattingContext::EscapeReason::InkOverflowNeedsInitialContiningBlockForStrokeWidth);
-    m_initialContainingBlockSize = ceiledIntSize(LayoutSize { initialContainingBlockGeometry.contentBoxWidth(), initialContainingBlockGeometry.contentBoxHeight() });
 }
 
 InlineDisplay::Boxes InlineDisplayContentBuilder::build(const LineLayoutResult& lineLayoutResult)
@@ -181,9 +178,9 @@ void InlineDisplayContentBuilder::appendTextDisplayBox(const Line::Run& lineRun,
     constexpr size_t maximumDescent = 7;
     if (glyphOverflowTop == maximumAscent || glyphOverflowBottom == maximumDescent) {
         auto enclosingAscentAndDescent = TextUtil::enclosingGlyphBoundsForText(StringView(content).substring(text.start, text.length), style, inlineTextBox->shouldUseSimpleGlyphOverflowCodePath() ? TextUtil::ShouldUseSimpleGlyphOverflowCodePath::Yes : TextUtil::ShouldUseSimpleGlyphOverflowCodePath::No);
-        auto& fontMetrics = style->metricsOfPrimaryFont();
-        glyphOverflowTop = std::max(0.f, -enclosingAscentAndDescent.ascent - fontMetrics.ascent(FontBaseline::Alphabetic));
-        glyphOverflowBottom = std::max(0.f, enclosingAscentAndDescent.descent - fontMetrics.descent(FontBaseline::Alphabetic));
+        CheckedRef fontMetrics = style->metricsOfPrimaryFont();
+        glyphOverflowTop = std::max(0.f, -enclosingAscentAndDescent.ascent - fontMetrics->ascent(FontBaseline::Alphabetic));
+        glyphOverflowBottom = std::max(0.f, enclosingAscentAndDescent.descent - fontMetrics->descent(FontBaseline::Alphabetic));
     }
 
     auto inkOverflow = textRunRect;

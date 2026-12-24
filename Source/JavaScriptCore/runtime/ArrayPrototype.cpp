@@ -610,6 +610,12 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncReverse, (JSGlobalObject* globalObject, C
     uint64_t length = toLength(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
+    if (thisObject->hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        if (length > 1)
+            return throwVMTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+        return JSValue::encode(thisObject);
+    }
+
     thisObject->ensureWritable(vm);
 
     switch (thisObject->indexingType()) {
@@ -802,7 +808,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSlice, (JSGlobalObject* globalObject, Cal
 using SortJSValueVector = MarkedArgumentBufferWithSize<64>;
 
 struct SortEntry {
-    String string;
+    RefPtr<StringImpl> string;
     uint32_t index;
 };
 using SortEntryVector = Vector<SortEntry>;
@@ -917,7 +923,7 @@ static void sortBucketSort(std::span<SortEntry> entries, std::span<SortEntry> sc
         std::ranges::sort(entries, [&](const auto& a, const auto& b) {
             std::strong_ordering ordering = std::strong_ordering::equal;
             if constexpr (all8Bit == All8Bit::Yes)
-                ordering = codePointCompare(a.string.span8().subspan(depth), b.string.span8().subspan(depth));
+                ordering = codePointCompare(span8(a.string).subspan(depth), span8(b.string).subspan(depth));
             else
                 ordering = codePointCompare(StringView(a.string).substring(depth), StringView(b.string).substring(depth));
             if (is_neq(ordering))
@@ -928,13 +934,13 @@ static void sortBucketSort(std::span<SortEntry> entries, std::span<SortEntry> sc
     }
 
     auto keyOf = [&](const SortEntry& entry) -> unsigned {
-        const String& string = entry.string;
-        if (depth >= string.length())
+        const RefPtr<StringImpl>& string = entry.string;
+        if (depth >= length(string))
             return 0;
         if constexpr (all8Bit == All8Bit::Yes)
-            return string.span8()[depth] + 1;
+            return span8(string)[depth] + 1;
         else {
-            char16_t codeUnit = string.codeUnitAt(depth);
+            char16_t codeUnit = codeUnitAt(string, depth);
             return ((level & 1) ? (codeUnit & 0xFF) : (codeUnit >> 8)) + 1;
         }
     };
@@ -1091,9 +1097,9 @@ static ALWAYS_INLINE void sortImpl(JSGlobalObject* globalObject, JSObject* thisO
         }
         bool all8Bit = true;
         for (uint32_t index = 0; index < compacted.size(); ++index) {
-            String string = JSValue::decode(compacted[index]).toWTFString(globalObject);
+            RefPtr<StringImpl> string = JSValue::decode(compacted[index]).toWTFString(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
-            all8Bit &= string.is8Bit();
+            all8Bit &= is8Bit(string);
             entries.append({ WTF::move(string), index });
         }
         SortEntryVector scratchEntries;
@@ -1351,23 +1357,9 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
             if (searchElement.isString()) {
                 JSString* searchString = asString(searchElement);
                 if (!searchString->isRope() && searchString->getValueImpl()->isAtom()) {
-                    RefPtr impl = searchString->getValueImpl();
-                    for (; index < length; ++index) {
-                        JSValue value = data[index].get();
-                        if (!value || !value.isString())
-                            continue;
-                        JSString* string = asString(value);
-                        if (string->isDefinitelyAtom()) {
-                            if (string->getValueImpl() == impl)
-                                return jsNumber(index);
-                            continue;
-                        }
-                        bool isEqual = string->equal(globalObject, searchString);
-                        RETURN_IF_EXCEPTION(scope, { });
-                        if (isEqual)
-                            return jsNumber(index);
-                    }
-                    return jsNumber(-1);
+                    int32_t result = arrayIndexOfAtomString(globalObject, vm, data, length, searchString, index);
+                    RETURN_IF_EXCEPTION(scope, { });
+                    return jsNumber(result);
                 }
             }
 

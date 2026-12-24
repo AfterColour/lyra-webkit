@@ -25,8 +25,6 @@
 
 #include "pas_config.h"
 
-#if LIBPAS_ENABLED
-
 #include "pas_utils.h"
 
 #include "pas_log.h"
@@ -68,14 +66,6 @@
 #define CRASH_GPR6 "x23"
 
 #endif
-
-#if defined(PAS_BMALLOC) && PAS_BMALLOC
-#if defined(__has_include)
-#if __has_include(<WebKitAdditions/pas_utils_additions.c>) && !PAS_ENABLE_TESTING
-#include <WebKitAdditions/pas_utils_additions.c>
-#endif // __has_include(<WebKitAdditions/pas_utils_additions.c>) && !PAS_ENABLE_TESTING
-#endif // defined(__has_include)
-#endif // defined(PAS_BMALLOC) && PAS_BMALLOC
 
 #if PAS_X86_64 || PAS_ARM64
 
@@ -271,5 +261,3 @@ void pas_set_reallocation_did_fail_callback(void (*callback)(const char* reason,
 {
     reallocation_did_fail_callback = callback;
 }
-
-#endif /* LIBPAS_ENABLED */

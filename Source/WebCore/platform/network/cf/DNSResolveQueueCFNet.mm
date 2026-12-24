@@ -117,8 +117,9 @@ NODELETE static std::optional<IPAddress> extractIPAddress(const struct sockaddr*
 
 static constexpr auto timeoutForDNSResolution = 60_s;
 
-void DNSResolveQueueCFNet::performDNSLookup(const String& hostname, Ref<CompletionHandlerWrapper>&& completionHandler)
+void DNSResolveQueueCFNet::performDNSLookup(const String& hostname, Ref<CompletionHandlerWrapper>&& completionHandlerMoveIn)
 {
+    Ref completionHandler = WTF::move(completionHandlerMoveIn);
     OSObjectPtr hostEndpoint = adoptOSObject(nw_endpoint_create_host(makeUTF8CString(hostname).legacyCStringPointer(), "0"));
     OSObjectPtr context = adoptOSObject(nw_context_create("WebKit DNS Lookup"));
     OSObjectPtr parameters = adoptOSObject(nw_parameters_create());
@@ -127,7 +128,7 @@ void DNSResolveQueueCFNet::performDNSLookup(const String& hostname, Ref<Completi
     if (auto auditToken = applicationAuditToken())
         nw_parameters_set_source_application(parameters.get(), auditToken.value());
 #else
-    if (auto bundleID = applicationBundleIdentifier(); !bundleID.isEmpty())
+    if (String bundleID = applicationBundleIdentifier(); !bundleID.isEmpty())
         nw_parameters_set_source_application_by_bundle_id(parameters.get(), makeUTF8CString(bundleID).legacyCStringPointer());
 #endif
 

@@ -71,7 +71,7 @@ private:
     IPC::Connection* messageSenderConnection() const override;
     uint64_t messageSenderDestinationID() const override;
 
-    WeakPtr<GPUConnectionToWebProcess> m_connectionToWebProcess;
+    ThreadSafeWeakPtr<GPUConnectionToWebProcess> m_connectionToWebProcess;
     WebCore::ProcessIdentifier m_webProcessIdentifier;
     WCLayerTreeHostIdentifier m_identifier;
     const uint64_t m_nativeWindow;

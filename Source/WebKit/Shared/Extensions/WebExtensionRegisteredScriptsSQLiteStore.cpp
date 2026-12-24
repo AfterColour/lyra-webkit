@@ -95,7 +95,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::deleteScriptsWithIDs(const Vector
         return;
     }
 
-    queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, ids = crossThreadCopy(ids), completionHandler = WTF::move(completionHandler)]() mutable {
+    queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, ids, completionHandler = WTF::move(completionHandler)] mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis) {
             WorkQueue::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
@@ -106,7 +106,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::deleteScriptsWithIDs(const Vector
 
         String errorMessage;
         if (!protectedThis->openDatabaseIfNecessary(errorMessage, false)) {
-            WorkQueue::mainSingleton().dispatch([errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
+            WorkQueue::mainSingleton().dispatch([errorMessage, completionHandler = WTF::move(completionHandler)] mutable {
                 completionHandler(errorMessage);
             });
             return;
@@ -116,13 +116,13 @@ void WebExtensionRegisteredScriptsSQLiteStore::deleteScriptsWithIDs(const Vector
 
         DatabaseResult result = SQLiteDatabaseExecute(*(protectedThis->database()), makeString("DELETE FROM registered_scripts WHERE key in ("_s, rowFilterStringFromRowKeys(ids), ")"_s));
         if (result != SQLITE_DONE) {
-            RELEASE_LOG_ERROR(Extensions, "Failed to delete scripts for extension %s.", makeUTF8CString(protectedThis->uniqueIdentifier()));
+            RELEASE_LOG_ERROR(Extensions, "Failed to delete scripts for extension %s.", protectedThis->uniqueIdentifier());
             errorMessage = "Failed to delete scripts from registered content scripts storage."_s;
         }
 
         String deleteDatabaseErrorMessage = protectedThis->deleteDatabaseIfEmpty();
 
-        WorkQueue::mainSingleton().dispatch([deleteDatabaseErrorMessage = crossThreadCopy(deleteDatabaseErrorMessage), errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
+        WorkQueue::mainSingleton().dispatch([deleteDatabaseErrorMessage, errorMessage, completionHandler = WTF::move(completionHandler)] mutable {
             // Errors from opening the database or deleting keys take precedence over an error deleting the database.
             completionHandler(!errorMessage.isEmpty() ? errorMessage : deleteDatabaseErrorMessage);
         });
@@ -143,7 +143,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::addScripts(Vector<Ref<JSON::Objec
         return;
     }
 
-    queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, persistentScripts = crossThreadCopy(persistentScripts), completionHandler = WTF::move(completionHandler)]() mutable {
+    queue().dispatch([weakThis = ThreadSafeWeakPtr { *this }, persistentScripts, completionHandler = WTF::move(completionHandler)] mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis) {
             WorkQueue::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
@@ -154,7 +154,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::addScripts(Vector<Ref<JSON::Objec
 
         String errorMessage;
         if (!protectedThis->openDatabaseIfNecessary(errorMessage, true)) {
-            WorkQueue::mainSingleton().dispatch([errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
+            WorkQueue::mainSingleton().dispatch([errorMessage, completionHandler = WTF::move(completionHandler)] mutable {
                 completionHandler(errorMessage);
             });
             return;
@@ -165,7 +165,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::addScripts(Vector<Ref<JSON::Objec
         for (auto& [scriptID, scriptData] : borrow(persistentScripts))
             protectedThis->insertScript(scriptID, scriptData, *(protectedThis->database()), errorMessage);
 
-        WorkQueue::mainSingleton().dispatch([errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
+        WorkQueue::mainSingleton().dispatch([errorMessage, completionHandler = WTF::move(completionHandler)] mutable {
             completionHandler(errorMessage);
         });
     });
@@ -184,7 +184,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::getScripts(CompletionHandler<void
 
         String errorMessage;
         auto scripts = protectedThis->getScriptsWithErrorMessage(errorMessage);
-        WorkQueue::mainSingleton().dispatch([scripts = WTF::move(scripts), errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
+        WorkQueue::mainSingleton().dispatch([scripts = WTF::move(scripts), errorMessage, completionHandler = WTF::move(completionHandler)] mutable {
             completionHandler(scripts, errorMessage);
         });
     });
@@ -216,9 +216,9 @@ Vector<Ref<JSON::Object>> WebExtensionRegisteredScriptsSQLiteStore::getKeysAndVa
             if (RefPtr object = value->asObject())
                 results.append(*object);
             else
-                RELEASE_LOG_ERROR(Extensions, "Failed to deserialize registered content scripts for extension %s", makeUTF8CString(uniqueIdentifier()));
+                RELEASE_LOG_ERROR(Extensions, "Failed to deserialize registered content scripts for extension %s", uniqueIdentifier());
         } else
-            RELEASE_LOG_ERROR(Extensions, "Failed to parse JSON for registered content scripts for extension %s", makeUTF8CString(uniqueIdentifier()));
+            RELEASE_LOG_ERROR(Extensions, "Failed to parse JSON for registered content scripts for extension %s", uniqueIdentifier());
 
         row = rows->next();
     }
@@ -233,7 +233,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::insertScript(const String& script
 
     DatabaseResult result = SQLiteDatabaseExecute(database, "INSERT INTO registered_scripts (key, script) VALUES (?, ?)"_s, scriptID, scriptData);
     if (result != SQLITE_DONE) {
-        RELEASE_LOG_ERROR(Extensions, "Failed to insert registered content script for extension %s.", makeUTF8CString(uniqueIdentifier()));
+        RELEASE_LOG_ERROR(Extensions, "Failed to insert registered content script for extension %s.", uniqueIdentifier());
         errorMessage = "Failed to add content script."_s;
         return;
     }
@@ -253,7 +253,7 @@ DatabaseResult WebExtensionRegisteredScriptsSQLiteStore::createFreshDatabaseSche
 
     DatabaseResult result = SQLiteDatabaseExecute(*database(), "CREATE TABLE registered_scripts (key TEXT PRIMARY KEY NOT NULL, script BLOB NOT NULL)"_s);
     if (result != SQLITE_DONE)
-        RELEASE_LOG_ERROR(Extensions, "Failed to create registered_scripts database for extension %s: %s (%d)", makeUTF8CString(uniqueIdentifier()), lastErrorMessage(), result);
+        RELEASE_LOG_ERROR(Extensions, "Failed to create registered_scripts database for extension %s: %s (%d)", uniqueIdentifier(), lastErrorMessage(), result);
     return result;
 }
 
@@ -286,7 +286,7 @@ DatabaseResult WebExtensionRegisteredScriptsSQLiteStore::resetDatabaseSchema()
 
     DatabaseResult result = SQLiteDatabaseExecute(*database(), "DROP TABLE IF EXISTS registered_scripts"_s);
     if (result != SQLITE_DONE)
-        RELEASE_LOG_ERROR(Extensions, "Failed to reset registered_scripts database schema for extension %s: %s (%d)", makeUTF8CString(uniqueIdentifier()), lastErrorMessage(), result);
+        RELEASE_LOG_ERROR(Extensions, "Failed to reset registered_scripts database schema for extension %s: %s (%d)", uniqueIdentifier(), lastErrorMessage(), result);
 
     return result;
 }
@@ -308,7 +308,7 @@ URL WebExtensionRegisteredScriptsSQLiteStore::databaseURL()
         return WebExtensionSQLiteDatabase::inMemoryDatabaseURL();
 
     ASSERT(!directory().isEmpty());
-    return URL(URL { makeString(directory().string(), "/"_s) }, "RegisteredContentScripts.db"_s);
+    return URL(URL { makeString(directory().string(), "/"_s).releaseImpl() }, "RegisteredContentScripts.db"_s);
 }
 
 #endif // ENABLE(WK_WEB_EXTENSIONS)

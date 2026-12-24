@@ -115,16 +115,17 @@ static inline WidthAndGlyphOverflow nonWhitespaceContentWidth(const auto& inline
     glyphOverflow.computeBounds = true;
     auto width = TextUtil::width(inlineTextBox, fontCascade, startPosition, endPosition, { }, TextUtil::UseTrailingWhitespaceMeasuringOptimization::Yes, { }, &glyphOverflow);
 
-    auto& fontMetrics = fontCascade.metricsOfPrimaryFont();
-    glyphOverflow.top = std::max(0.f, glyphOverflow.top - fontMetrics.ascent(FontBaseline::Alphabetic));
-    glyphOverflow.bottom = std::max(0.f, glyphOverflow.bottom - fontMetrics.descent(FontBaseline::Alphabetic));
+    CheckedRef fontMetrics = fontCascade.metricsOfPrimaryFont();
+    glyphOverflow.top = std::max(0.f, glyphOverflow.top - fontMetrics->ascent(FontBaseline::Alphabetic));
+    glyphOverflow.bottom = std::max(0.f, glyphOverflow.bottom - fontMetrics->descent(FontBaseline::Alphabetic));
     return { width, std::pair<LayoutUnit, LayoutUnit> { std::clamp(glyphOverflow.top, 0_lu, 31_lu), std::clamp(glyphOverflow.bottom, 0_lu, 7_lu) } };
 }
 
-InlineItemsBuilder::InlineItemsBuilder(InlineContentCache& inlineContentCache, const ElementBox& root, const SecurityOrigin& securityOrigin)
+InlineItemsBuilder::InlineItemsBuilder(InlineContentCache& inlineContentCache, const ElementBox& root, const SecurityOrigin& securityOrigin, bool shouldNotForceLineBreakAtLineSeparator)
     : m_inlineContentCache(inlineContentCache)
     , m_root(root)
     , m_securityOrigin(securityOrigin)
+    , m_shouldNotForceLineBreakAtLineSeparator(shouldNotForceLineBreakAtLineSeparator)
 {
 }
 
@@ -187,8 +188,8 @@ void InlineItemsBuilder::build(InlineItemPosition startPosition)
 NODELETE static bool isNonReplacedInlineBlock(const Box& layoutBox)
 {
     // inline-block (InlineFlowRoot) is the inline-level block container 'white-space-trim' applies to; it already
-    // implies isAtomicInlineBox(). A replaced box or iframe may carry InlineFlowRoot display but is not a block container.
-    return layoutBox.isInlineBlockBox() && !layoutBox.isReplacedBox() && !layoutBox.isIFrame();
+    // implies isAtomicInlineBox(). A replaced box may carry InlineFlowRoot display but is not a block container.
+    return layoutBox.isInlineBlockBox() && !layoutBox.isReplacedBox();
 }
 
 NODELETE static bool isDocumentWhiteSpace(const InlineItem& item)
@@ -207,6 +208,13 @@ NODELETE static bool isPreservedWhiteSpace(const InlineItem& documentWhiteSpaceI
     // A preserved segment break is a soft line break item.
     auto* textItem = dynamicDowncast<InlineTextItem>(documentWhiteSpaceItem);
     return !textItem || InlineTextItem::shouldPreserveSpacesAndTabs(*textItem);
+}
+
+NODELETE static bool isContentful(const InlineItem& item)
+{
+    if (auto* textItem = dynamicDowncast<InlineTextItem>(item))
+        return textItem->length();
+    return item.isAtomicInlineBox() || item.isLineBreak() || item.isBlock();
 }
 
 enum class TrimDirection : bool { Forward, Backward };
@@ -259,28 +267,14 @@ static void collectWhiteSpaceToDiscardAfterEdges(const InlineItemList& inlineIte
             isTrimmingOutsideWhiteSpace |= whiteSpaceTrim.contains(discardOutside);
             continue;
         }
-        if (item.isFloat() || item.isOutOfFlow()) {
-            // Floats and out-of-flow boxes are not in-flow content; like white space collapsing they are
-            // transparent to this adjacency and neither start nor terminate a discardable white space run.
+        if (!isContentful(item))
             continue;
-        }
         // Any other item is content and ends both adjacencies. An inline-block is a block container
         // 'white-space-trim' applies to: it is content too, but it can still trim the non-preserved white
         // space past its own edge.
         discardInnerBoxesWithoutContent = 0;
         isTrimmingOutsideWhiteSpace = isNonReplacedInlineBlock(item.layoutBox()) && item.layoutBox().style().whiteSpaceTrim().contains(discardOutside);
     }
-}
-
-NODELETE static bool isIgnoredAtBlockContainerEdges(const InlineItem& item)
-{
-    // Items with no characters in them (inline box boundaries, floats, out-of-flow boxes and empty text) are
-    // neither white space nor the first or last non-white-space character, so they are ignored when finding the
-    // white space at the edges of a block container. A <wbr> counts as content for now (webkit.org/b/331492).
-    if (item.isInlineBoxStart() || item.isInlineBoxEnd() || item.isFloat() || item.isOutOfFlow())
-        return true;
-    auto* textItem = dynamicDowncast<InlineTextItem>(item);
-    return textItem && !textItem->length();
 }
 
 static bool hasSegmentBreak(const InlineItem& documentWhiteSpaceItem)
@@ -320,7 +314,7 @@ static void collectWhiteSpaceToDiscardAtBlockContainerEdges(const InlineItemList
                 lastSegmentBreakBeforeContent = firstContentIndex;
             continue;
         }
-        if (!isIgnoredAtBlockContainerEdges(item))
+        if (isContentful(item))
             break;
     }
 
@@ -342,7 +336,7 @@ static void collectWhiteSpaceToDiscardAtBlockContainerEdges(const InlineItemList
                 firstSegmentBreakAfterContent = index;
             continue;
         }
-        if (!isIgnoredAtBlockContainerEdges(item))
+        if (isContentful(item))
             break;
     }
     if (firstSegmentBreakAfterContent)
@@ -1180,7 +1174,7 @@ bool InlineItemsBuilder::buildInlineItemListForTextFromBreakingPositionsCache(co
         }
 
         auto character = text[startPosition];
-        if (character == lineSeparator || character == paragraphSeparator || (character == newlineCharacter && shouldPreserveNewline)) {
+        if (isForcedLineBreak(character, shouldPreserveNewline)) {
             inlineItemList.append(InlineSoftLineBreakItem::createSoftLineBreakItem(inlineTextBox, startPosition));
             continue;
         }
@@ -1217,6 +1211,20 @@ bool InlineItemsBuilder::buildInlineItemListForTextFromBreakingPositionsCache(co
     return true;
 }
 
+bool InlineItemsBuilder::isForcedLineBreak(char16_t character, bool shouldPreserveNewline) const
+{
+    switch (character) {
+    case lineSeparator:
+        return !m_shouldNotForceLineBreakAtLineSeparator;
+    case paragraphSeparator:
+        return true;
+    case newlineCharacter:
+        return shouldPreserveNewline;
+    default:
+        return false;
+    }
+}
+
 void InlineItemsBuilder::handleTextContent(const InlineTextBox& inlineTextBox, InlineItemList& inlineItemList, std::optional<size_t> partialContentOffset)
 {
     auto text = inlineTextBox.content();
@@ -1243,7 +1251,7 @@ void InlineItemsBuilder::handleTextContent(const InlineTextBox& inlineTextBox, I
     auto singleSpaceWidth = !deferWhitespaceMeasurement ? std::optional(std::max(0.f, TextUtil::singleSpaceWidth(fontCascade, inlineTextBox.canUseSimplifiedContentMeasuring()))) : std::nullopt;
     auto shouldPreserveSpacesAndTabs = TextUtil::shouldPreserveSpacesAndTabs(inlineTextBox);
     auto shouldPreserveNewline = TextUtil::shouldPreserveNewline(inlineTextBox);
-    auto lineBreakIteratorFactory = CachedLineBreakIteratorFactory { text, Style::toPlatform(style->usedLocale()), TextUtil::lineBreakIteratorMode(style->lineBreak()), TextUtil::contentAnalysis(style->wordBreak()) };
+    auto lineBreakIteratorFactory = CachedLineBreakIteratorFactory { text, Style::toPlatform(style->usedLocale()).impl(), TextUtil::lineBreakIteratorMode(style->lineBreak()), TextUtil::contentAnalysis(style->wordBreak()) };
     auto currentPosition = partialContentOffset.value_or(0lu);
     ASSERT(currentPosition <= contentLength);
 
@@ -1251,7 +1259,7 @@ void InlineItemsBuilder::handleTextContent(const InlineTextBox& inlineTextBox, I
         // U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR are always forced line breaks (UAX#14 class BK, CSS Text §5.1).
         // U+000A is a forced line break only when white-space preserves newlines.
         auto character = text[currentPosition];
-        if (character != lineSeparator && character != paragraphSeparator && (character != newlineCharacter || !shouldPreserveNewline))
+        if (!isForcedLineBreak(character, shouldPreserveNewline))
             return false;
         inlineItemList.append(InlineSoftLineBreakItem::createSoftLineBreakItem(inlineTextBox, currentPosition++));
         return true;

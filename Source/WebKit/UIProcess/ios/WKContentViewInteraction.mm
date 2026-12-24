@@ -182,6 +182,7 @@
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
+#import <wtf/text/CharacterProperties.h>
 #import <wtf/text/MakeString.h>
 #import <wtf/text/TextStream.h>
 
@@ -1008,6 +1009,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     _isHandlingActiveKeyEvent = NO;
     _isHandlingActivePressesEvent = NO;
     _isDeferringKeyEventsToInputMethod = NO;
+    _keyDownDefaultActionState = { };
     _usingMouseDragForSelection = NO;
 
     if (_interactionViewsContainerView) {
@@ -1339,6 +1341,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_enableInspectorNodeSearch
 {
+    if (_inspectorNodeSearchEnabled)
+        return;
+
     _inspectorNodeSearchEnabled = YES;
 
     [self _cancelInteraction];
@@ -1350,6 +1355,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_disableInspectorNodeSearch
 {
+    if (!_inspectorNodeSearchEnabled)
+        return;
+
     _inspectorNodeSearchEnabled = NO;
 
     [self _addDefaultGestureRecognizers];
@@ -4160,7 +4168,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (BOOL)shouldAllowHighlightLinkCreation
 {
     Ref page = *_page;
-    URL url { page->currentURL() };
+    URL url { page->currentURL().impl() };
     if (!url.isValid() || !url.protocolIsInHTTPFamily() || [_webView.get() _isDisplayingPDF])
         return NO;
 
@@ -5017,12 +5025,12 @@ static void selectionChangedWithTouch(WKTextInteractionWrapper *interaction, con
         return;
     }
 
-    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& rects) {
-        completionHandler(!rects.isEmpty() ? [WKAutocorrectionRects autocorrectionRectsWithFirstCGRect:rects.first() lastCGRect:rects.last()] : nil);
+    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& geometries) {
+        completionHandler(!geometries.isEmpty() ? [WKAutocorrectionRects autocorrectionRectsWithFirstCGRect:geometries.first().rect() lastCGRect:geometries.last().rect()] : nil);
     }];
 }
 
-- (void)_internalRequestTextRectsForString:(NSString *)input completion:(Function<void(const Vector<WebCore::FloatRect>&)>&&)completion
+- (void)_internalRequestTextRectsForString:(NSString *)input completion:(Function<void(const Vector<WebCore::SelectionGeometry>&)>&&)completion
 {
     if (!input.length)
         return completion({ });
@@ -5030,20 +5038,21 @@ static void selectionChangedWithTouch(WKTextInteractionWrapper *interaction, con
     protect(_page)->requestAutocorrectionData(input, [view = retainPtr(self), completion = WTF::move(completion)](const WebKit::WebAutocorrectionData& data) mutable {
         CGRect firstRect;
         CGRect lastRect;
-        auto& rects = data.textRects;
-        if (rects.isEmpty()) {
+        auto& geometries = data.textSelectionGeometries;
+        if (geometries.isEmpty()) {
             firstRect = CGRectZero;
             lastRect = CGRectZero;
         } else {
-            firstRect = rects.first();
-            lastRect = rects.last();
+            firstRect = geometries.first().rect();
+            lastRect = geometries.last().rect();
         }
 
         view->_autocorrectionData.font = data.font;
         view->_autocorrectionData.textFirstRect = firstRect;
         view->_autocorrectionData.textLastRect = lastRect;
+        view->_autocorrectionData.textSelectionGeometries = geometries;
 
-        completion(rects);
+        completion(geometries);
     });
 }
 
@@ -5237,7 +5246,7 @@ static void logTextInteraction(const char* methodName, UIGestureRecognizer *loup
     if (selectionFlags)
         selectionChangeStream << ", " << "selectionFlags=" << toSelectionFlags(*selectionFlags);
 
-    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, makeUTF8CString(selectionChangeStream.release()));
+    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, selectionChangeStream.release());
 }
 
 - (void)selectPositionAtPoint:(CGPoint)point completionHandler:(void (^)(void))completionHandler
@@ -6443,6 +6452,11 @@ static WebKit::WritingDirection coreWritingDirection(NSWritingDirection directio
     if (_isHidingKeyboard && _isChangingFocus)
         return;
 
+    if (_keyDownDefaultActionState.textToIgnoreDuringKeyEventCompletion && [aStringValue isEqualToString:_keyDownDefaultActionState.textToIgnoreDuringKeyEventCompletion]) {
+        RELEASE_LOG(KeyHandling, "Ignoring text insertion from key event completion handler, since the key event's default action was already handled");
+        return;
+    }
+
     Ref page = *_page;
     WebKit::InsertTextOptions options;
     options.processingUserGesture = _isHandlingActiveKeyEvent || _isHandlingActivePressesEvent;
@@ -7169,6 +7183,45 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     return [[UIKeyboardImpl sharedInstance] handleKeyInputMethodCommandForCurrentEvent];
 }
 
+static RetainPtr<NSString> insertedTextForKeyEvent(::WebEvent *event)
+{
+    if (event.keyboardFlags & WebEventKeyboardInputModifierFlagsChanged)
+        return nil;
+
+    if (event.modifierFlags & WebEventFlagMaskCommandKey)
+        return nil;
+
+    RetainPtr<NSString> characters = event.characters;
+    if ([characters length] != 1)
+        return nil;
+
+    switch (unichar character = [characters characterAtIndex:0]) {
+    case NSNewlineCharacter:
+    case NSCarriageReturnCharacter:
+    case NSEnterCharacter:
+        return @"\n";
+    default:
+        if (isPrivateUseAreaCharacter(character))
+            return nil;
+        return characters;
+    }
+}
+
+- (void)_invokeKeyEventCompletionHandler:(void (^)(::WebEvent *, BOOL))completionHandler forEvent:(::WebEvent *)event wasHandled:(BOOL)wasHandled
+{
+    RetainPtr<NSString> textToIgnore;
+    if (_keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction && [insertedTextForKeyEvent(event) isEqualToString:_keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction])
+        textToIgnore = _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction;
+
+    {
+        SetForScope ignoreTextInsertionScope { _keyDownDefaultActionState.textToIgnoreDuringKeyEventCompletion, textToIgnore };
+        completionHandler(event, wasHandled);
+    }
+
+    if (textToIgnore && event.type == WebEventKeyUp)
+        _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = nil;
+}
+
 - (void)_internalHandleKeyWebEvent:(::WebEvent *)event withCompletionHandler:(void (^)(::WebEvent *event, BOOL wasHandled))completionHandler
 {
     if (!isUIThread()) {
@@ -7203,17 +7256,26 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     [self _handleDOMPasteRequestWithResult:WebCore::DOMPasteAccessResponse::DeniedForGesture];
 
     using HandledByInputMethod = WebKit::NativeWebKeyboardEvent::HandledByInputMethod;
+    bool isKeyDown = event.type == WebEventKeyDown;
     if ([self _deferKeyEventToInputMethodEditing:event]) {
-        completionHandler(event, YES);
+        if (isKeyDown) {
+            _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = nil;
+            _keyDownDefaultActionState.keyDownDeferredToInputMethod = event;
+        }
+        [self _invokeKeyEventCompletionHandler:completionHandler forEvent:event wasHandled:YES];
         _isDeferringKeyEventsToInputMethod = YES;
         protect(_page)->handleKeyboardEvent(WebKit::NativeWebKeyboardEvent::create(event, HandledByInputMethod::Yes));
         return;
     }
 
-    if (protect(_page)->handleKeyboardEvent(WebKit::NativeWebKeyboardEvent::create(event, HandledByInputMethod::No)))
+    if (protect(_page)->handleKeyboardEvent(WebKit::NativeWebKeyboardEvent::create(event, HandledByInputMethod::No))) {
         _keyWebEventHandlers.append({ event, makeBlockPtr(completionHandler) });
-    else
-        completionHandler(event, NO);
+        return;
+    }
+
+    if (isKeyDown)
+        _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = nil;
+    [self _invokeKeyEventCompletionHandler:completionHandler forEvent:event wasHandled:NO];
 }
 
 - (void)_didHandleKeyEvent:(::WebEvent *)event eventWasHandled:(BOOL)eventWasHandled
@@ -7226,6 +7288,13 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
 
     if (event.type == WebEventKeyUp)
         _isHandlingActiveKeyEvent = NO;
+
+    if (event.type == WebEventKeyDown) {
+        bool defaultActionWasHandled = eventWasHandled && _keyDownDefaultActionState.keyDownWithInterpretedCharacter != event && _keyDownDefaultActionState.keyDownDeferredToInputMethod != event;
+        _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = defaultActionWasHandled ? insertedTextForKeyEvent(event) : nil;
+        _keyDownDefaultActionState.keyDownWithInterpretedCharacter = nil;
+        _keyDownDefaultActionState.keyDownDeferredToInputMethod = nil;
+    }
 
     auto indexOfHandlerToCall = _keyWebEventHandlers.findIf([event](auto& entry) {
         return entry.event == event;
@@ -7241,7 +7310,7 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     }
 
     _keyWebEventHandlers.removeAt(indexOfHandlerToCall);
-    handler(event, eventWasHandled);
+    [self _invokeKeyEventCompletionHandler:handler.get() forEvent:event wasHandled:eventWasHandled];
 }
 
 - (BOOL)_interpretKeyEvent:(::WebEvent *)event withContext:(WebKit::KeyEventInterpretationContext&&)context
@@ -7249,6 +7318,8 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     SetForScope interpretKeyEventScope { _isInterpretingKeyEvent, YES };
 
     BOOL isCharEvent = context.isCharEvent;
+    if (isCharEvent && event.type == WebEventKeyDown)
+        _keyDownDefaultActionState.keyDownWithInterpretedCharacter = event;
 
     RetainPtr scrollView = [self _scrollViewForScrollingNodeID:context.scrollingNode];
     RetainPtr keyboardScrollingAnimator = _keyboardScrollingAnimator;
@@ -9139,7 +9210,7 @@ static String fallbackLabelTextForUnlabeledInputFieldInZoomedFormControls(WebCor
 {
     if (!_page)
         return nil;
-    return URL { protect(_page)->currentURL() }.createNSURL().autorelease();
+    return URL { protect(_page)->currentURL().impl() }.createNSURL().autorelease();
 }
 
 - (BOOL)actionSheetAssistant:(WKActionSheetAssistant *)assistant showCustomSheetForElement:(_WKActivatedElementInfo *)element
@@ -9735,9 +9806,7 @@ static WebCore::DataOwnerType coreDataOwnerType(_UIDataOwner platformType)
             completionHandler(nil);
             return;
         }
-        WebCore::ElementContext placeholderToUse { *placeholder };
-        placeholderToUse.boundingRect = [strongSelf convertRect:placeholderToUse.boundingRect fromView:[strongSelf webView]];
-        completionHandler(adoptNS([[WKTextPlaceholder alloc] initWithElementContext:placeholderToUse]).get());
+        completionHandler(adoptNS([[WKTextPlaceholder alloc] initWithElementContext:*placeholder]).get());
     });
 }
 
@@ -11553,22 +11622,21 @@ static BOOL shouldUseMachineReadableCodeMenuFromImageAnalysisResult(VKCImageAnal
         if (!wasReplaced)
             return completionHandler(@[ ]);
 
-        auto& data = view->_autocorrectionData;
-        RetainPtr firstSelectionRect = [WKUITextSelectionRect selectionRectWithCGRect:data.textFirstRect];
-        if (CGRectEqualToRect(data.textFirstRect, data.textLastRect))
-            return completionHandler(@[ firstSelectionRect.get() ]);
+        auto& geometries = view->_autocorrectionData.textSelectionGeometries;
+        if (geometries.isEmpty())
+            return completionHandler(@[ ]);
 
-        completionHandler(@[ firstSelectionRect.get(), [WKUITextSelectionRect selectionRectWithCGRect:data.textLastRect] ]);
+        if (geometries.first().rect() == geometries.last().rect())
+            return completionHandler([view _textSelectionRects: { geometries.first() }]);
+
+        completionHandler([view _textSelectionRects: { geometries.first(), geometries.last() }]);
     }];
 }
 
 - (void)requestTextRectsForString:(NSString *)input withCompletionHandler:(void (^)(NSArray<UITextSelectionRect *> *rects))completionHandler
 {
-    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& rects) mutable {
-        auto selectionRects = createNSArray(rects, [](auto& rect) {
-            return [WKUITextSelectionRect selectionRectWithCGRect:rect];
-        });
-        completionHandler(selectionRects.get());
+    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& geometries) mutable {
+        completionHandler([view _textSelectionRects:geometries]);
     }];
 }
 
@@ -12526,6 +12594,12 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
     if ([userInterfaceItem isEqualToString:@"selectMenu"]) {
         if (auto *menuItemTitles = [self.selectControl menuItemTitles])
             return @{ userInterfaceItem: menuItemTitles };
+        return @{ userInterfaceItem: @[] };
+    }
+
+    if ([userInterfaceItem isEqualToString:@"selectMenuAccessibilityLabels"]) {
+        if (auto *menuItemAccessibilityLabels = [self.selectControl menuItemAccessibilityLabels])
+            return @{ userInterfaceItem: menuItemAccessibilityLabels };
         return @{ userInterfaceItem: @[] };
     }
 

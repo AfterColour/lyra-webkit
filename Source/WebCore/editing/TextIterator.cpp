@@ -220,7 +220,7 @@ static inline bool fullyClipsContents(const Node& node, TextIteratorBehaviors be
         return element && !element->hasDisplayContents();
     }
     CheckedPtr box = dynamicDowncast<RenderBox>(*renderer);
-    if (!box || !box->hasNonVisibleOverflow())
+    if (!box || !box->hasNonVisibleOverflow() || box->isRenderSVGRoot())
         return false;
 
     // Quirk to keep copy/paste in the CodeMirror editor version used in Jenkins working.
@@ -534,6 +534,8 @@ void TextIterator::advance()
                 m_handledChildren = !hasDisplayContents(*m_currentNode) && !renderer;
             } else {
                 if (isConsideredSkippedContent(dynamicDowncast<RenderBox>(renderer.get()), m_behaviors))
+                    m_handledChildren = true;
+                else if (m_behaviors.contains(TextIteratorBehavior::EmitsNewlinesPerInnerTextSpec) && renderer->isRenderOrLegacyRenderSVGHiddenContainer())
                     m_handledChildren = true;
                 else if (renderer->isRenderText() && m_currentNode->isTextNode())
                     m_handledNode = handleTextNode();

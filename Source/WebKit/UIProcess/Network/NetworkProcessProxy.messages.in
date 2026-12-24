@@ -132,6 +132,10 @@ messages -> NetworkProcessProxy WantsDispatchMessage {
     OpenLocalFileForReading(WebKit::WebPageProxyIdentifier webPageProxyID, String path) -> (WTF::Win32Handle file)
     FindIssuersOfServerCertificate(WebCore::CertificateInfo serverCertificate) -> (WebCore::CertificateInfo issuers)
 #endif
+
+#if HAVE(SECURITY_OVERRIDES)
+    SetSecurityOverrides(HashMap<String, String> overrides)
+#endif
 }
 
 }

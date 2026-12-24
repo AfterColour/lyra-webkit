@@ -34,6 +34,7 @@
 #include "CaptionUserPreferences.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
+#include "CommonAtomStrings.h"
 #include "ContextMenu.h"
 #include "ContextMenuController.h"
 #include "ContextMenuItem.h"
@@ -92,25 +93,19 @@ namespace WebCore {
 
 const AtomString& MediaControlsHost::automaticKeyword()
 {
-    static MainThreadNeverDestroyed<const AtomString> automatic("automatic"_s);
+    static NeverDestroyed<const AtomString> automatic("automatic"_s);
     return automatic;
 }
 
 const AtomString& MediaControlsHost::forcedOnlyKeyword()
 {
-    static MainThreadNeverDestroyed<const AtomString> forcedOnly("forced-only"_s);
+    static NeverDestroyed<const AtomString> forcedOnly("forced-only"_s);
     return forcedOnly;
 }
 
 static const AtomString& alwaysOnKeyword()
 {
-    static MainThreadNeverDestroyed<const AtomString> alwaysOn("always-on"_s);
-    return alwaysOn;
-}
-
-static const AtomString& manualKeyword()
-{
-    static MainThreadNeverDestroyed<const AtomString> alwaysOn("manual"_s);
+    static NeverDestroyed<const AtomString> alwaysOn("always-on"_s);
     return alwaysOn;
 }
 
@@ -159,7 +154,7 @@ String MediaControlsHost::layoutTraitsClassName() const
 
 const AtomString& MediaControlsHost::mediaControlsContainerClassName() const
 {
-    static MainThreadNeverDestroyed<const AtomString> className("media-controls-container"_s);
+    static NeverDestroyed<const AtomString> className("media-controls-container"_s);
     return className;
 }
 
@@ -224,7 +219,7 @@ AtomString MediaControlsHost::captionDisplayMode() const
     case CaptionUserPreferences::CaptionDisplayMode::AlwaysOn:
         return alwaysOnKeyword();
     case CaptionUserPreferences::CaptionDisplayMode::Manual:
-        return manualKeyword();
+        return manualAtom();
     default:
         ASSERT_NOT_REACHED();
         return emptyAtom();
@@ -613,7 +608,7 @@ public:
         if (!page)
             return;
 
-        page->contextMenuController().showContextMenu(event, m_contextMenuProvider);
+        protect(page->contextMenuController())->showContextMenu(event, m_contextMenuProvider);
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
@@ -913,7 +908,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
             },
 #endif // ENABLE(VIDEO_PRESENTATION_MODE)
             [&] (Ref<AudioTrack>& selectedAudioTrack) {
-                for (auto& track : idMap.values()) {
+                for (auto& track : borrow(idMap).values()) {
                     if (auto* audioTrack = std::get_if<Ref<AudioTrack>>(&track))
                         (*audioTrack)->setEnabled(*audioTrack == selectedAudioTrack);
                 }
@@ -922,7 +917,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
                 protectedThis->savePreviouslySelectedTextTrackIfNecessary();
                 if (selectedTextTrack.ptr() != &TextTrack::captionMenuOnItemSingleton()
                     && selectedTextTrack.ptr() != &TextTrack::captionMenuOffItemSingleton()) {
-                    for (auto& track : idMap.values()) {
+                    for (auto& track : borrow(idMap).values()) {
                         if (auto* textTrack = std::get_if<Ref<TextTrack>>(&track))
                             (*textTrack)->setMode(TextTrack::Mode::Disabled);
                     }
@@ -973,7 +968,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
     page->chrome().client().showMediaControlsContextMenu(contextMenuAnchorRect(target), WTF::move(items), mediaElement.get(), WTF::move(handleItemSelected));
 #elif ENABLE(CONTEXT_MENUS) && USE(ACCESSIBILITY_CONTEXT_MENUS)
     target.addEventListener(eventNames().contextmenuEvent, MediaControlsContextMenuEventListener::create(MediaControlsContextMenuProvider::create(mediaElement->identifier(), WTF::move(items), WTF::move(handleItemSelected))), { { /*capture */ true }, /* passive */ std::nullopt, /* once */ true, nullptr, false });
-    page->contextMenuController().showContextMenuAt(*protect(target.document().frame()), target.boundsInRootViewSpace().center());
+    protect(page->contextMenuController())->showContextMenuAt(*protect(target.document().frame()), target.boundsInRootViewSpace().center());
 #endif
 
     return true;

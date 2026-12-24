@@ -502,9 +502,9 @@ void JSFinalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN_WITH_MODIFIER(JS_EXPORT_PRIVATE, JSFinalObject);
 
-String JSObject::calculatedClassName(JSObject* object)
+RefPtr<StringImpl> JSObject::calculatedClassName(JSObject* object)
 {
-    String constructorFunctionName;
+    RefPtr<StringImpl> constructorFunctionName;
     auto* globalObject = object->realmMayBeNull();
     if (!globalObject)
         return object->structure()->classInfoForCells()->className;
@@ -519,20 +519,20 @@ String JSObject::calculatedClassName(JSObject* object)
         if (slot.isValue()) {
             if (JSObject* ctorObject = dynamicDowncast<JSObject>(slot.getValue(globalObject, Identifiers::constructorAtom()))) {
                 if (JSFunction* constructorFunction = dynamicDowncast<JSFunction>(ctorObject))
-                    constructorFunctionName = constructorFunction->calculatedDisplayName(vm);
+                    constructorFunctionName = constructorFunction->calculatedDisplayName(vm).impl();
                 else if (InternalFunction* constructorFunction = dynamicDowncast<InternalFunction>(ctorObject))
-                    constructorFunctionName = constructorFunction->calculatedDisplayName(vm);
+                    constructorFunctionName = constructorFunction->calculatedDisplayName(vm).releaseImpl();
             }
         }
     }
 
-    EXCEPTION_ASSERT(!scope.exception() || constructorFunctionName.isNull());
+    EXCEPTION_ASSERT(!scope.exception() || !constructorFunctionName);
     if (scope.exception()) [[unlikely]]
         scope.clearException();
 
     // Get the display name of obj.__proto__.constructor.
     // This is useful to get `Foo` for a `new Foo` object.
-    if (constructorFunctionName.isNull()) {
+    if (!constructorFunctionName) {
         if (!object->structure()->typeInfo().overridesGetPrototype()) [[likely]] {
             JSValue protoValue = object->getPrototypeDirect();
             if (protoValue.isObject()) {
@@ -543,9 +543,9 @@ String JSObject::calculatedClassName(JSObject* object)
                     if (slot.isValue()) {
                         if (JSObject* ctorObject = dynamicDowncast<JSObject>(slot.getValue(globalObject, Identifiers::constructorAtom()))) {
                             if (JSFunction* constructorFunction = dynamicDowncast<JSFunction>(ctorObject))
-                                constructorFunctionName = constructorFunction->calculatedDisplayName(vm);
+                                constructorFunctionName = constructorFunction->calculatedDisplayName(vm).impl();
                             else if (InternalFunction* constructorFunction = dynamicDowncast<InternalFunction>(ctorObject))
-                                constructorFunctionName = constructorFunction->calculatedDisplayName(vm);
+                                constructorFunctionName = constructorFunction->calculatedDisplayName(vm).releaseImpl();
                         }
                     }
                 }
@@ -553,11 +553,11 @@ String JSObject::calculatedClassName(JSObject* object)
         }
     }
 
-    EXCEPTION_ASSERT(!scope.exception() || constructorFunctionName.isNull());
+    EXCEPTION_ASSERT(!scope.exception() || !constructorFunctionName);
     if (scope.exception()) [[unlikely]]
         scope.clearException();
 
-    if (constructorFunctionName.isNull() || constructorFunctionName == "Object"_s) {
+    if (!constructorFunctionName || equal(constructorFunctionName, "Object"_s)) {
         PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
         if (object->getPropertySlot(globalObject, Identifiers::toStringTagSymbol(), slot)) {
             EXCEPTION_ASSERT(!scope.exception());
@@ -567,7 +567,7 @@ String JSObject::calculatedClassName(JSObject* object)
                     auto tag = asString(value)->value(globalObject);
                     if (scope.exception()) [[unlikely]]
                         scope.clearException();
-                    return tag;
+                    return RefPtr<StringImpl> { tag };
                 }
             }
         }
@@ -575,11 +575,11 @@ String JSObject::calculatedClassName(JSObject* object)
         if (scope.exception()) [[unlikely]]
             scope.clearException();
 
-        String classInfoName = object->classInfo()->className;
-        if (!classInfoName.isNull())
+        RefPtr<StringImpl> classInfoName = object->classInfo()->className;
+        if (classInfoName)
             return classInfoName;
 
-        if (constructorFunctionName.isNull())
+        if (!constructorFunctionName)
             return "Object"_s;
     }
 
@@ -610,7 +610,7 @@ bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* g
         
         JSValue value = butterfly->contiguous().at(thisObject, i).get();
         if (value) {
-            slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), value);
+            slot.setValue(thisObject, thisObject->vectorElementAttributes(), value);
             return true;
         }
         
@@ -624,7 +624,7 @@ bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* g
         
         double value = butterfly->contiguousDouble().at(thisObject, i);
         if (value == value) {
-            slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), JSValue(JSValue::EncodeAsDouble, value));
+            slot.setValue(thisObject, thisObject->vectorElementAttributes(), JSValue(JSValue::EncodeAsDouble, value));
             return true;
         }
         
@@ -1072,6 +1072,11 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
     if (propertyName > MAX_ARRAY_INDEX) {
         PutPropertySlot slot(cell, shouldThrow);
         return thisObject->methodTable()->put(thisObject, globalObject, Identifier::from(vm, propertyName), value, slot);
+    }
+
+    if (thisObject->hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
     }
 
     thisObject->ensureWritable(vm);
@@ -1854,6 +1859,13 @@ void JSObject::convertFromCopyOnWrite(VM& vm)
     ASSERT(isCopyOnWrite(indexingMode()));
     ASSERT(structure()->indexingMode() == indexingMode());
 
+    // A frozen array that still gets here, through a define-style write or a write to an object that
+    // inherits from it, goes back to the representation that records each element as read-only.
+    if (!structure()->isStructureExtensible()) [[unlikely]] {
+        convertFrozenCopyOnWriteToArrayStorage(vm);
+        return;
+    }
+
     const bool hasIndexingHeader = true;
     Butterfly* oldButterfly = this->butterfly();
     size_t propertyCapacity = 0;
@@ -1879,6 +1891,13 @@ void JSObject::convertFromCopyOnWrite(VM& vm)
     })();
     StructureID oldStructureID = structureID();
     Structure* oldStructure = oldStructureID.decode();
+    if (oldStructure->transitionWatchpointSetHasBeenInvalidated()) {
+        // An invalidated watchpoint set has nothing left to fire, so there is nothing to defer.
+        Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, nullptr);
+        nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
+        setStructure(vm, newStructure);
+        return;
+    }
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, &deferred);
@@ -1914,6 +1933,9 @@ ContiguousJSValues JSObject::tryMakeWritableInt32Slow(VM& vm)
     ASSERT(inherits(info()));
 
     if (isCopyOnWrite(indexingMode())) {
+        // A frozen array keeps its elements; the DFG exits instead of converting it.
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return ContiguousJSValues();
         if (leastUpperBoundOfIndexingTypes(indexingType() & IndexingShapeMask, Int32Shape) == Int32Shape) {
             ASSERT(hasInt32(indexingMode()));
             convertFromCopyOnWrite(vm);
@@ -1951,6 +1973,9 @@ ContiguousDoubles JSObject::tryMakeWritableDoubleSlow(VM& vm)
     ASSERT(inherits(info()));
 
     if (isCopyOnWrite(indexingMode())) {
+        // A frozen array keeps its elements; the DFG exits instead of converting it.
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return ContiguousDoubles();
         if (leastUpperBoundOfIndexingTypes(indexingType() & IndexingShapeMask, DoubleShape) == DoubleShape) {
             convertFromCopyOnWrite(vm);
             if (hasDouble(indexingMode()))
@@ -1990,6 +2015,9 @@ ContiguousJSValues JSObject::tryMakeWritableContiguousSlow(VM& vm)
     ASSERT(inherits(info()));
 
     if (isCopyOnWrite(indexingMode())) {
+        // A frozen array keeps its elements; the DFG exits instead of converting it.
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return ContiguousJSValues();
         if (leastUpperBoundOfIndexingTypes(indexingType() & IndexingShapeMask, ContiguousShape) == ContiguousShape) {
             convertFromCopyOnWrite(vm);
             if (hasContiguous(indexingMode()))
@@ -2034,6 +2062,8 @@ ArrayStorage* JSObject::ensureArrayStorageSlow(VM& vm)
         return nullptr;
 
     ensureWritable(vm);
+    if (hasAnyArrayStorage(indexingType())) [[unlikely]]
+        return arrayStorage();
 
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -2103,6 +2133,8 @@ ArrayStorage* JSObject::ensureArrayStorageExistsAndEnterDictionaryIndexingMode(V
 void JSObject::switchToSlowPutArrayStorage(VM& vm)
 {
     ensureWritable(vm);
+    if (hasSlowPutArrayStorage(indexingType())) [[unlikely]]
+        return;
 
     switch (indexingType()) {
     case ArrayClass:
@@ -2194,6 +2226,10 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
 
         return typeError(globalObject, scope, shouldThrowIfCantSet, "Cannot set prototype of immutable prototype object"_s);
     }
+
+    // Scope objects are internal and must never be observable by scripts, and their prototype chains
+    // must stay empty because scope lookups assume every hit is an own property.
+    RELEASE_ASSERT(isGlobalObject() || !inherits<JSScope>());
 
     ASSERT(JSValue(this).toThis(globalObject, ECMAMode::sloppy()) == this);
 
@@ -2470,6 +2506,8 @@ bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject,
         Butterfly* butterfly = thisObject->butterfly();
         if (i >= butterfly->vectorLength())
             return true;
+        if (thisObject->hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return false;
         thisObject->convertFromCopyOnWrite(vm);
         [[fallthrough]];
     }
@@ -2487,6 +2525,8 @@ bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject,
         Butterfly* butterfly = thisObject->butterfly();
         if (i >= butterfly->vectorLength())
             return true;
+        if (thisObject->hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return false;
         thisObject->convertFromCopyOnWrite(vm);
         [[fallthrough]];
     }
@@ -2930,6 +2970,8 @@ void JSObject::freeze(VM& vm)
     if (isFrozen(vm))
         return;
     materializeLazyOwnProperties(vm);
+    if (tryFreezeWithCopyOnWrite(vm))
+        return;
     if (ArrayStorage* storage = enterDictionaryIndexingMode(vm)) {
         SparseArrayValueMap* map = storage->m_sparseMap.get();
         map->freeze();
@@ -2945,6 +2987,94 @@ void JSObject::freeze(VM& vm)
         if (mayBePrototype()) [[unlikely]]
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change);
     }
+}
+
+bool JSObject::tryFreezeWithCopyOnWrite(VM& vm)
+{
+    Structure* oldStructure = structure();
+    if (!oldStructure->canFreezeToCopyOnWrite())
+        return false;
+
+    IndexingType oldMode = indexingMode();
+    unsigned length = hasIndexedProperties(oldMode) ? butterfly()->publicLength() : 0;
+    JSCellButterfly* cellButterfly = nullptr;
+    if (!isCopyOnWrite(oldMode)) {
+        // Copy-on-write arrays never have holes, and code that reuses their butterfly relies on it.
+        Butterfly* butterfly = this->butterfly();
+        switch (oldMode & IndexingShapeMask) {
+        case Int32Shape:
+        case ContiguousShape:
+            if (containsHole(butterfly->contiguous().data(), length))
+                return false;
+            break;
+        case DoubleShape:
+            if (containsHole(butterfly->contiguousDouble().data(), length))
+                return false;
+            break;
+        default:
+            if (length)
+                return false;
+            break;
+        }
+
+        IndexingType cellButterflyMode = copyOnWriteIndexingModeForFrozenArray(oldMode) & IndexingModeMask;
+        cellButterfly = JSCellButterfly::tryCreate(vm, cellButterflyMode, length);
+        if (!cellButterfly)
+            return false;
+        if (length) {
+            Butterfly* destination = cellButterfly->toButterfly();
+            if (hasDouble(cellButterflyMode))
+                memcpySpan(unsafeMakeSpan(destination->contiguousDouble().data(), length), unsafeMakeSpan(butterfly->contiguousDouble().data(), length));
+            else if (hasInt32(cellButterflyMode))
+                memcpySpan(unsafeMakeSpan(destination->contiguous().data(), length), unsafeMakeSpan(butterfly->contiguous().data(), length));
+            else {
+                // The cell butterfly is already visible to the concurrent collector.
+                gcSafeMemcpy(destination->contiguous().data(), butterfly->contiguous().data(), length * sizeof(JSValue));
+                vm.writeBarrier(cellButterfly);
+            }
+        }
+    }
+
+    {
+        StructureID oldStructureID = structureID();
+        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+        Structure* newStructure = Structure::freezeTransition(vm, oldStructure, &deferred);
+        ASSERT(isCopyOnWrite(newStructure->indexingMode()));
+        if (cellButterfly) {
+            WTF::storeStoreFence();
+            nukeStructureAndSetButterfly(vm, oldStructureID, cellButterfly->toButterfly());
+        }
+        setStructure(vm, newStructure);
+    }
+
+    // Read-only elements must stop assignments through objects that inherit from this array.
+    if (length)
+        notifyPresenceOfIndexedAccessors(vm);
+    if (mayBePrototype()) [[unlikely]]
+        vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change);
+    return true;
+}
+
+void JSObject::convertFrozenCopyOnWriteToArrayStorage(VM& vm)
+{
+    ArrayStorage* storage = nullptr;
+    switch (indexingType()) {
+    case ArrayWithInt32:
+        storage = convertInt32ToArrayStorage(vm);
+        break;
+    case ArrayWithDouble:
+        storage = convertDoubleToArrayStorage(vm);
+        break;
+    case ArrayWithContiguous:
+        storage = convertContiguousToArrayStorage(vm);
+        break;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+    storage = enterDictionaryIndexingModeWhenArrayStorageAlreadyExists(vm, storage);
+    SparseArrayValueMap* map = storage->m_sparseMap.get();
+    map->freeze();
+    map->setLengthIsReadOnly();
 }
 
 bool JSObject::isSealedWithArrayStorage(VM& vm)
@@ -3094,6 +3224,13 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ASSERT(index <= MAX_ARRAY_INDEX);
+
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        // Nothing about a frozen array can change, so a define that passes validation has nothing to apply.
+        JSValue value = tryGetIndexQuickly(index);
+        PropertyDescriptor current(value, vectorElementAttributes());
+        RELEASE_AND_RETURN(scope, validateAndApplyPropertyDescriptor(globalObject, nullptr, Identifier::from(vm, index), false, descriptor, !!value, current, throwException));
+    }
 
     ensureWritable(vm);
 
@@ -3252,7 +3389,12 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
         // allows a prototype to intercept a put if (a) the prototype declares the property
         // we're after rather than intercepting it via an override of JSObject::put(), and
         // (b) that property is declared as ReadOnly or Accessor.
-        
+
+        if (current->hasFrozenCopyOnWriteButterfly() && i < current->butterfly()->publicLength()) [[unlikely]] {
+            putResult = typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return true;
+        }
+
         ArrayStorage* storage = current->arrayStorageOrNull();
         if (storage && storage->m_sparseMap) {
             SparseArrayValueMap::iterator iter = storage->m_sparseMap->find(i);
@@ -3901,6 +4043,7 @@ bool JSObject::increaseVectorLength(VM& vm, unsigned newLength)
 
 bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
 {
+    RELEASE_ASSERT(!hasFrozenCopyOnWriteButterfly());
     if (isCopyOnWrite(indexingMode())) {
         convertFromCopyOnWrite(vm);
         if (this->butterfly()->vectorLength() >= length)
@@ -4253,7 +4396,7 @@ uint32_t JSObject::getEnumerableLength()
 
 // Implements GetMethod(O, P) in section 7.3.9 of the spec.
 // http://www.ecma-international.org/ecma-262/6.0/index.html#sec-getmethod
-JSValue JSObject::getMethod(JSGlobalObject* globalObject, CallData& callData, const Identifier& ident, const String& errorMessage)
+JSValue JSObject::getMethod(JSGlobalObject* globalObject, CallData& callData, const Identifier& ident, StringImpl* errorMessage)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

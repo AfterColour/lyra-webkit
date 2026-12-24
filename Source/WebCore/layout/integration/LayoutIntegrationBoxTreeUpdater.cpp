@@ -30,6 +30,7 @@
 #include "FontCascadeInlines.h"
 #include "FontSelector.h"
 #include "FormattingContextBoxIterator.h"
+#include "HTMLInputElement.h"
 #include "LayoutElementBox.h"
 #include "RenderBlock.h"
 #include "RenderBlockFlow.h"
@@ -55,6 +56,22 @@ namespace LayoutIntegration {
 
 namespace BoxTreeUpdater {
 
+// FFC keeps no data on its boxes, so only IFC and GFC content counts.
+static bool participatesInParentFormattingContext(const RenderBlock& root)
+{
+    CheckedPtr parent = root.parent();
+    if (!parent || Layout::isExcludedFromLayoutBoxNavigation(root))
+        return false;
+    if (!parent->childrenInline())
+        return parent->layoutBox().isGridIntegrationRoot();
+    while (parent->isInlineBox()) {
+        parent = parent->parent();
+        if (!parent)
+            return false;
+    }
+    return parent->layoutBox().isInlineIntegrationRoot();
+}
+
 void tearDown(RenderBlock& rootRenderer)
 {
     if (rootRenderer.renderTreeBeingDestroyed())
@@ -71,14 +88,14 @@ void tearDown(RenderBlock& rootRenderer)
             textRenderer->updateLayoutBoxContentIfNeeded();
     }
 
-    if (!isInLiveFormattingContext(rootRenderer))
+    if (!participatesInParentFormattingContext(rootRenderer))
         rootLayoutBox->clearFormattingContextData();
 }
 
 static bool canUseSimplifiedMeasuring(const RenderText& renderer, StringView content)
 {
     CheckedRef style = renderer.style();
-    return Layout::TextUtil::canUseSimplifiedTextMeasuring(content, style->fontCascade(), style->collapseWhiteSpace(), protect(&renderer.firstLineStyle()));
+    return Layout::TextUtil::canUseSimplifiedTextMeasuring(content, style->fontCascade(), protect(&renderer.firstLineStyle()));
 }
 
 static bool synthesizesGlyph(const RenderText& textRenderer)
@@ -89,7 +106,7 @@ static bool synthesizesGlyph(const RenderText& textRenderer)
     // The marker is this text's parent: the inline box of an inside marker, or the block of an outside one.
     for (CheckedPtr marker = textRenderer.parent(); marker; marker = marker->parent()) {
         if (marker->style().isListMarkerStyle())
-            return listMarkerSynthesizesGlyph(protect(marker->style()), protect(marker->document()));
+            return listMarkerSynthesizesGlyph(protect(marker->style()), marker->pageSettings());
         if (!marker->isAnonymous())
             return false;
     }
@@ -121,8 +138,7 @@ static std::unique_ptr<Layout::InlineTextBox::CombinedText> computeCombinedText(
             return font.widthOfSpaceString();
         auto run = RenderBlock::constructTextRun(content, style);
         run.setCharacterScanForCodePath(!textRenderer.canUseSimpleFontCodePath());
-        run.setTabSize(!style->collapseWhiteSpace(), Style::toPlatform(style->tabSize(), style->usedZoomForLength()));
-        return font.width(run, nullptr, &glyphOverflow);
+        return font.width(run, &glyphOverflow);
     };
     auto combinedText = [&](FontCascade&& font, float width) {
         return makeUnique<Layout::InlineTextBox::CombinedText>(Layout::InlineTextBox::CombinedText { WTF::move(font), width, glyphOverflow.top, glyphOverflow.bottom });
@@ -217,7 +233,7 @@ Layout::Box::ElementAttributes elementAttributes(const RenderObject& renderer)
     auto nodeType = [&] {
         if (renderer.isRenderReplaced())
             return renderer.isRenderImage() && !renderer.isRenderMedia() ? Layout::Box::NodeType::Image : Layout::Box::NodeType::ReplacedElement;
-        if (renderer.isRenderButton() || renderer.isRenderMenuList() || renderer.isRenderTextControlInnerContainer() || renderer.isRenderSlider() || renderer.isRenderSliderContainer())
+        if (renderer.isRenderTextControlInnerContainer() || renderer.isRenderSlider() || renderer.isRenderSliderContainer())
             return Layout::Box::NodeType::ImplicitFlexBox;
         if (renderer.isRenderLineBreak())
             return renderer.isWBR() ? Layout::Box::NodeType::WordBreakOpportunity : Layout::Box::NodeType::LineBreak;
@@ -227,7 +243,19 @@ Layout::Box::ElementAttributes elementAttributes(const RenderObject& renderer)
             return Layout::Box::NodeType::InlineBox;
         return Layout::Box::NodeType::GenericElement;
     }();
-    return { nodeType, renderer.isAnonymous() ? Layout::Box::IsAnonymous::Yes : Layout::Box::IsAnonymous::No };
+    auto formControlKind = [&] {
+        RefPtr input = dynamicDowncast<HTMLInputElement>(renderer.node());
+        if (!input)
+            return Layout::Box::FormControlKind::None;
+        if (input->isSubmitButton())
+            return Layout::Box::FormControlKind::SubmitInput;
+        if (input->isDateField() || input->isDateTimeLocalField() || input->isMonthField() || input->isTimeField() || input->isWeekField())
+            return Layout::Box::FormControlKind::DateOrTimeInput;
+        if (input->isTextField() && !input->isSearchField())
+            return Layout::Box::FormControlKind::TextField;
+        return Layout::Box::FormControlKind::None;
+    }();
+    return { nodeType, renderer.isAnonymous() ? Layout::Box::IsAnonymous::Yes : Layout::Box::IsAnonymous::No, formControlKind };
 }
 
 void updateFirstLineStyleState(RenderElement& renderer)

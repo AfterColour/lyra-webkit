@@ -92,7 +92,7 @@ static void expectPrepareError(const String& wgsl, const String& errorMessage)
     auto maybePrepareResult = prepare(successfulCheck);
     EXPECT_TRUE(std::holds_alternative<WGSL::Error>(maybePrepareResult));
     auto error = std::get<WGSL::Error>(maybePrepareResult);
-    EXPECT_EQ(error.message(), errorMessage);
+    EXPECT_EQ(String { error.message() }, errorMessage);
 }
 
 static void expectGenerateError(const String& wgsl, const String& errorMessage)
@@ -109,7 +109,7 @@ static void expectGenerateError(const String& wgsl, const String& errorMessage)
     EXPECT_TRUE(std::holds_alternative<WGSL::Error>(generationResult));
 
     auto error = std::get<WGSL::Error>(generationResult);
-    EXPECT_EQ(error.message(), errorMessage);
+    EXPECT_EQ(String { error.message() }, errorMessage);
 }
 
 static void expectNoGenerateError(const String& wgsl)
@@ -524,6 +524,23 @@ TEST_F(WGSLMetalCompilationTests, HexDoubleUChar)
 TEST_F(WGSLMetalCompilationTests, If)
 {
     testCompilation(file("if.wgsl"_s));
+}
+
+TEST_F(WGSLMetalCompilationTests, Int32Minimum)
+{
+    // max() and select() have both int and long overloads in MSL, so these calls compile only if
+    // the minimum i32 value is written as an int expression.
+    testCompilation(
+        "override o: i32 = -2147483648;"
+        "@group(0) @binding(0) var<storage, read_write> out : array<i32>;"
+        "@compute @workgroup_size(1)"
+        "fn main()"
+        "{"
+        "    let v = out[0];"
+        "    out[1] = max(v, -2147483648);"
+        "    out[2] = select(v, i32(-0x80000000), v > 0);"
+        "    out[3] = min(v, o);"
+        "}"_s);
 }
 
 TEST_F(WGSLMetalCompilationTests, LargeStruct)
@@ -1090,12 +1107,12 @@ TEST_F(WGSLMetalCompilationTests, ConcurrentStaticCheck)
                     "    let b = modf(vec4h(1.5h));\n"
                     "    outBuf = clamp(a.fract + vec4f(b.whole), vec4f(0.0), vec4f(1.0));\n"
                     "}\n"_s);
-                auto ok = WGSL::staticCheck(validCode, std::nullopt, config);
+                auto ok = WGSL::staticCheck(validCode.impl(), std::nullopt, config);
                 if (!std::holds_alternative<WGSL::SuccessfulCheck>(ok))
                     ++failures;
 
                 String invalidCode = "@compute @workgroup_size(1) fn main() { let x: i32 = 1.5; }"_s;
-                auto bad = WGSL::staticCheck(invalidCode, std::nullopt, config);
+                auto bad = WGSL::staticCheck(invalidCode.impl(), std::nullopt, config);
                 if (!std::holds_alternative<WGSL::FailedCheck>(bad))
                     ++failures;
             }
@@ -1203,7 +1220,7 @@ TEST_F(WGSLMetalCompilationTests, BufferViewCalleeReadsAndSideEffects)
     auto maybeEp2Prepare = prepare(std::get<WGSL::SuccessfulCheck>(ep2CheckResult));
     ASSERT_TRUE(std::holds_alternative<WGSL::PrepareResult>(maybeEp2Prepare));
     auto& ep2Prepare = std::get<WGSL::PrepareResult>(maybeEp2Prepare);
-    auto ep2It = ep2Prepare.entryPoints.find("ep2"_s);
+    auto ep2It = ep2Prepare.entryPoints.find("ep2"_si);
     ASSERT_TRUE(ep2It != ep2Prepare.entryPoints.end());
     ASSERT_TRUE(ep2It->value.defaultLayout.has_value());
     ASSERT_EQ(ep2It->value.defaultLayout->bindGroupLayouts.size(), 1u);
@@ -1228,7 +1245,7 @@ TEST_F(WGSLMetalCompilationTests, BufferViewCalleeReadsAndSideEffects)
     auto maybePrepareResult = prepare(std::get<WGSL::SuccessfulCheck>(checkResult));
     ASSERT_TRUE(std::holds_alternative<WGSL::PrepareResult>(maybePrepareResult));
     auto& prepareResult = std::get<WGSL::PrepareResult>(maybePrepareResult);
-    auto entryIt = prepareResult.entryPoints.find("main"_s);
+    auto entryIt = prepareResult.entryPoints.find("main"_si);
     ASSERT_TRUE(entryIt != prepareResult.entryPoints.end());
     ASSERT_TRUE(entryIt->value.defaultLayout.has_value());
     ASSERT_EQ(entryIt->value.defaultLayout->bindGroupLayouts.size(), 1u);
@@ -1264,7 +1281,7 @@ TEST_F(WGSLMetalCompilationTests, BufferViewScopedMinBindingSize)
     auto maybePrepare = prepare(std::get<WGSL::SuccessfulCheck>(checkResult));
     ASSERT_TRUE(std::holds_alternative<WGSL::PrepareResult>(maybePrepare));
     auto& prepareResult = std::get<WGSL::PrepareResult>(maybePrepare);
-    auto entryIt = prepareResult.entryPoints.find("main"_s);
+    auto entryIt = prepareResult.entryPoints.find("main"_si);
     ASSERT_TRUE(entryIt != prepareResult.entryPoints.end());
     ASSERT_TRUE(entryIt->value.defaultLayout.has_value());
     ASSERT_EQ(entryIt->value.defaultLayout->bindGroupLayouts.size(), 1u);
@@ -1300,6 +1317,131 @@ TEST_F(WGSLMetalCompilationTests, BufferViewPaddingSafeMatrixAndVec3)
         checkLiteral("(*__wgslAssignDst).x = __wgslAssignSrc.x"_s));
 }
 
+TEST_F(WGSLMetalCompilationTests, BufferViewPackedBoundsPreserved)
+{
+    auto compileAndExtractEntryPoint = [](const String& wgsl) -> String {
+        auto checkResult = staticCheck(wgsl);
+        EXPECT_TRUE(std::holds_alternative<WGSL::SuccessfulCheck>(checkResult));
+        auto& successfulCheck = std::get<WGSL::SuccessfulCheck>(checkResult);
+        auto maybePrepare = prepare(successfulCheck);
+        EXPECT_TRUE(std::holds_alternative<WGSL::PrepareResult>(maybePrepare));
+        auto generationResult = generate(successfulCheck, std::get<WGSL::PrepareResult>(maybePrepare));
+        EXPECT_TRUE(std::holds_alternative<String>(generationResult));
+        auto msl = std::get<String>(generationResult);
+        auto metalCompilationResult = metalCompile(msl);
+        EXPECT_TRUE(std::holds_alternative<id<MTLLibrary>>(metalCompilationResult));
+        if (std::holds_alternative<id<MTLLibrary>>(metalCompilationResult))
+            EXPECT_TRUE(std::get<id<MTLLibrary>>(metalCompilationResult) != nil);
+        auto kernelPos = msl.find("[[kernel]]"_s);
+        EXPECT_NE(kernelPos, notFound);
+        return kernelPos == notFound ? emptyString() : msl.substring(kernelPos);
+    };
+
+    // Reading a packed vec3 element from a bufferArrayView must keep the __wgsl_bv_bounds scope
+    // after wrapping the IndexAccessExpression in __unpack, evaluating nextOffset() once.
+    {
+        auto entryPoint = compileAndExtractEntryPoint(
+            "requires buffer_view;\n"
+            "@group(0) @binding(0) var<storage, read_write> globalBuf: buffer;\n"
+            "@group(0) @binding(1) var<storage, read_write> counter: atomic<u32>;\n"
+            "@group(0) @binding(2) var<storage, read_write> idx: u32;\n"
+            "@group(0) @binding(3) var<storage, read_write> outv: vec3<f32>;\n"
+            "fn nextOffset() -> u32 { return atomicAdd(&counter, 16u); }\n"
+            "@compute @workgroup_size(1) fn main() {\n"
+            "    let i = idx;\n"
+            "    let v = (*bufferArrayView<array<vec3<f32>>>(&globalBuf, nextOffset(), 16u))[i];\n"
+            "    outv = v;\n"
+            "}\n"_s);
+        EXPECT_TRUE(entryPoint.contains("__wgsl_bv_bounds __wgslBV0 = __wgslBufferArrayViewBounds("_s));
+        EXPECT_TRUE(entryPoint.contains("__wgslBV0.offset"_s));
+        EXPECT_TRUE(entryPoint.contains("__wgslBV0.size"_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewOffset("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewSize("_s));
+        auto firstCall = entryPoint.find("function0("_s);
+        EXPECT_NE(firstCall, notFound);
+        EXPECT_EQ(entryPoint.find("function0("_s, firstCall + 1), notFound);
+    }
+
+    // Packed struct, fixed-size vec3 array, swizzle, and bufferView struct with runtime vec3 array.
+    {
+        auto entryPoint = compileAndExtractEntryPoint(
+            "requires buffer_view;\n"
+            "struct S { v: vec3<f32> };\n"
+            "struct WithRuntime { header: u32, data: array<vec3<f32>> };\n"
+            "@group(0) @binding(0) var<storage, read_write> globalBuf: buffer;\n"
+            "@group(0) @binding(1) var<storage, read_write> counter: atomic<u32>;\n"
+            "@group(0) @binding(2) var<storage, read_write> idx: u32;\n"
+            "@group(0) @binding(3) var<storage, read_write> outv: vec3<f32>;\n"
+            "fn nextOffset() -> u32 { return atomicAdd(&counter, 16u); }\n"
+            "@compute @workgroup_size(1) fn main() {\n"
+            "    let i = idx;\n"
+            "    let s = (*bufferArrayView<array<S>>(&globalBuf, nextOffset(), 16u))[i];\n"
+            "    let a = (*bufferArrayView<array<array<vec3<f32>, 2>>>(&globalBuf, nextOffset(), 32u))[i];\n"
+            "    let sw = (*bufferArrayView<array<vec3<f32>>>(&globalBuf, nextOffset(), 16u))[i].xy;\n"
+            "    let r = (*bufferView<WithRuntime>(&globalBuf, nextOffset())).data[i];\n"
+            "    outv = s.v + a[0] + vec3<f32>(sw, 0.0) + r;\n"
+            "}\n"_s);
+        EXPECT_TRUE(entryPoint.contains("__wgslBufferArrayViewBounds("_s));
+        EXPECT_TRUE(entryPoint.contains("__wgslBufferViewBounds("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewOffset("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewSize("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferViewOffset("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferViewSize("_s));
+    }
+
+    // CallExpression wrapped in __pack must retain its bound buffer views, and nested packed
+    // bufferArrayView arguments must not be double-unpacked.
+    {
+        auto entryPoint = compileAndExtractEntryPoint(
+            "requires buffer_view;\n"
+            "struct S { v: vec3<f32> };\n"
+            "@group(0) @binding(0) var<storage, read_write> globalBuf: buffer;\n"
+            "@group(0) @binding(1) var<storage, read_write> counter: atomic<u32>;\n"
+            "@group(0) @binding(2) var<storage, read_write> outS: S;\n"
+            "fn nextOffset() -> u32 { return atomicAdd(&counter, 16u); }\n"
+            "fn readStruct(p: ptr<storage, array<u32>, read_write>) -> S {\n"
+            "    return S(vec3<f32>(f32((*p)[0]), f32(arrayLength(p)), 0.0));\n"
+            "}\n"
+            "@compute @workgroup_size(1) fn main() {\n"
+            "    outS = readStruct(bufferArrayView<array<u32>>(&globalBuf, u32((*bufferArrayView<array<vec3<f32>>>(&globalBuf, nextOffset(), 16u))[0].xy.x), 16u));\n"
+            "}\n"_s);
+        auto firstBounds = entryPoint.find("__wgslBufferArrayViewBounds("_s);
+        EXPECT_NE(firstBounds, notFound);
+        auto secondBounds = entryPoint.find("__wgslBufferArrayViewBounds("_s, firstBounds + 1);
+        EXPECT_NE(secondBounds, notFound);
+        EXPECT_EQ(entryPoint.find("__wgslBufferArrayViewBounds("_s, secondBounds + 1), notFound);
+        auto firstCall = entryPoint.find("function0("_s);
+        EXPECT_NE(firstCall, notFound);
+        EXPECT_EQ(entryPoint.find("function0("_s, firstCall + 1), notFound);
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewOffset("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewSize("_s));
+        EXPECT_FALSE(entryPoint.contains("__unpack(__unpack("_s));
+    }
+
+    // A packed global used in the offset expression of a bufferArrayView passed to a call
+    // must still be unpacked once (and not double-unpacked) when bounds-size packing is skipped.
+    {
+        auto entryPoint = compileAndExtractEntryPoint(
+            "requires buffer_view;\n"
+            "struct S { v: vec3<f32> };\n"
+            "@group(0) @binding(0) var<storage, read_write> globalBuf: buffer;\n"
+            "@group(0) @binding(1) var<storage, read_write> offsetSrc: S;\n"
+            "@group(0) @binding(2) var<storage, read_write> outS: S;\n"
+            "fn extractOffset(s: S) -> u32 { return u32(s.v.x); }\n"
+            "fn readStruct(p: ptr<storage, array<u32>, read_write>) -> S {\n"
+            "    return S(vec3<f32>(f32((*p)[0]), f32(arrayLength(p)), 0.0));\n"
+            "}\n"
+            "@compute @workgroup_size(1) fn main() {\n"
+            "    outS = readStruct(bufferArrayView<array<u32>>(&globalBuf, extractOffset(offsetSrc), 16u));\n"
+            "}\n"_s);
+        EXPECT_TRUE(entryPoint.contains("__wgsl_bv_bounds __wgslBV0 = __wgslBufferArrayViewBounds("_s));
+        EXPECT_TRUE(entryPoint.contains("__unpack("_s));
+        EXPECT_FALSE(entryPoint.contains("__unpack(__unpack("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewOffset("_s));
+        EXPECT_FALSE(entryPoint.contains("__wgslBufferArrayViewSize("_s));
+    }
+}
+
 TEST_F(WGSLMetalCompilationTests, ArrayLengthWithHeaderDoesNotEnableBufferView)
 {
     auto checkResult = staticCheck(
@@ -1312,10 +1454,10 @@ TEST_F(WGSLMetalCompilationTests, ArrayLengthWithHeaderDoesNotEnableBufferView)
     auto& successfulCheck = std::get<WGSL::SuccessfulCheck>(checkResult);
     auto maybePrepare = prepare(successfulCheck);
     ASSERT_TRUE(std::holds_alternative<WGSL::PrepareResult>(maybePrepare));
-    HashMap<String, WGSL::ConstantValue> constantValues;
+    HashMap<RefPtr<StringImpl>, WGSL::ConstantValue> constantValues;
     auto maybeGenerated = WGSL::generate(successfulCheck.ast, std::get<WGSL::PrepareResult>(maybePrepare), constantValues, { });
-    ASSERT_TRUE(std::holds_alternative<String>(maybeGenerated));
-    const auto& metalSource = std::get<String>(maybeGenerated);
+    ASSERT_TRUE(std::holds_alternative<RefPtr<StringImpl>>(maybeGenerated));
+    String metalSource = std::get<RefPtr<StringImpl>>(maybeGenerated).get();
     EXPECT_TRUE(metalSource.contains("__wgslSubSatU32"_s));
     EXPECT_FALSE(metalSource.contains("__wgsl_may_alias"_s));
 }
@@ -1340,6 +1482,78 @@ TEST_F(WGSLMetalCompilationTests, ImmediateAddressSpaceStructPacking)
         "}\n"_s,
         checkLiteral("packed_float3"_s),
         checkLiteral("[[buffer(9)]]"_s));
+}
+
+TEST_F(WGSLMetalCompilationTests, LoopForwardProgressWithShaderValidation)
+{
+    auto staticCheckResult = staticCheck(
+        "@group(0) @binding(0) var<uniform> limit: u32;\n"
+        "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n"
+        "    return vec4<f32>(f32(i), 0.0, 0.0, 1.0);\n"
+        "}\n"
+        "@fragment fn fs() -> @location(0) vec4<f32> {\n"
+        "    var sum = 0u;\n"
+        "    for (var i = 0u; i < limit; i++) {\n"
+        "        sum += i;\n"
+        "    }\n"
+        "    var j = 0u;\n"
+        "    while (j < limit) {\n"
+        "        sum += j;\n"
+        "        j++;\n"
+        "    }\n"
+        "    var k = 0u;\n"
+        "    loop {\n"
+        "        if (k >= limit) {\n"
+        "            break;\n"
+        "        }\n"
+        "        sum += k;\n"
+        "        k++;\n"
+        "    }\n"
+        "    return vec4<f32>(f32(sum), 0.0, 0.0, 1.0);\n"
+        "}\n"_s);
+    ASSERT_TRUE(std::holds_alternative<WGSL::SuccessfulCheck>(staticCheckResult));
+    auto& successfulCheck = std::get<WGSL::SuccessfulCheck>(staticCheckResult);
+
+    auto maybePrepareResult = prepare(successfulCheck);
+    ASSERT_TRUE(std::holds_alternative<WGSL::PrepareResult>(maybePrepareResult));
+    auto& prepareResult = std::get<WGSL::PrepareResult>(maybePrepareResult);
+
+    auto generationResult = generate(successfulCheck, prepareResult, WGSL::DeviceState { .shaderValidationEnabled = true });
+    ASSERT_TRUE(std::holds_alternative<String>(generationResult));
+    const auto& msl = std::get<String>(generationResult);
+    EXPECT_TRUE(msl.contains("uint32_t __wgslEnsureForwardProgress = 0;"_s));
+    EXPECT_TRUE(msl.contains("if (++__wgslEnsureForwardProgress >= 1048576u) break;"_s));
+    EXPECT_FALSE(msl.contains("__asm"_s));
+    EXPECT_FALSE(msl.contains("volatile"_s));
+
+    auto metalCompilationResult = metalCompile(msl);
+    ASSERT_TRUE(std::holds_alternative<id<MTLLibrary>>(metalCompilationResult));
+    RetainPtr<id<MTLLibrary>> library = std::get<id<MTLLibrary>>(metalCompilationResult);
+    ASSERT_TRUE(library);
+
+    auto vsIt = prepareResult.entryPoints.find("vs"_si);
+    ASSERT_TRUE(vsIt != prepareResult.entryPoints.end());
+    auto fsIt = prepareResult.entryPoints.find("fs"_si);
+    ASSERT_TRUE(fsIt != prepareResult.entryPoints.end());
+
+    RetainPtr vertexFunction = adoptNS([library.get() newFunctionWithName:createNSString(vsIt->value.mangledName.get()).get()]);
+    RetainPtr fragmentFunction = adoptNS([library.get() newFunctionWithName:createNSString(fsIt->value.mangledName.get()).get()]);
+    ASSERT_TRUE(vertexFunction);
+    ASSERT_TRUE(fragmentFunction);
+
+    RetainPtr<id<MTLDevice>> device = [library.get() device];
+    ASSERT_TRUE(device);
+    RetainPtr descriptor = adoptNS([MTLRenderPipelineDescriptor new]);
+    descriptor.get().vertexFunction = vertexFunction.get();
+    descriptor.get().fragmentFunction = fragmentFunction.get();
+    descriptor.get().colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+#if ENABLE(WEBGPU_BY_DEFAULT)
+    descriptor.get().shaderValidation = MTLShaderValidationEnabled;
+#endif
+    NSError *error = nil;
+    RetainPtr pipelineState = adoptNS([device.get() newRenderPipelineStateWithDescriptor:descriptor.get() error:&error]);
+    EXPECT_FALSE(error);
+    EXPECT_TRUE(pipelineState);
 }
 
 }

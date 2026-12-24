@@ -588,6 +588,25 @@ void WebAuthenticatorCoordinatorProxy::makeActiveConditionalAssertion()
     unpauseConditionalAssertion();
 }
 
+void WebAuthenticatorCoordinatorProxy::cancelModalRequestIfViewLeftWindow()
+{
+    if (!m_controller || m_isConditionalMediation || m_paused)
+        return;
+
+    callOnMainRunLoop([weakThis = WeakPtr { *this }] {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !protectedThis->m_controller || protectedThis->m_isConditionalMediation || protectedThis->m_paused)
+            return;
+
+        RefPtr webPageProxy = protectedThis->m_webPageProxy;
+        if (webPageProxy && webPageProxy->isInWindow())
+            return;
+
+        RELEASE_LOG(WebAuthn, "Cancelling modal request because the view left its window.");
+        [protectedThis->m_controller cancel];
+    });
+}
+
 inline static Vector<AuthenticatorTransport> toTransports(NSArray<ASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport> *asTransports)
 {
     Vector<AuthenticatorTransport> transports;
@@ -640,9 +659,9 @@ void WebAuthenticatorCoordinatorProxy::performRequest(WebAuthenticationRequestDa
             if (!protect(webPageProxy->preferences())->webAuthenticationCrossDeviceFallbackURLEnabled())
                 requestOptions->extensions->crossDeviceFallbackURL = nullString();
             else {
-                URL fallbackURL { requestOptions->extensions->crossDeviceFallbackURL };
+                URL fallbackURL { requestOptions->extensions->crossDeviceFallbackURL.impl() };
                 if (auto error = WebCore::validateCrossDeviceFallbackURL(fallbackURL)) {
-                    RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, error->characters());
+                    RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, *error);
                     handler({ }, AuthenticatorAttachment::Platform, ExceptionData { ExceptionCode::SecurityError, String { *error } });
                     return;
                 }
@@ -666,7 +685,7 @@ void WebAuthenticatorCoordinatorProxy::performRequest(WebAuthenticationRequestDa
     RelatedOriginsValidation::validate(*webPageProxy, WTF::move(originsToValidate), relyingPartyIdentifier, [weakThis = WeakPtr { *this }, requestData = WTF::move(requestData), handler = WTF::move(handler), isValidatingFallbackOrigin](RelatedOriginsValidation::Result&& result) mutable {
         if (!result.isRelated) {
             auto message = isValidatingFallbackOrigin ? "The origin of the document and the cross-device fallback URL must both be authorized for the provided RP ID."_s : "The origin of the document is not authorized for the provided RP ID."_s;
-            RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, message.characters());
+            RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, message);
             handler({ }, AuthenticatorAttachment::Platform, ExceptionData { ExceptionCode::SecurityError, message });
             return;
         }

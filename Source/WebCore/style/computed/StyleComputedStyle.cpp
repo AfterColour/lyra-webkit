@@ -27,12 +27,15 @@
 #include "StyleComputedStyle+SettersInlines.h"
 
 #include "ColorBlending.h"
+#include "Document.h"
 #include "FontCascadeInlines.h"
 #include "Pagination.h"
 #include "PlatformRenderTheme.h"
 #include "RenderBlock.h"
 #include "RenderTheme.h"
+#include "Settings.h"
 #include "StyleComputedStyle+ConstructionInlines.h"
+#include "StyleComputedStyle+InitialInlines.h"
 #include "StyleCustomPropertyRegistry.h"
 #include "StyleLineHeight.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
@@ -138,7 +141,29 @@ UniqueRef<ComputedStyle> ComputedStyle::createStyleInheritingFromPseudoStyle(con
 
     auto style = create();
     style->inheritFrom(pseudoStyle);
+    // link-parameters isn't inherited, but it applies to the images the pseudo-element references.
+    style->setLinkParameters(Style::LinkParameters { pseudoStyle.linkParameters() });
     return style;
+}
+
+Image* ComputedStyle::contentReplacementImage(const Document& document) const
+{
+    auto type = pseudoElementType();
+    if (!type)
+        return content().tryReplacementImage();
+
+    switch (*type) {
+    case PseudoElementType::Before:
+    case PseudoElementType::After:
+        return document.settings().cssContentReplacementForBeforeAfterEnabled()
+            ? content().tryReplacementImage() : nullptr;
+    case PseudoElementType::Checkmark:
+    case PseudoElementType::PickerIcon:
+        return document.settings().cssContentReplacementForPseudoElementsEnabled()
+            ? content().tryReplacementImage() : nullptr;
+    default:
+        return nullptr;
+    }
 }
 
 SUPPRESS_NODELETE UniqueRef<ComputedStyle> ComputedStyle::replace(UniqueRef<ComputedStyle>&& newStyle)
@@ -171,7 +196,7 @@ void ComputedStyle::inheritFrom(const ComputedStyle& inheritParent)
     m_inheritedFlags = inheritParent.m_inheritedFlags;
 
     if (m_svgData != inheritParent.m_svgData)
-        m_svgData.access().inheritFrom(inheritParent.m_svgData.get());
+        protect(m_svgData.access())->inheritFrom(protect(inheritParent.m_svgData.get()));
 }
 
 bool ComputedStyle::isListItemType() const
@@ -194,18 +219,16 @@ void ComputedStyle::inheritUnicodeBidiFrom(const ComputedStyle& inheritParent)
 
 void ComputedStyle::fastPathInheritFrom(const ComputedStyle& inheritParent)
 {
-    ASSERT(!disallowsFastPathInheritance());
-
     // FIXME: Use this mechanism for other properties too, like variables.
     m_inheritedFlags.visibility = inheritParent.m_inheritedFlags.visibility;
     m_inheritedFlags.hasExplicitlySetColor = inheritParent.m_inheritedFlags.hasExplicitlySetColor;
 
     if (m_inheritedData.ptr() != inheritParent.m_inheritedData.ptr()) {
-        if (m_inheritedData->nonFastPathInheritedEqual(*inheritParent.m_inheritedData)) {
+        if (protect(m_inheritedData.get())->nonFastPathInheritedEqual(protect(inheritParent.m_inheritedData.get()))) {
             m_inheritedData = inheritParent.m_inheritedData;
             return;
         }
-        m_inheritedData.access().fastPathInheritFrom(*inheritParent.m_inheritedData);
+        protect(m_inheritedData.access())->fastPathInheritFrom(protect(*inheritParent.m_inheritedData));
     }
 }
 
@@ -215,7 +238,7 @@ void ComputedStyle::copyNonInheritedFrom(const ComputedStyle& other)
     m_nonInheritedFlags.copyNonInheritedFrom(other.m_nonInheritedFlags);
 
     if (m_svgData != other.m_svgData)
-        m_svgData.access().copyNonInheritedFrom(other.m_svgData.get());
+        protect(m_svgData.access())->copyNonInheritedFrom(protect(other.m_svgData.get()));
 
     ASSERT(zoom() == initialZoom());
 }
@@ -233,6 +256,11 @@ void ComputedStyle::copyPseudoElementBitsFrom(const ComputedStyle& other)
     m_nonInheritedFlags.pseudoElementBoxGeneration = other.m_nonInheritedFlags.pseudoElementBoxGeneration;
 }
 
+bool ComputedStyle::hasNonInitialVerticalAlignment() const
+{
+    return baselineShift() != initialBaselineShift() || alignmentBaseline() != initialAlignmentBaseline();
+}
+
 bool ComputedStyle::operator==(const ComputedStyle& other) const
 {
     // compare everything except the pseudoStyle pointer
@@ -248,7 +276,7 @@ bool ComputedStyle::inheritedEqual(const ComputedStyle& other) const
 {
     return m_inheritedFlags == other.m_inheritedFlags
         && m_inheritedData == other.m_inheritedData
-        && (m_svgData.ptr() == other.m_svgData.ptr() || m_svgData->inheritedEqual(other.m_svgData))
+        && (m_svgData.ptr() == other.m_svgData.ptr() || protect(m_svgData.get())->inheritedEqual(protect(other.m_svgData.get())))
         && m_inheritedRareData == other.m_inheritedRareData;
 }
 
@@ -256,7 +284,7 @@ bool ComputedStyle::nonInheritedEqual(const ComputedStyle& other) const
 {
     return m_nonInheritedFlags == other.m_nonInheritedFlags
         && m_nonInheritedData == other.m_nonInheritedData
-        && (m_svgData.ptr() == other.m_svgData.ptr() || m_svgData->nonInheritedEqual(other.m_svgData));
+        && (m_svgData.ptr() == other.m_svgData.ptr() || protect(m_svgData.get())->nonInheritedEqual(protect(other.m_svgData.get())));
 }
 
 bool ComputedStyle::fastPathInheritedEqual(const ComputedStyle& other) const
@@ -279,11 +307,11 @@ bool ComputedStyle::nonFastPathInheritedEqual(const ComputedStyle& other) const
     };
     if (withoutFastPathFlags(m_inheritedFlags) != withoutFastPathFlags(other.m_inheritedFlags))
         return false;
-    if (m_inheritedData.ptr() != other.m_inheritedData.ptr() && !m_inheritedData->nonFastPathInheritedEqual(*other.m_inheritedData))
+    if (m_inheritedData.ptr() != other.m_inheritedData.ptr() && !protect(m_inheritedData.get())->nonFastPathInheritedEqual(protect(other.m_inheritedData.get())))
         return false;
     if (m_inheritedRareData != other.m_inheritedRareData)
         return false;
-    if (m_svgData.ptr() != other.m_svgData.ptr() && !m_svgData->inheritedEqual(other.m_svgData))
+    if (m_svgData.ptr() != other.m_svgData.ptr() && !protect(m_svgData.get())->inheritedEqual(protect(other.m_svgData.get())))
         return false;
     return true;
 }
@@ -537,6 +565,11 @@ Style::LineWidth effectiveColumnRuleWidth(const ComputedStyle& style)
     if (!isVisibleBorderStyle(style.columnRuleStyle()))
         return 0_css_px;
     return style.columnRuleWidth();
+}
+
+Visibility effectiveVisibility(const ComputedStyle& style)
+{
+    return style.isForceHidden() ? Visibility::Hidden : style.visibility();
 }
 
 Style::UsedOutlineOffset effectiveOutlineOffset(const ComputedStyle& style)

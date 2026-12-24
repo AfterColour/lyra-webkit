@@ -71,7 +71,7 @@ void DatabaseTask::performTask()
     // Database tasks are meant to be used only once, so make sure this one hasn't been performed before.
     ASSERT(!m_complete);
 
-    LOG(StorageAPI, "Performing %s %p\n", debugTaskName().characters(), this);
+    LOG(StorageAPI, "Performing %s %p\n", debugTaskName(), this);
 
     database()->resetAuthorizer();
 
@@ -97,7 +97,7 @@ DatabaseOpenTask::DatabaseOpenTask(Database& database, bool setVersionInNewDatab
 
 void DatabaseOpenTask::doPerformTask()
 {
-    m_result = crossThreadCopy(database()->performOpenAndVerify(m_setVersionInNewDatabase));
+    m_result = database()->performOpenAndVerify(m_setVersionInNewDatabase);
 }
 
 #if !LOG_DISABLED
@@ -181,7 +181,6 @@ DatabaseTableNamesTask::DatabaseTableNamesTask(Database& database, DatabaseTaskS
 
 void DatabaseTableNamesTask::doPerformTask()
 {
-    // FIXME: Why no need for an isolatedCopy here?
     m_result = database()->performGetTableNames();
 }
 

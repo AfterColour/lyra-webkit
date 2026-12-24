@@ -172,7 +172,7 @@ void Connection::readEventHandler()
             DWORD error = ::GetLastError();
             switch (error) {
             case ERROR_BROKEN_PIPE:
-                connectionDidClose();
+                close();
                 return;
             case ERROR_MORE_DATA: {
                 // Read the rest of the message out of the pipe.
@@ -181,7 +181,7 @@ void Connection::readEventHandler()
                 if (!::PeekNamedPipe(m_connectionPipe, 0, 0, 0, 0, &bytesToRead)) {
                     DWORD error = ::GetLastError();
                     if (error == ERROR_BROKEN_PIPE) {
-                        connectionDidClose();
+                        close();
                         return;
                     }
                     ASSERT_NOT_REACHED();
@@ -227,7 +227,7 @@ void Connection::readEventHandler()
         if (!::PeekNamedPipe(m_connectionPipe, 0, 0, 0, 0, &bytesToRead)) {
             DWORD error = ::GetLastError();
             if (error == ERROR_BROKEN_PIPE) {
-                connectionDidClose();
+                close();
                 return;
             }
             ASSERT_NOT_REACHED();
@@ -268,7 +268,7 @@ void Connection::readEventHandler()
         }
 
         if (error == ERROR_BROKEN_PIPE) {
-            connectionDidClose();
+            close();
             return;
         }
 
@@ -291,7 +291,7 @@ void Connection::writeEventHandler()
             return;
         }
         if (error == ERROR_BROKEN_PIPE) {
-            connectionDidClose();
+            close();
             return;
         }
         ASSERT_NOT_REACHED();
@@ -389,7 +389,7 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
 
     if (error == ERROR_NO_DATA) {
         // The pipe is being closed.
-        connectionDidClose();
+        close();
         return false;
     }
 

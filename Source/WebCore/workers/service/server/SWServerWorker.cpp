@@ -32,6 +32,7 @@
 #include "SWServerToContextConnection.h"
 #include "ServiceWorkerRoute.h"
 #include <cstdint>
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/NeverDestroyed.h>
 
@@ -49,7 +50,7 @@ SWServerWorker* SWServerWorker::existingWorkerForIdentifier(ServiceWorkerIdentif
 }
 
 // FIXME: Use r-value references for script and contentSecurityPolicy
-SWServerWorker::SWServerWorker(SWServer& server, SWServerRegistration& registration, const URL& scriptURL, const ScriptBuffer& script, const CertificateInfo& certificateInfo, const ContentSecurityPolicyResponseHeaders& contentSecurityPolicy, const CrossOriginEmbedderPolicy& crossOriginEmbedderPolicy, String&& referrerPolicy, WorkerType type, ServiceWorkerIdentifier identifier, MemoryCompactRobinHoodHashMap<URL, ServiceWorkerContextData::ImportedScript>&& scriptResourceMap, Vector<ServiceWorkerRoute>&& routes)
+SWServerWorker::SWServerWorker(SWServer& server, SWServerRegistration& registration, const URL& scriptURL, const ScriptBuffer& script, const CertificateInfo& certificateInfo, const ContentSecurityPolicyResponseHeaders& contentSecurityPolicy, const CrossOriginEmbedderPolicy& crossOriginEmbedderPolicy, IPAddressSpace ipAddressSpace, String&& referrerPolicy, WorkerType type, ServiceWorkerIdentifier identifier, MemoryCompactRobinHoodHashMap<URL, ServiceWorkerContextData::ImportedScript>&& scriptResourceMap, Vector<ServiceWorkerRoute>&& routes)
     : m_server(server)
     , m_registrationKey(registration.key())
     , m_registration(registration)
@@ -58,6 +59,7 @@ SWServerWorker::SWServerWorker(SWServer& server, SWServerRegistration& registrat
     , m_certificateInfo(certificateInfo)
     , m_contentSecurityPolicy(contentSecurityPolicy)
     , m_crossOriginEmbedderPolicy(crossOriginEmbedderPolicy)
+    , m_ipAddressSpace(ipAddressSpace)
     , m_referrerPolicy(WTF::move(referrerPolicy))
     , m_topSite(m_registrationKey.topOrigin())
     , m_scriptResourceMap(WTF::move(scriptResourceMap))
@@ -91,7 +93,7 @@ ServiceWorkerContextData SWServerWorker::contextData() const
     ASSERT(registration);
 
     return {
-        std::nullopt, registration->data(), m_data.identifier, script(), m_certificateInfo, m_contentSecurityPolicy, m_crossOriginEmbedderPolicy, m_referrerPolicy, m_data.scriptURL, m_data.type, false, m_lastNavigationWasAppInitiated, m_scriptResourceMap, registration->serviceWorkerPageIdentifier(), registration->navigationPreloadState(),
+        std::nullopt, registration->data(), m_data.identifier, script(), m_certificateInfo, m_contentSecurityPolicy, m_crossOriginEmbedderPolicy, m_ipAddressSpace, m_referrerPolicy, m_data.scriptURL, m_data.type, false, m_lastNavigationWasAppInitiated, m_scriptResourceMap, registration->serviceWorkerPageIdentifier(), registration->navigationPreloadState(),
         WTF::map(m_routes, [](auto& route) { return route.copy(); }),
         std::nullopt
     };
@@ -165,7 +167,7 @@ void SWServerWorker::terminationCompleted()
 void SWServerWorker::callTerminationCallbacks()
 {
     auto callbacks = WTF::move(m_terminationCallbacks);
-    for (auto& callback : callbacks)
+    for (auto& callback : borrow(callbacks))
         callback();
 }
 
@@ -385,7 +387,7 @@ void SWServerWorker::setState(ServiceWorkerState state)
 void SWServerWorker::callWhenActivatedHandler(bool success)
 {
     auto whenActivatedHandlers = WTF::move(m_whenActivatedHandlers);
-    for (auto& handler : whenActivatedHandlers)
+    for (auto& handler : borrow(whenActivatedHandlers))
         handler(success);
 }
 
@@ -492,7 +494,7 @@ Vector<URL> SWServerWorker::importedScriptURLs() const
 
 bool SWServerWorker::matchingImportedScripts(const Vector<std::pair<URL, ScriptBuffer>>& scripts) const
 {
-    for (auto& script : scripts) {
+    for (auto& script : borrow(scripts)) {
         auto iterator = m_scriptResourceMap.find(script.first);
         if (iterator == m_scriptResourceMap.end() || iterator->value.script != script.second)
             return false;
@@ -531,7 +533,7 @@ NODELETE static bool checkRouterRegistrationLimit(const Vector<ServiceWorkerRout
 
 std::optional<ExceptionData> SWServerWorker::addRoutes(Vector<ServiceWorkerRoute>&& routes)
 {
-    for (auto& route : routes) {
+    for (auto& route : borrow(routes)) {
         if (auto exception = validateServiceWorkerRoute(route))
             return exception;
     }
@@ -547,7 +549,7 @@ std::optional<ExceptionData> SWServerWorker::addRoutes(Vector<ServiceWorkerRoute
 // https://w3c.github.io/ServiceWorker/#get-router-source
 std::optional<RouterSource> SWServerWorker::getRouterSource(const FetchOptions& options, const ResourceRequest& request) const
 {
-    for (auto& route : m_routes) {
+    for (auto& route : borrow(m_routes)) {
         if (matchRouterCondition(route.condition, options, request, isRunning()))
             return route.source;
     }

@@ -29,7 +29,6 @@ RenderbufferWgpu::~RenderbufferWgpu() {}
 
 void RenderbufferWgpu::onDestroy(const gl::Context *context)
 {
-    (void)recordSharedImageUpdates(context);
     setImageHelper(nullptr, true);
 }
 
@@ -54,7 +53,6 @@ angle::Result RenderbufferWgpu::setStorageMultisample(const gl::Context *context
     // An EGLImage target, or a source whose image the EGLImage kept, gets an image of its own.
     if (mImage == nullptr || !mOwnsImage)
     {
-        ANGLE_TRY(recordSharedImageUpdates(context));
         setImageHelper(new webgpu::ImageHelper(), true);
     }
 
@@ -72,9 +70,15 @@ angle::Result RenderbufferWgpu::setStorageMultisample(const gl::Context *context
                                         WGPUTextureUsage_RenderAttachment |
                                         WGPUTextureUsage_TextureBinding;
 
+    // The backend supports only 4x multisampling: the front end rounds a requested sample count
+    // of 1 to 4 up to 4. setStorage() passes 1. GL's 0 and 1 samples are both a single-sampled
+    // image, which WebGPU calls a sample count of 1.
+    ASSERT(samples == 0 || samples == 1 || samples == 4);
+    const uint32_t sampleCount = samples == 4 ? 4 : 1;
+
     WGPUTextureDescriptor desc = mImage->createTextureDescriptor(
         kUsage, WGPUTextureDimension_2D, gl_wgpu::GetExtent3D(gl::Extents(width, height, 1)),
-        webgpuFormat.getActualWgpuTextureFormat(), /*mipLevelCount*/ 1, samples);
+        webgpuFormat.getActualWgpuTextureFormat(), /*mipLevelCount*/ 1, sampleCount);
 
     ANGLE_TRY(mImage->initImage(wgpu, webgpuFormat.getIntendedFormatID(),
                                 webgpuFormat.getActualImageFormatID(), contextWgpu->getDevice(),
@@ -94,7 +98,6 @@ angle::Result RenderbufferWgpu::setStorageEGLImageTarget(const gl::Context *cont
                                                          egl::Image *image)
 {
     ImageWgpu *imageWgpu = webgpu::GetImpl(image);
-    ANGLE_TRY(recordSharedImageUpdates(context));
     setImageHelper(imageWgpu->getImage(), false);
     ASSERT(mImage->isInitialized());
 
@@ -137,17 +140,10 @@ void RenderbufferWgpu::releaseOwnershipOfImage(const gl::Context *context)
     {
         (void)mImage->flushStagedUpdates(webgpu::GetImpl(context));
     }
+    // The image now belongs to the EGLImage. The renderbuffer gets a new image, which the
+    // respecification that orphaned the EGLImage defines.
     mOwnsImage = false;
-    setImageHelper(nullptr, true);
-}
-
-angle::Result RenderbufferWgpu::recordSharedImageUpdates(const gl::Context *context)
-{
-    if (mOwnsImage || mImage == nullptr || !mImage->isInitialized() || context == nullptr)
-    {
-        return angle::Result::Continue;
-    }
-    return mImage->flushStagedUpdates(webgpu::GetImpl(context));
+    setImageHelper(new webgpu::ImageHelper(), true);
 }
 
 void RenderbufferWgpu::onSubjectStateChange(angle::SubjectIndex index,
@@ -162,19 +158,15 @@ void RenderbufferWgpu::onSubjectStateChange(angle::SubjectIndex index,
 
 void RenderbufferWgpu::setImageHelper(webgpu::ImageHelper *imageHelper, bool ownsImageHelper)
 {
-    if (mOwnsImage && mImage)
+    // Stop observing the current image also when the renderbuffer does not own it.
+    mImageObserverBinding.bind(imageHelper);
+    if (mOwnsImage)
     {
-        mImageObserverBinding.bind(nullptr);
         SafeDelete(mImage);
     }
 
     mImage     = imageHelper;
     mOwnsImage = ownsImageHelper;
-
-    if (mImage)
-    {
-        mImageObserverBinding.bind(mImage);
-    }
 
     onStateChange(angle::SubjectMessage::SubjectChanged);
 }

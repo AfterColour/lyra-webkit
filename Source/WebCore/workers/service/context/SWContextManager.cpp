@@ -32,6 +32,7 @@
 #include "NotificationPayload.h"
 #include "ServiceWorkerContainer.h"
 #include "ServiceWorkerGlobalScope.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WTFProcess.h>
 
@@ -271,7 +272,7 @@ bool SWContextManager::stopRunningDebuggerTasksOnServiceWorker(ServiceWorkerIden
 void SWContextManager::serviceWorkerFailedToTerminate(ServiceWorkerIdentifier serviceWorkerIdentifier)
 {
     UNUSED_PARAM(serviceWorkerIdentifier);
-    RELEASE_LOG_ERROR(ServiceWorker, "Failed to terminate service worker with identifier %s, killing the service worker process", makeUTF8CString(serviceWorkerIdentifier.loggingString()));
+    RELEASE_LOG_ERROR(ServiceWorker, "Failed to terminate service worker with identifier %s, killing the service worker process", serviceWorkerIdentifier.loggingString());
 #if ASAN_ENABLED && PLATFORM(COCOA)
     // Abort with a reason instead of exiting so the crash report names this termination path
     // and captures the backtrace of the worker thread that failed to stop.
@@ -312,7 +313,7 @@ void SWContextManager::setInspectable(bool inspectable)
         Locker locker { m_workerMapLock };
         workers = copyToVector(m_workerMap.values());
     }
-    for (auto& serviceWorker : workers)
+    for (auto& serviceWorker : borrow(workers))
         serviceWorker->setInspectable(inspectable);
 }
 
@@ -320,7 +321,7 @@ void SWContextManager::setInspectable(bool inspectable)
 void SWContextManager::updateRegistrationState(ServiceWorkerRegistrationIdentifier identifier, ServiceWorkerRegistrationState state, const std::optional<ServiceWorkerData>& serviceWorkerData)
 {
     forEachServiceWorker([identifier, state, &serviceWorkerData] {
-        return [identifier, state, serviceWorkerData = crossThreadCopy(serviceWorkerData)] (auto& context) mutable {
+        return [identifier, state, serviceWorkerData = std::optional<ServiceWorkerData> { serviceWorkerData }](auto& context) mutable {
             if (RefPtr container = context.serviceWorkerContainer())
                 container->updateRegistrationState(identifier, state, WTF::move(serviceWorkerData));
         };

@@ -28,16 +28,15 @@
 
 #include "Color.h"
 #include "Font.h"
-#include "FontCascadeDescription.h"
 #include "FontCreationContext.h"
 #include "FontCustomPlatformData.h"
 #include "FontDatabase.h"
+#include "FontDescriptionKey.h"
 #include "FontFamilySpecificationCoreText.h"
 #include "FontInterrogation.h"
 #include "FontMetricsNormalization.h"
 #include "FontPaletteValues.h"
 #include "Logging.h"
-#include "StyleFontSizeFunctions.h"
 #include "SystemFontDatabaseCoreText.h"
 #include "UnrealizedCoreTextFont.h"
 #include <CoreText/SFNTLayoutTypes.h>
@@ -52,7 +51,6 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/URLHash.h>
-#include <wtf/cf/NotificationCenterCF.h>
 #include <wtf/cf/TypeCastsCF.h>
 #include <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #include <wtf/unicode/CharacterNames.h>
@@ -170,33 +168,8 @@ RefPtr<Font> FontCache::similarFont(const FontDescription& description, const St
     return nullptr;
 }
 
-static void fontCacheRegisteredFontsChangedNotificationCallback(CFNotificationCenterRef, void* observer, CFStringRef, const void *, CFDictionaryRef)
-{
-    ASSERT_UNUSED(observer, isMainThread() && observer == &FontCache::forCurrentThread());
-
-    ensureOnMainThread([] {
-        FontCache::invalidateAllFontCaches();
-    });
-}
-
 void FontCache::platformInit()
 {
-    CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), this, &fontCacheRegisteredFontsChangedNotificationCallback, kCTFontManagerRegisteredFontsChangedNotification, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
-
-#if PLATFORM(IOS_FAMILY)
-    CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), this, &fontCacheRegisteredFontsChangedNotificationCallback, protect(getUIContentSizeCategoryDidChangeNotificationName()).get(), nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
-#endif
-
-    CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), this, &fontCacheRegisteredFontsChangedNotificationCallback, PAL::kAXSEnhanceTextLegibilityChangedNotification, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
-
-#if PLATFORM(MAC)
-    CFNotificationCenterRef center = CFNotificationCenterGetLocalCenterSingleton();
-    const CFStringRef notificationName = kCFLocaleCurrentLocaleDidChangeNotification;
-#else
-    CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenterSingleton();
-    const CFStringRef notificationName = CFSTR("com.apple.language.changed");
-#endif
-    CFNotificationCenterAddObserver(center, this, &fontCacheRegisteredFontsChangedNotificationCallback, notificationName, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 
 Vector<String> FontCache::systemFontFamilies()
@@ -558,7 +531,7 @@ struct SpecialCaseFontLookupResult {
 
 static std::optional<SpecialCaseFontLookupResult> fontDescriptorWithFamilySpecialCase(const AtomString& family, const FontDescription& fontDescription, float size, AllowUserInstalledFonts allowUserInstalledFonts)
 {
-    // FIXME: See comment in FontCascadeDescription::effectiveFamilyAt() in FontDescriptionCocoa.cpp
+    // FIXME: See comment in FontCascadeDescription::effectiveFamilyAt()
     std::optional<SystemFontKind> systemDesign;
 
     if (equalLettersIgnoringASCIICase(family, "ui-serif"_s))
@@ -736,7 +709,7 @@ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDe
         return nullptr;
 
     if (fontDescription.shouldAllowUserInstalledFonts() == AllowUserInstalledFonts::No)
-        m_seenFamiliesForPrewarming.add(FontCascadeDescription::foldedFamilyName(family));
+        m_seenFamiliesForPrewarming.add(FontFamilyName::fold(family));
 
     auto [syntheticBold, syntheticOblique] = computeNecessarySynthesis(font.get(), fontDescription, options).boldObliquePair();
 
@@ -823,7 +796,7 @@ RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription&
     if (!result)
         return lastResortFallbackFont(description);
 
-    // FontCascade::drawGlyphBuffer() requires that there are no duplicate Font objects which refer to the same thing. This is enforced in
+    // GlyphPainter::drawGlyphBuffer() requires that there are no duplicate Font objects which refer to the same thing. This is enforced in
     // FontCache::fontForPlatformData(), where our equality check is based on hashing the FontPlatformData, whose hash includes the raw CoreText
     // font pointer.
     RetainPtr substituteFont = m_fallbackFonts.add(result).iterator->get();
@@ -981,7 +954,7 @@ void FontCache::prewarm(PrewarmInformation&& prewarmInformation)
     if (!m_prewarmQueue)
         lazyInitialize(m_prewarmQueue, WorkQueue::create("WebKit font prewarm queue"_s));
 
-    m_prewarmQueue->dispatch([&database = m_databaseDisallowingUserInstalledFonts, prewarmInformation = WTF::move(prewarmInformation).isolatedCopy()] {
+    m_prewarmQueue->dispatch([&database = m_databaseDisallowingUserInstalledFonts, prewarmInformation = WTF::move(prewarmInformation)] {
         for (auto& family : prewarmInformation.seenFamilies)
             database.collectionForFamily(family);
 

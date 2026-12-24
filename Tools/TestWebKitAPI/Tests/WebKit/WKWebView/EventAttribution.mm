@@ -315,7 +315,7 @@ static void signUnlinkableTokenAndSendSecretToken(TokenSigningParty signingParty
     }, nil));
     auto wrappedKeyBytes = wrapPublicKeyWithRSAPSSOID(makeVector(publicKey.get()));
 
-    auto keyData = base64URLEncodeToString(wrappedKeyBytes);
+    String keyData = base64URLEncodeToString(wrappedKeyBytes);
     // The server.
     HTTPServer server([signingParty, &done, connectionCount = signingParty == TokenSigningParty::Source ? 1 : 0, &rsaPrivateKey, &modulusNBytes, &rng, &keyData, &secKey] (Connection connection) mutable {
         switch (++connectionCount) {
@@ -348,7 +348,7 @@ static void signUnlinkableTokenAndSendSecretToken(TokenSigningParty signingParty
                         const struct ccrsabssa_ciphersuite *ciphersuite = &ccrsabssa_ciphersuite_rsa4096_sha384;
                         RetainPtr blindedSignature = adoptNS([[NSMutableData alloc] initWithLength:modulusNBytes]);
                         ccrsabssa_sign_blinded_message(ciphersuite, rsaPrivateKey, blindedMessage->span().data(), blindedMessage->size(), static_cast<uint8_t *>([blindedSignature mutableBytes]), [blindedSignature length], rng);
-                        auto unlinkableToken = base64URLEncodeToString(span(blindedSignature.get()));
+                        String unlinkableToken = base64URLEncodeToString(span(blindedSignature.get()));
 
                         // Example response: { "unlinkable_token": "ABCD" }. "ABCD" should be Base64URL encoded.
                         auto response = makeString("HTTP/1.1 200 OK\r\n"
@@ -498,6 +498,31 @@ TEST(PrivateClickMeasurement, DatabaseLocation)
 
     [webViewToKeepNetworkProcessAlive synchronouslyLoadHTMLString:@"start network process again if it crashed during teardown"];
     EXPECT_EQ(webViewToKeepNetworkProcessAlive.get().configuration.websiteDataStore._networkProcessIdentifier, originalNetworkProcessPid);
+}
+
+TEST(PrivateClickMeasurement, NetworkProcessLaunchedDuringBundleIdentifierOverrideDoesNotKeepIt)
+{
+    RetainPtr configuration = configurationWithoutUsingDaemon();
+    RetainPtr dataStore = [configuration websiteDataStore];
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    [webView synchronouslyLoadHTMLString:@"start network process"];
+    [dataStore _terminateNetworkProcess];
+
+    [WKWebView _clearApplicationBundleIdentifierTestingOverride];
+    [WKWebView _setApplicationBundleIdentifier:@"org.webkit.NotATestApp"];
+    // Hold the override until the relaunched network process finishes launching.
+    pid_t networkProcessIdentifier = 0;
+    while (!(networkProcessIdentifier = [dataStore _networkProcessIdentifier]))
+        Util::spinRunLoop();
+    [WKWebView _clearApplicationBundleIdentifierTestingOverride];
+
+    [webView synchronouslyLoadHTMLString:@"use the relaunched network process"];
+    __block bool done = false;
+    [webView _setPrivateClickMeasurementAppBundleIDForTesting:@"test.bundle.id" completionHandler:^{
+        done = true;
+    }];
+    Util::run(&done);
+    EXPECT_EQ([dataStore _networkProcessIdentifier], networkProcessIdentifier);
 }
 
 #if PLATFORM(MAC) || PLATFORM(IOS) || PLATFORM(VISION)

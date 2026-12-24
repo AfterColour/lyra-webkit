@@ -110,6 +110,7 @@
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/ListDump.h>
 #include <wtf/MemoryFootprint.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/RAMSize.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SimpleStats.h>
@@ -222,14 +223,8 @@ NODELETE constexpr bool measurePhaseTiming()
 
 HashMap<const char*, GCTypeMap<SimpleStats>>& timingStats()
 {
-    static HashMap<const char*, GCTypeMap<SimpleStats>>* result;
-    static std::once_flag once;
-    std::call_once(
-        once,
-        [] {
-            result = new HashMap<const char*, GCTypeMap<SimpleStats>>();
-        });
-    return *result;
+    static NeverDestroyed<HashMap<const char*, GCTypeMap<SimpleStats>>> result;
+    return result;
 }
 
 SimpleStats& timingStats(const char* name, CollectionScope scope)
@@ -771,12 +766,12 @@ void Heap::destroyRetainedStringsInParallel()
                     for (size_t i = begin; i < end; ++i) {
                         auto& entry = strings[i];
                         if (!m_stringsFoundOnStack.contains(entry.first))
-                            entry.second = String();
+                            entry.second = nullptr;
                     }
                 }
             });
         strings.removeAllMatching([](const auto& entry) {
-            return entry.second.isNull();
+            return !entry.second;
         });
     }
     m_stringsFoundOnStack.clear();
@@ -1053,7 +1048,6 @@ void Heap::pruneDeadReferences()
     cancelDeferredWorkIfNeeded();
     reapWeakHandles();
     reconcileWeakGCHashTables();
-    sweepArrayBuffers();
     snapshotUnswept();
     reconcileWeakReferencesAtGCEnd();
     removeDeadCompilerWorklistEntries();
@@ -1911,7 +1905,7 @@ void Heap::willStartCollection(CollectionScope scope)
 
 void Heap::cancelDeferredWorkIfNeeded()
 {
-    vm().deferredWorkTimer->cancelPendingWork(vm());
+    WTF::protect(vm().deferredWorkTimer)->cancelPendingWork(vm());
 }
 
 void Heap::reapWeakHandles()
@@ -1939,9 +1933,18 @@ void Heap::reconcileWeakGCHashTables()
     });
 }
 
-void Heap::sweepArrayBuffers()
+void Heap::sweepArrayBuffersInParallel()
 {
-    m_arrayBuffers.sweep(vm(), collectionScope().value_or(CollectionScope::Full));
+    m_arrayBuffers.sweepInParallel(
+        vm(),
+        collectionScope().value_or(CollectionScope::Full),
+        [](ArrayBuffer* buffer) {
+            if (!buffer->canBeDeletedOnAnotherThread())
+                return false;
+            ASSERT(!buffer->refCount());
+            delete buffer;
+            return true;
+        });
 }
 
 void Heap::snapshotUnswept()

@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "GPUProcessConnection.h"
 #include "RemoteRenderingBackendIdentifier.h"
@@ -49,7 +49,6 @@ class NativeImage;
 
 namespace WebKit {
 class Mesh;
-class ModelConvertToBackingContext;
 class RemoteRenderingBackendProxy;
 class RemoteSharedResourceCacheProxy;
 class WebPage;
@@ -63,8 +62,8 @@ class RemoteGPUProxy final : public WebCore::WebGPUIntegration, private IPC::Con
     WTF_MAKE_TZONE_ALLOCATED(RemoteGPUProxy);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RemoteGPUProxy);
 public:
-    static RefPtr<RemoteGPUProxy> create(ModelConvertToBackingContext&, WebPage&);
-    static RefPtr<RemoteGPUProxy> create(ModelConvertToBackingContext&, RemoteRenderingBackendProxy&, SerialFunctionDispatcher&);
+    static RefPtr<RemoteGPUProxy> create(WebPage&);
+    static RefPtr<RemoteGPUProxy> create(RemoteRenderingBackendProxy&, SerialFunctionDispatcher&);
 
     virtual ~RemoteGPUProxy();
 
@@ -89,7 +88,7 @@ public:
     void updateExternalTexture(::WebGPU::Device&, const ::WebGPU::ExternalTexture&, const WebCore::MediaPlayerIdentifier&) final;
 #endif
     RemoteGPUIdentifier backing() const { return m_backing; }
-    NODELETE RefPtr<WebKit::Mesh> createModelBacking(unsigned width, unsigned height, WebModel::ImageAsset&& diffuseTexture, WebModel::ImageAsset&& specularTexture, bool standardDynamicRange, CompletionHandler<void(Vector<MachSendRight>&&)>&&);
+    RefPtr<WebKit::Mesh> createModelBacking(unsigned width, unsigned height, WebModel::ImageAsset&& diffuseTexture, WebModel::ImageAsset&& specularTexture, bool standardDynamicRange, CompletionHandler<void(Vector<MachSendRight>&&)>&&);
 
     // The WebGPU::Instance that the adapters are created from. Called on the dispatcher thread.
     Ref<WebGPU::RemoteWebGPUInstanceProxy> ensureInstance();
@@ -104,7 +103,7 @@ public:
 private:
     friend class WebGPU::RemoteWebGPUInstanceProxy;
 
-    RemoteGPUProxy(ModelConvertToBackingContext&, RemoteRenderingBackendProxy&, SerialFunctionDispatcher&);
+    RemoteGPUProxy(RemoteRenderingBackendProxy&, SerialFunctionDispatcher&);
     void initializeIPC(Ref<IPC::StreamClientConnection>&&, IPC::Connection& renderingBackendIPCConnection, IPC::StreamServerConnection::Handle&&);
 
     RemoteGPUProxy(const RemoteGPUProxy&) = delete;
@@ -158,9 +157,8 @@ private:
     void dispatch(Function<void()>&&) final;
     bool isCurrent() const final;
 
-    const Ref<ModelConvertToBackingContext> m_modelConvertToBackingContext;
     ThreadSafeWeakPtr<SerialFunctionDispatcher> m_dispatcher;
-    WeakPtr<GPUProcessConnection> m_gpuProcessConnection;
+    ThreadSafeWeakPtr<GPUProcessConnection> m_gpuProcessConnection;
     const RefPtr<IPC::StreamClientConnection> m_streamConnection;
     const RefPtr<IPC::Connection> m_gpuProcessIPCConnection;
     const Ref<RemoteRenderingBackendProxy> m_renderingBackend;
@@ -179,4 +177,4 @@ SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::RemoteGPUProxy)
     static bool isType(const WebCore::WebGPUIntegration& gpu) { return gpu.isRemoteGPUProxy(); }
 SPECIALIZE_TYPE_TRAITS_END()
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

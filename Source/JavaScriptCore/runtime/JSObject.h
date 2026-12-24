@@ -41,6 +41,7 @@
 #include <JavaScriptCore/PutPropertySlot.h>
 #include <JavaScriptCore/Structure.h>
 #include <JavaScriptCore/StructureTransitionTable.h>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/StdLibExtras.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -69,7 +70,8 @@ class VM;
 struct HashTable;
 struct HashTableValue;
 
-JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&, const String&);
+JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&, ASCIILiteral);
+JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&, StringImpl*);
 extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPropertyDefineError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPrivateFieldDefineError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPrivateMethodDefineError;
@@ -119,7 +121,7 @@ public:
     JS_EXPORT_PRIVATE static size_t estimatedSize(JSCell*, VM&);
     JS_EXPORT_PRIVATE static void analyzeHeap(JSCell*, HeapAnalyzer&);
 
-    JS_EXPORT_PRIVATE static String calculatedClassName(JSObject*);
+    JS_EXPORT_PRIVATE static RefPtr<StringImpl> calculatedClassName(JSObject*);
 
     // This is the fully virtual [[GetPrototypeOf]] internal function defined
     // in the ECMAScript 6 specification. Use this when doing a [[GetPrototypeOf]] 
@@ -522,6 +524,11 @@ public:
 
     JS_EXPORT_PRIVATE void seal(VM&);
     JS_EXPORT_PRIVATE void freeze(VM&);
+    bool hasFrozenCopyOnWriteButterfly() const { return isCopyOnWrite(indexingMode()) && !structure()->isStructureExtensible(); }
+    unsigned vectorElementAttributes() const
+    {
+        return hasFrozenCopyOnWriteButterfly() ? static_cast<unsigned>(PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete) : static_cast<unsigned>(PropertyAttribute::None);
+    }
     void materializeLazyOwnProperties(VM&);
     JS_EXPORT_PRIVATE static bool preventExtensions(JSObject*, JSGlobalObject*);
     NODELETE JS_EXPORT_PRIVATE static bool isExtensible(JSObject*, JSGlobalObject*);
@@ -639,7 +646,8 @@ public:
         return std::bit_cast<char*>(this) + butterflyOffset();
     }
 
-    JS_EXPORT_PRIVATE JSValue getMethod(JSGlobalObject*, CallData&, const Identifier&, const String& errorMessage);
+    JS_EXPORT_PRIVATE JSValue getMethod(JSGlobalObject*, CallData&, const Identifier&, StringImpl* errorMessage);
+    JSValue getMethod(JSGlobalObject* globalObject, CallData& callData, const Identifier& identifier, ASCIILiteral errorMessage) { return getMethod(globalObject, callData, identifier, StringImpl::createOrNull(errorMessage).get()); }
 
     bool canPerformFastPutInline(VM&, PropertyName);
     bool canPerformFastPutInlineExcludingProto();
@@ -724,6 +732,8 @@ protected:
     void convertInt32ForValue(VM&, JSValue);
     void convertDoubleForValue(VM&, JSValue);
     void convertFromCopyOnWrite(VM&);
+    bool tryFreezeWithCopyOnWrite(VM&);
+    void convertFrozenCopyOnWriteToArrayStorage(VM&);
 
     static Butterfly* createArrayStorageButterfly(VM&, JSObject* intendedOwner, Structure*, unsigned length, unsigned vectorLength, Butterfly* oldButterfly = nullptr);
     static Butterfly* tryCreateArrayStorageButterfly(VM&, JSObject* intendedOwner, Structure*, unsigned length, unsigned vectorLength, Butterfly* oldButterfly = nullptr);
@@ -1289,7 +1299,7 @@ inline size_t JSObject::butterflyTotalSize()
     return Butterfly::totalSize(preCapacity, structure->outOfLineCapacity(), hasIndexingHeader, indexingPayloadSizeInBytes);
 }
 
-inline int indexRelativeToBase(PropertyOffset offset)
+inline constexpr int indexRelativeToBase(PropertyOffset offset)
 {
     if (isOutOfLineOffset(offset))
         return offsetInOutOfLineStorage(offset) + Butterfly::indexOfPropertyStorage();
@@ -1297,18 +1307,31 @@ inline int indexRelativeToBase(PropertyOffset offset)
     return JSObject::offsetOfInlineStorage() / sizeof(EncodedJSValue) + offsetInInlineStorage(offset);
 }
 
-inline int offsetRelativeToBase(PropertyOffset offset)
+inline constexpr PropertyOffset propertyOffsetFromIndexRelativeToBase(int index)
 {
-    if (isOutOfLineOffset(offset))
-        return offsetInOutOfLineStorage(offset) * sizeof(EncodedJSValue) + Butterfly::offsetOfPropertyStorage();
-    return JSObject::offsetOfInlineStorage() + offsetInInlineStorage(offset) * sizeof(EncodedJSValue);
+    ASSERT(index);
+    static_assert(!(JSObject::offsetOfInlineStorage() % sizeof(EncodedJSValue)));
+    if (index >= 0)
+        return index - static_cast<int>(JSObject::offsetOfInlineStorage() / sizeof(EncodedJSValue));
+    return firstOutOfLineOffset + Butterfly::indexOfPropertyStorage() - 1 - index;
 }
 
-// Returns the maximum offset (away from zero) a load instruction will encode.
-inline size_t maxOffsetRelativeToBase(PropertyOffset offset)
+// Byte offset of a property slot from the object (inline) or from its butterfly (out-of-line).
+inline constexpr ptrdiff_t byteOffsetRelativeToBase(PropertyOffset offset)
 {
-    ptrdiff_t addressOffset = offsetRelativeToBase(offset);
-    return static_cast<size_t>(addressOffset);
+    if (isOutOfLineOffset(offset))
+        return offsetInOutOfLineStorage(offset) * static_cast<ptrdiff_t>(sizeof(EncodedJSValue)) + Butterfly::offsetOfPropertyStorage();
+    return static_cast<ptrdiff_t>(JSObject::offsetOfInlineStorage()) + offsetInInlineStorage(offset) * static_cast<ptrdiff_t>(sizeof(EncodedJSValue));
+}
+
+static_assert(WTF::isInBounds<int32_t>(byteOffsetRelativeToBase(firstOutOfLineOffset - 1)));
+static_assert(WTF::isInBounds<int32_t>(byteOffsetRelativeToBase(maxPropertyOffset)));
+
+inline constexpr int offsetRelativeToBase(PropertyOffset offset)
+{
+    ptrdiff_t displacement = byteOffsetRelativeToBase(offset);
+    RELEASE_ASSERT(WTF::isInBounds<int32_t>(displacement));
+    return static_cast<int>(displacement);
 }
 
 static_assert(!(sizeof(JSObjectWithButterfly) % sizeof(WriteBarrierBase<Unknown>)), "JSObject inline storage has correct alignment");

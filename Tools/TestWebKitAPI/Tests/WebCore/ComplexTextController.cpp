@@ -319,7 +319,7 @@ TEST_F(ComplexTextControllerTest, SubstitutedSpaceAdvanceDoesNotCompensateInRTL)
     FloatSize initialAdvance = FloatSize(-100, -30);
 
     std::array<char16_t, 4> characters { 0x627, 0x336, 0x20, 0x336 };
-    TextRun textRun(StringView(characters), 0, 0, ExpansionBehavior::defaultBehavior(), TextDirection::RTL);
+    TextRun textRun { StringView(characters), { .direction = TextDirection::RTL } };
     auto run = ComplexTextController::ComplexTextRun::create(advances, origins, { 500, 3, 500, 227 }, { 3, 2, 1, 0 }, initialAdvance, font.primaryFont(), std::span { characters }, 0, 0, 4, false);
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(WTF::move(run));
@@ -437,7 +437,7 @@ TEST_F(ComplexTextControllerTest, ExpansionDoesNotSlideAFollowingMark)
     auto spaceWidth = font.primaryFont().spaceWidth();
 
     std::array<char16_t, 3> characters { 'a', 0x20, 0x336 };
-    TextRun textRun(StringView(characters), 0, expansion);
+    TextRun textRun { StringView(characters), { .spacing = { .expansion = expansion } } };
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(makeMarkOnBaseRun(font.primaryFont(), std::span { characters }));
     ComplexTextController controller(font, textRun, runs);
@@ -452,9 +452,7 @@ TEST_F(ComplexTextControllerTest, ExpansionDoesNotSlideAFollowingMark)
     EXPECT_NEAR(width(glyphBuffer.advanceAt(2)), spaceWidth + expansion, 0.0001);
 }
 
-// Only Cocoa expands around ideographs in complex text; FontCascade::canExpandAroundIdeographsInComplexText() is
-// false everywhere else, so U+302A would take no opportunities and the expectations below would not hold.
-#if PLATFORM(COCOA)
+#if ENABLE(TEXT_JUSTIFICATION_AROUND_IDEOGRAPHS)
 // An expansion opportunity to a glyph's left widens the advance already emitted for the glyph before it. When that
 // earlier glyph is the cluster base, its marks owe the same compensation as for an opportunity on the base's right.
 TEST_F(ComplexTextControllerTest, LeftExpansionDoesNotSlideAFollowingMark)
@@ -472,7 +470,7 @@ TEST_F(ComplexTextControllerTest, LeftExpansionDoesNotSlideAFollowingMark)
     // emitted for its base, and one on its right. Neither 'a' nor 'b' is an opportunity, so those two are the run's
     // only ones.
     std::array<char16_t, 3> characters { 'a', 'b', 0x302A };
-    TextRun textRun(StringView(characters), 0, expansion);
+    TextRun textRun { StringView(characters), { .spacing = { .expansion = expansion } } };
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(makeMarkOnBaseRun(font.primaryFont(), std::span { characters }));
     ComplexTextController controller(font, textRun, runs);
@@ -486,7 +484,7 @@ TEST_F(ComplexTextControllerTest, LeftExpansionDoesNotSlideAFollowingMark)
     EXPECT_NEAR(width(glyphBuffer.advanceAt(1)), 0, 0.0001);
     EXPECT_NEAR(width(glyphBuffer.advanceAt(2)), clusterAdvance + expansion, 0.0001);
 }
-#endif // PLATFORM(COCOA)
+#endif // ENABLE(TEXT_JUSTIFICATION_AROUND_IDEOGRAPHS)
 
 #if USE(CORE_TEXT)
 // Synthetic bold smears ink at paint time and does not reach the advances, so a synthetically bolded run
@@ -534,13 +532,13 @@ TEST_F(ComplexTextControllerTest, TabWidthDoesNotSlideAFollowingMark)
 
     std::array<char16_t, 3> characters { 'a', '\t', 0x336 };
     TextRun textRun { StringView(characters) };
-    textRun.setTabSize(true, TabSize(8));
+    textRun.spacing().tabSize = TabSize(8);
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(makeMarkOnBaseRun(font.primaryFont(), std::span { characters }));
     ComplexTextController controller(font, textRun, runs);
 
     // The tab starts where the leading glyph ended, so that is the position the next tab stop is measured from.
-    auto tabWidth = font.tabWidth(font.primaryFont(), textRun.tabSize(), leadingGlyphAdvance);
+    auto tabWidth = font.tabWidth(font.primaryFont(), *textRun.spacing().tabSize, leadingGlyphAdvance);
     EXPECT_GT(tabWidth, 0);
     // Otherwise the substitution would be a no-op and the test could not tell compensated from uncompensated.
     EXPECT_NE(tabWidth, clusterAdvance);
@@ -583,7 +581,7 @@ TEST_F(ComplexTextControllerTest, LetterSpacingDoesNotSlideAMarkInRTL)
     font.update();
 
     std::array<char16_t, 4> characters { 0x627, 0x336, 0x628, 0x336 };
-    TextRun textRun(StringView(characters), 0, 0, ExpansionBehavior::defaultBehavior(), TextDirection::RTL);
+    TextRun textRun { StringView(characters), { .direction = TextDirection::RTL } };
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(makeMarkOnBaseRunRTL(font.primaryFont(), std::span { characters }));
     ComplexTextController controller(font, textRun, runs);
@@ -616,7 +614,7 @@ TEST_F(ComplexTextControllerTest, WordSpacingDoesNotSlideAMarkInRTL)
     EXPECT_NE(spaceWidth + wordSpacing, clusterAdvance);
 
     std::array<char16_t, 4> characters { 0x627, 0x336, 0x20, 0x336 };
-    TextRun textRun(StringView(characters), 0, 0, ExpansionBehavior::defaultBehavior(), TextDirection::RTL);
+    TextRun textRun { StringView(characters), { .direction = TextDirection::RTL } };
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(makeMarkOnBaseRunRTL(font.primaryFont(), std::span { characters }));
     ComplexTextController controller(font, textRun, runs);
@@ -641,14 +639,14 @@ TEST_F(ComplexTextControllerTest, TabWidthDoesNotSlideAMarkInRTL)
     font.update();
 
     std::array<char16_t, 4> characters { 0x627, 0x336, '\t', 0x336 };
-    TextRun textRun(StringView(characters), 0, 0, ExpansionBehavior::defaultBehavior(), TextDirection::RTL);
-    textRun.setTabSize(true, TabSize(8));
+    TextRun textRun { StringView(characters), { .direction = TextDirection::RTL } };
+    textRun.spacing().tabSize = TabSize(8);
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(makeMarkOnBaseRunRTL(font.primaryFont(), std::span { characters }));
     ComplexTextController controller(font, textRun, runs);
 
     // The tab is the first glyph with an advance, so the next tab stop is measured from zero.
-    auto tabWidth = font.tabWidth(font.primaryFont(), textRun.tabSize(), 0);
+    auto tabWidth = font.tabWidth(font.primaryFont(), *textRun.spacing().tabSize, 0);
     EXPECT_GT(tabWidth, 0);
     // Otherwise the substitution would be a no-op and the test could not tell compensated from uncompensated.
     EXPECT_NE(tabWidth, clusterAdvance);
@@ -679,7 +677,7 @@ TEST_F(ComplexTextControllerTest, SyntheticBoldDoesNotSlideAMarkInRTL)
     EXPECT_GT(syntheticBoldOffset, 0);
 
     std::array<char16_t, 4> characters { 0x627, 0x336, 0x628, 0x336 };
-    TextRun textRun(StringView(characters), 0, 0, ExpansionBehavior::defaultBehavior(), TextDirection::RTL);
+    TextRun textRun { StringView(characters), { .direction = TextDirection::RTL } };
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(makeMarkOnBaseRunRTL(syntheticBoldFont, std::span { characters }));
     ComplexTextController controller(font, textRun, runs);
@@ -704,7 +702,7 @@ TEST_F(ComplexTextControllerTest, LeftExpansion)
     font.update();
 
     std::array<char16_t, 1> characters { 'a' };
-    TextRun textRun(StringView(characters), 0, 100, ExpansionBehavior::forceLeftOnly());
+    TextRun textRun { StringView(characters), { .spacing = { .expansion = 100, .expansionBehavior = ExpansionBehavior::forceLeftOnly() } } };
     auto run = ComplexTextController::ComplexTextRun::create({ FloatSize(24, 0) }, { }, { 16 }, { 0 }, FloatSize(), font.primaryFont(), std::span { characters }, 0, 0, 1, true);
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(WTF::move(run));
@@ -781,7 +779,7 @@ TEST_F(ComplexTextControllerTest, TotalWidthWithJustification)
     FloatSize initialAdvance = FloatSize();
 
     std::array<char16_t, 5> characters { 0x644, ' ', 0x644, ' ', 0x644 };
-    TextRun textRun(StringView(characters), 0, 14, ExpansionBehavior::defaultBehavior(), TextDirection::RTL);
+    TextRun textRun { StringView(characters), { .direction = TextDirection::RTL, .spacing = { .expansion = 14 } } };
     auto run = ComplexTextController::ComplexTextRun::create(advances, origins, { 5, 6, 7, 8, 9 }, { 4, 3, 2, 1, 0 }, initialAdvance, font.primaryFont(), std::span { characters }, 0, 0, 5, false);
     Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
     runs.append(WTF::move(run));
@@ -798,6 +796,31 @@ TEST_F(ComplexTextControllerTest, TotalWidthWithJustification)
         + width(glyphBuffer.advanceAt(3))
         + width(glyphBuffer.advanceAt(4))
         , controller.totalAdvance().width(), 0.0001);
+}
+
+TEST_F(ComplexTextControllerTest, MissingSoftHyphenHasItsOwnGlyph)
+{
+    FontCascadeDescription description;
+    description.setOneFamily("Times"_s);
+    description.setUsedSize(80);
+    FontCascade font(WTF::move(description));
+    font.update();
+
+    std::array<char16_t, 3> characters { 'a', softHyphen, 'b' };
+    for (bool ltr : { true, false }) {
+        TextRun textRun { StringView(characters), { .direction = ltr ? TextDirection::LTR : TextDirection::RTL } };
+        Vector<Ref<ComplexTextController::ComplexTextRun>> runs;
+        runs.append(ComplexTextController::ComplexTextRun::create(font.primaryFont(), std::span { characters }, 0, 0, characters.size(), ltr));
+        ComplexTextController controller(font, textRun, runs);
+
+        GlyphBuffer glyphBuffer;
+        controller.advance(characters.size(), &glyphBuffer);
+        ASSERT_EQ(glyphBuffer.size(), 3u);
+        EXPECT_GT(width(glyphBuffer.advanceAt(0)), 0);
+        EXPECT_EQ(width(glyphBuffer.advanceAt(1)), 0);
+        EXPECT_EQ(glyphBuffer.uncheckedStringOffsetAt(1), 1);
+        EXPECT_GT(width(glyphBuffer.advanceAt(2)), 0);
+    }
 }
 
 }

@@ -96,6 +96,7 @@ bool isValidMarkerStyleProperty(CSSPropertyID id)
     case CSSPropertyID::LetterSpacing:
     case CSSPropertyID::LineBreak:
     case CSSPropertyID::LineHeight:
+    case CSSPropertyID::LinkParameters:
     case CSSPropertyID::ListStyle:
     case CSSPropertyID::OverflowWrap:
     case CSSPropertyID::Quotes:
@@ -255,7 +256,8 @@ bool isValidFirstLetterStyleProperty(CSSPropertyID id)
     case CSSPropertyID::TextTransform:
     case CSSPropertyID::TextUnderlinePosition:
     case CSSPropertyID::TextUnderlineOffset:
-    case CSSPropertyID::VerticalAlign:
+    case CSSPropertyID::AlignmentBaseline:
+    case CSSPropertyID::BaselineShift:
     case CSSPropertyID::Visibility:
     case CSSPropertyID::WebkitBorderHorizontalSpacing:
     case CSSPropertyID::WebkitBorderVerticalSpacing:
@@ -337,7 +339,8 @@ bool isValidFirstLineStyleProperty(CSSPropertyID id)
     case CSSPropertyID::TextTransform:
     case CSSPropertyID::TextUnderlinePosition:
     case CSSPropertyID::TextUnderlineOffset:
-    case CSSPropertyID::VerticalAlign:
+    case CSSPropertyID::AlignmentBaseline:
+    case CSSPropertyID::BaselineShift:
     case CSSPropertyID::Visibility:
     case CSSPropertyID::WebkitFontSmoothing:
     case CSSPropertyID::WordSpacing:

@@ -107,7 +107,7 @@ GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(GStreamerCaptureDevice&
     std::call_once(debugRegisteredFlag, [] {
         GST_DEBUG_CATEGORY_INIT(webkit_audio_capture_source_debug, "webkitaudiocapturesource", 0, "WebKit Audio Capture Source.");
     });
-    GST_DEBUG_OBJECT(m_capturer->pipeline(), "Created AudioCaptureSource for device %s", makeUTF8CString(persistentID()));
+    GST_DEBUG_OBJECT(m_capturer->pipeline(), "Created AudioCaptureSource for device %s", persistentID());
 
     auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
     singleton.registerCapturer(m_capturer.copyRef());
@@ -134,7 +134,7 @@ GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(const CaptureDevice& de
 
 GStreamerAudioCaptureSource::~GStreamerAudioCaptureSource()
 {
-    GST_DEBUG_OBJECT(m_capturer->pipeline(), "Un-registering AudioCaptureSource for device %s", makeUTF8CString(persistentID()));
+    GST_DEBUG_OBJECT(m_capturer->pipeline(), "Un-registering AudioCaptureSource for device %s", persistentID());
     auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
     singleton.unregisterCapturer(*m_capturer);
 }

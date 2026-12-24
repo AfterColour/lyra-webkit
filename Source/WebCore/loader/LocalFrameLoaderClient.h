@@ -36,7 +36,9 @@
 #include <WebCore/LinkIcon.h>
 #include <WebCore/LoaderMalloc.h>
 #include <WebCore/RegistrableDomain.h>
+#include <WebCore/ResourceLoadNotifier.h>
 #include <WebCore/ResourceLoaderIdentifier.h>
+#include <WebCore/ScriptExecutionContextIdentifier.h>
 #include <wtf/Forward.h>
 #include <wtf/Platform.h>
 #include <wtf/TZoneMalloc.h>
@@ -97,11 +99,13 @@ class RTCPeerConnectionHandler;
 class ResourceError;
 class ResourceTiming;
 class SecurityOrigin;
+class SecurityOriginData;
 class SharedBuffer;
 class SubstituteData;
 class Widget;
 
 enum class LoadWillContinueInAnotherProcess : bool;
+enum class IsNavigationToCurrentFragment : bool;
 enum class LockBackForwardList : bool;
 enum class FromDownloadAttribute : bool { No , Yes };
 enum class IsSameDocumentNavigation : bool { No, Yes };
@@ -112,6 +116,7 @@ struct BackForwardFrameItemIdentifierType;
 using BackForwardFrameItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardFrameItemIdentifierType>>;
 
 struct BackForwardItemIdentifierType;
+struct PolicyContainer;
 struct StringWithDirection;
 
 using BackForwardItemIdentifier = ProcessQualified<ObjectIdentifier<BackForwardItemIdentifierType>>;
@@ -149,7 +154,7 @@ public:
 
     virtual void assignIdentifierToInitialRequest(ResourceLoaderIdentifier, DocumentLoader*, const ResourceRequest&) = 0;
 
-    virtual void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse& redirectResponse) = 0;
+    virtual void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse& redirectResponse, const std::optional<NetworkRequestDetails>&) = 0;
     virtual bool shouldUseCredentialStorage(DocumentLoader*, ResourceLoaderIdentifier) = 0;
     virtual void dispatchDidReceiveAuthenticationChallenge(DocumentLoader*, ResourceLoaderIdentifier, const AuthenticationChallenge&) = 0;
 #if USE(PROTECTION_SPACE_AUTH_CALLBACK)
@@ -178,7 +183,7 @@ public:
     virtual void dispatchDidChangeLocationWithinPage() = 0;
     virtual void dispatchDidPushStateWithinPage() = 0;
     virtual void dispatchDidReplaceStateWithinPage() = 0;
-    virtual void dispatchDidPopStateWithinPage() = 0;
+    virtual void dispatchDidPopStateWithinPage(IsNavigationToCurrentFragment) = 0;
     virtual void dispatchWillClose() = 0;
     virtual void dispatchDidReceiveIcon() { }
     virtual void dispatchDidStartProvisionalLoad() = 0;
@@ -234,7 +239,6 @@ public:
     virtual bool supportsAsyncShouldGoToHistoryItem() const = 0;
     virtual void shouldGoToHistoryItemAsync(HistoryItem&, CompletionHandler<void(ShouldGoToHistoryItem)>&&) const = 0;
     virtual void dispatchGoToBackForwardItemAtIndex(int steps) = 0;
-    virtual void dispatchEnqueueHistoryTraversalDelta(int delta) = 0;
     virtual void dispatchEnqueueHistoryTraversalToItem(BackForwardFrameItemIdentifier, CompletionHandler<void(bool)>&&) = 0;
 
     virtual bool shouldFallBack(const ResourceError&) const = 0;
@@ -382,8 +386,13 @@ public:
     virtual bool isParentProcessAFullWebBrowser() const { return false; }
 
     virtual void dispatchLoadEventToOwnerElementInAnotherProcess() = 0;
+    virtual void renderFallbackContentInOwnerElementInAnotherProcess();
 
     virtual void documentLoaderDetached(NavigationIdentifier, LoadWillContinueInAnotherProcess) { }
+
+    virtual void documentCommitted(ScriptExecutionContextIdentifier resultingClientIdentifier, ScriptExecutionContextIdentifier documentIdentifier);
+    virtual void documentDestroyed(ScriptExecutionContextIdentifier);
+    virtual void networkClientSettingsForTesting(ScriptExecutionContextIdentifier, CompletionHandler<void(std::optional<SecurityOriginData>&&, PolicyContainer&&)>&&);
 
     virtual void frameNameChanged(const String&) { }
 
@@ -391,6 +400,7 @@ public:
 
 #if ENABLE(CONTENT_EXTENSIONS)
     virtual void didExceedNetworkUsageThreshold();
+    virtual void addNetworkUsageToParentFrameResourceMonitor(size_t);
 #endif
 
     virtual void applyMonitorUnloadToOwnerFrame(IFrameUnloadReason);

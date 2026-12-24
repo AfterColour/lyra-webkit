@@ -24,9 +24,11 @@
  */
 
 #import "config.h"
-#if ENABLE(WEB_PUSH_NOTIFICATIONS)
-
 #import "WebPushDaemonMain.h"
+
+#import "WKMain.h"
+
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
 
 #import "AuxiliaryProcess.h"
 #import "DaemonConnection.h"
@@ -35,6 +37,8 @@
 #import "DaemonUtilities.h"
 #import "LogInitialization.h"
 #import "Logging.h"
+#import "MessageNames.h"
+#import "WebKitFrameworkBundle.h"
 #import "WebPushDaemon.h"
 #import <Foundation/Foundation.h>
 #import <WebCore/LogInitialization.h>
@@ -107,9 +111,9 @@ static void applySandbox()
     static ASCIILiteral profileName = "/com.apple.WebKit.webpushd.mac.sb"_s;
     static ASCIILiteral userDirectorySuffix = "com.apple.webkit.webpushd"_s;
 #endif
-    NSBundle *bundle = [NSBundle bundleForClass:NSClassFromString(@"WKWebView")];
+    RetainPtr bundle = webKitFrameworkBundle();
     auto profilePath = makeString(String([bundle resourcePath]), profileName);
-    if (FileSystem::fileExists(profilePath)) {
+    if (FileSystem::fileExists(profilePath.impl())) {
         AuxiliaryProcess::applySandboxProfileForDaemon(profilePath, userDirectorySuffix);
         return;
     }
@@ -137,10 +141,10 @@ static String getWebPushDirectoryPathWithMigrationIfNecessary()
 
     String oldDatabasePath = FileSystem::pathByAppendingComponent(oldPath, "PushDatabase.db"_s);
     String newDatabasePath = FileSystem::pathByAppendingComponent(newPath, "PushDatabase.db"_s);
-    if (FileSystem::fileExists(oldDatabasePath) && !FileSystem::fileExists(newDatabasePath)) {
-        FileSystem::makeAllDirectories(newPath);
+    if (FileSystem::fileExists(oldDatabasePath.impl()) && !FileSystem::fileExists(newDatabasePath.impl())) {
+        FileSystem::makeAllDirectories(newPath.impl());
         bool migrated = WebCore::SQLiteFileSystem::moveDatabaseFile(oldDatabasePath, newDatabasePath);
-        RELEASE_LOG(Push, "Moved push database to new container path %" PUBLIC_LOG_STRING " with result: %d", makeUTF8CString(newDatabasePath), migrated);
+        RELEASE_LOG(Push, "Moved push database to new container path %" PUBLIC_LOG_STRING " with result: %d", newDatabasePath, migrated);
     }
 
     return newPath;
@@ -153,6 +157,8 @@ int WebPushDaemonMain(int argc, char** argv)
 {
     @autoreleasepool {
         WTF::initializeMainThread();
+        // It decodes every request as an IPC message.
+        IPC::setMessageTable(IPC::completeMessageTable());
 
         auto transaction = adoptOSObject(os_transaction_create("com.apple.webkit.webpushd.push-service-main"));
         auto peerEntitlementName = entitlementName;
@@ -183,6 +189,7 @@ int WebPushDaemonMain(int argc, char** argv)
             { "incomingPushServiceName", required_argument, 0, 'p' },
             { "useMockPushService", no_argument, 0, 'f' },
             { "builtInNotifications", no_argument, 0, 'b' },
+            { "enableWebCenterClickRelay", no_argument, 0, 'r' },
             { 0, 0, 0, 0 }
         };
 
@@ -190,6 +197,7 @@ int WebPushDaemonMain(int argc, char** argv)
         const char* incomingPushServiceName = defaultIncomingPushServiceName;
         bool useMockPushService = false;
         bool builtInNotifications = false;
+        bool enableWebCenterClickRelay = false;
 
         int c;
         int optionIndex;
@@ -206,6 +214,9 @@ int WebPushDaemonMain(int argc, char** argv)
                 break;
             case 'b':
                 builtInNotifications = true;
+                break;
+            case 'r':
+                enableWebCenterClickRelay = true;
                 break;
             default:
                 fprintf(stderr, "Unknown option: %c\n", optopt);
@@ -232,6 +243,15 @@ int WebPushDaemonMain(int argc, char** argv)
             String webClipCachePath = FileSystem::pathByAppendingComponent(webPushDirectoryPath, "WebClipCache.plist"_s);
 
             ::WebPushD::WebPushDaemon::singleton().startPushService(String::fromLatin1(incomingPushServiceName), pushDatabasePath, webClipCachePath);
+
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+            // Off unless asked for: how webpushd observing its web centers interacts with SafariNotificationAgent
+            // hasn't been verified on a real system yet.
+            if (enableWebCenterClickRelay)
+                ::WebPushD::WebPushDaemon::singleton().startWebCenterClickRelay();
+#else
+            UNUSED_VARIABLE(enableWebCenterClickRelay);
+#endif
         }
     }
     CFRunLoopRun();
@@ -242,3 +262,11 @@ int WebPushDaemonMain(int argc, char** argv)
 
 #endif // ENABLE(WEB_PUSH_NOTIFICATIONS)
 
+int WKWebPushDaemonMain(int argc, char** argv)
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    return WebKit::WebPushDaemonMain(argc, argv);
+#else
+    return -1;
+#endif
+}

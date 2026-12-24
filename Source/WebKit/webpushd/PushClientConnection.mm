@@ -195,7 +195,7 @@ RefPtr<PushClientConnection> PushClientConnection::create(xpc_connection_t conne
     }
 
     if (!hasValidPushPartition) {
-        RELEASE_LOG_ERROR(Push, "PushClientConnection::create failed: invalid push partition %{public}s", makeUTF8CString(pushPartition));
+        RELEASE_LOG_ERROR(Push, "PushClientConnection::create failed: invalid push partition %{public}s", pushPartition);
         return nullptr;
     }
 
@@ -410,6 +410,17 @@ void PushClientConnection::getWebCenterNotificationsForTesting(CompletionHandler
     WebPushDaemon::singleton().getWebCenterNotificationsForTesting(*this, WTF::move(completionHandler));
 #else
     completionHandler({ });
+#endif
+}
+
+void PushClientConnection::activateLatestWebCenterNotificationForTesting(const String& centerIdentifier, unsigned activationCount, CompletionHandler<void(unsigned)>&& completionHandler)
+{
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    WebPushDaemon::singleton().activateLatestWebCenterNotificationForTesting(*this, centerIdentifier, activationCount, WTF::move(completionHandler));
+#else
+    UNUSED_PARAM(centerIdentifier);
+    UNUSED_PARAM(activationCount);
+    completionHandler(0);
 #endif
 }
 

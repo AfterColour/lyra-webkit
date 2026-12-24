@@ -24,6 +24,7 @@
 #include "TextDecorationPainter.h"
 
 #include "FontCascade.h"
+#include "GlyphInkIntersections.h"
 #include "GraphicsContext.h"
 #include "HTMLAnchorElement.h"
 #include "InlineIteratorLineBox.h"
@@ -211,7 +212,7 @@ void TextDecorationPainter::paintBackgroundDecorations(const Style::ComputedStyl
                 || style.textDecorationSkipInk() == TextDecorationSkipInk::All)) {
                 if (!m_context.paintingDisabled()) {
                     auto underlineBoundingBox = m_context.computeUnderlineBoundsForText(paintRect, m_isPrinting);
-                    auto intersections = m_font.lineSegmentsForIntersectionsWithRect(textRun, decorationGeometry.textOrigin, underlineBoundingBox);
+                    auto intersections = GlyphInkIntersections::segments(m_font, textRun, decorationGeometry.textOrigin, underlineBoundingBox);
                     if (!intersections.isEmpty()) {
                         auto dilationAmount = std::min(underlineBoundingBox.height(), style.metricsOfPrimaryFont().height() / 5);
                         auto boundaries = differenceWithDilation({ 0, paintRect.width() }, WTF::move(intersections), dilationAmount);
@@ -367,16 +368,16 @@ static void collectStylesForRenderer(TextDecorationPainter::Styles& result, cons
     };
 
     auto styleForRenderer = [&](const RenderObject& renderer) -> CheckedRef<const Style::ComputedStyle> {
-        auto& elementRenderer = styleRenderer(renderer);
-        if (pseudoElementType && elementRenderer.style().hasPseudoStyle(*pseudoElementType)) {
+        CheckedRef elementRenderer = styleRenderer(renderer);
+        if (pseudoElementType && elementRenderer->style().hasPseudoStyle(*pseudoElementType)) {
             if (auto textRenderer = dynamicDowncast<RenderText>(renderer))
                 return *textRenderer->lazyPseudoElementStyle({ *pseudoElementType });
-            return *elementRenderer.lazyPseudoElementStyle({ *pseudoElementType });
+            return *elementRenderer->lazyPseudoElementStyle({ *pseudoElementType });
         }
-        return firstLineStyle ? elementRenderer.firstLineStyle() : elementRenderer.style();
+        return firstLineStyle ? elementRenderer->firstLineStyle() : elementRenderer->style();
     };
 
-    auto* current = &renderer;
+    CheckedPtr current = &renderer;
     do {
         CheckedRef style = styleForRenderer(*current);
         extractDecorations(style, style->textDecorationLine());

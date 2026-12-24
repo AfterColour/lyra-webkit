@@ -27,6 +27,7 @@
 
 #include "ExtractedNodeInfo.h"
 #include "TextExtractionURLCache.h"
+#include "WebKitSharedExportMacros.h"
 #include <wtf/CompletionHandler.h>
 #include <wtf/NativePromise.h>
 #include <wtf/OptionSet.h>
@@ -52,11 +53,12 @@ namespace WebKit {
 using TextExtractionVersion = unsigned;
 
 enum class TextExtractionOptionFlag : uint8_t {
-    IncludeURLs          = 1 << 0,
-    IncludeRects         = 1 << 1,
-    ShortenURLs          = 1 << 2,
-    IncludeSelectOptions = 1 << 3,
-    IncludeTagName       = 1 << 4,
+    IncludeURLs                  = 1 << 0,
+    IncludeRects                 = 1 << 1,
+    ShortenURLs                  = 1 << 2,
+    IncludeSelectOptions         = 1 << 3,
+    IncludeTagName               = 1 << 4,
+    PreserveContainerIdentifiers = 1 << 5,
 };
 
 enum class TextExtractionOutputFormat : uint8_t {
@@ -126,12 +128,12 @@ struct TextExtractionResult {
     Vector<TextExtractionLineContent> lineContents;
 };
 
-void convertToText(WebCore::TextExtraction::Item&&, TextExtractionOptions&&, CompletionHandler<void(TextExtractionResult&&)>&&);
+WEBKIT_SHARED_EXPORT void convertToText(WebCore::TextExtraction::Item&&, TextExtractionOptions&&, CompletionHandler<void(TextExtractionResult&&)>&&);
 
-std::optional<ExtractedNodeInfo> parseExtractedNodeInfo(StringView);
+WEBKIT_SHARED_EXPORT std::optional<ExtractedNodeInfo> parseExtractedNodeInfo(StringView);
 
-String foldTextForReplacement(const String& source);
+WEBKIT_SHARED_EXPORT String foldTextForReplacement(const String& source);
 
-String applyReplacements(const String& text, const Vector<std::pair<String, String>>& replacementStrings);
+WEBKIT_SHARED_EXPORT String applyReplacements(const String& text, const Vector<std::pair<String, String>>& replacementStrings);
 
 } // namespace WebKit

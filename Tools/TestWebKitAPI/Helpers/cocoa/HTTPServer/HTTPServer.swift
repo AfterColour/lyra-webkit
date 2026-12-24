@@ -203,8 +203,11 @@ public struct HTTPServer: ~Copyable {
         /// The HTTPS protocol.
         case https
 
-        /// The HTTPS protocol, using a legacy version of TLS.
-        case httpsWithLegacyTLS
+        /// The HTTPS protocol, restricted to TLS 1.0.
+        case httpsWithTLS10
+
+        /// The HTTPS protocol, restricted to a 3DES cipher suite.
+        case httpsWith3DES
 
         /// The HTTP2 protocol without framing, using raw bytes instead.
         case http2Raw
@@ -366,7 +369,7 @@ public struct HTTPServer: ~Copyable {
 extension HTTPServer.`Protocol` {
     fileprivate var scheme: String {
         switch self {
-        case .https, .httpsWithLegacyTLS, .http2Raw, .http2, .http3: "https"
+        case .https, .httpsWithTLS10, .httpsWith3DES, .http2Raw, .http2, .http3: "https"
         case .http, .httpsProxy, .httpsProxyWithAuthentication, .http2Proxy: "http"
         }
     }
@@ -374,14 +377,14 @@ extension HTTPServer.`Protocol` {
     fileprivate var recordsRequests: Bool {
         switch self {
         case .http2, .http3, .http2Proxy: true
-        case .http, .https, .httpsWithLegacyTLS, .http2Raw, .httpsProxy, .httpsProxyWithAuthentication: false
+        case .http, .https, .httpsWithTLS10, .httpsWith3DES, .http2Raw, .httpsProxy, .httpsProxyWithAuthentication: false
         }
     }
 
     fileprivate var usesHTTPMessaging: Bool {
         switch self {
         case .http2, .http3, .http2Proxy: true
-        case .http, .https, .httpsWithLegacyTLS, .http2Raw, .httpsProxy, .httpsProxyWithAuthentication: false
+        case .http, .https, .httpsWithTLS10, .httpsWith3DES, .http2Raw, .httpsProxy, .httpsProxyWithAuthentication: false
         }
     }
 }
@@ -403,7 +406,8 @@ extension HTTPServerCore.`Protocol` {
             switch `protocol` {
             case .http: .http
             case .https: .https
-            case .httpsWithLegacyTLS: .httpsWithLegacyTLS
+            case .httpsWithTLS10: .httpsWithTLS10
+            case .httpsWith3DES: .httpsWith3DES
             case .http2Raw: .http2Raw
             case .http2: .http2
             case .http3: .http3
@@ -534,16 +538,25 @@ extension HTTPServer {
 
         /// Waits for the client to send a request.
         ///
-        /// - Returns: The path of the request, or `nil` once the client has closed the connection.
+        /// - Returns: The request, or `nil` once the client has closed the connection.
         /// - Throws: An error if the request cannot be parsed.
-        public func receiveRequestPath() async throws -> String? {
+        public func receiveRequest() async throws -> ReceivedRequest? {
             let request = await connection.receiveHTTPRequest()
             guard !request.isEmpty else {
                 return nil
             }
 
             let parser = HTTPRequestComponentParser(request: request)
-            return try parser.path
+            let path = try parser.path
+            return ReceivedRequest(path: path, headerFields: parser.headerFields)
+        }
+
+        /// Waits for the client to send a request.
+        ///
+        /// - Returns: The path of the request, or `nil` once the client has closed the connection.
+        /// - Throws: An error if the request cannot be parsed.
+        public func receiveRequestPath() async throws -> String? {
+            try await receiveRequest()?.path
         }
 
         /// Sends data to the client exactly as given, without adding any HTTP framing.
@@ -554,10 +567,57 @@ extension HTTPServer {
             try await connection.send(Data(data.utf8))
         }
 
+        /// Sends a complete response, with a `Content-Length` header field for its body.
+        ///
+        /// - Parameters:
+        ///   - statusCode: The status code of the response, such as 200 or 404.
+        ///   - headerFields: The header fields of the response, other than `Content-Length`.
+        ///   - body: The body of the response.
+        /// - Throws: An error if the response could not be sent.
+        public func send(statusCode: Int = 200, headerFields: [String: String] = [:], body: Data = Data()) async throws {
+            let response = HTTPResponseData(
+                statusCode: UInt(statusCode),
+                headerFields: headerFields.map { (name: $0.key, value: $0.value) },
+                body: body
+            )
+            try await connection.send(response.serialize())
+        }
+
+        /// Sends a complete response whose body is text, with a `Content-Length` header field for its body.
+        ///
+        /// - Parameters:
+        ///   - statusCode: The status code of the response, such as 200 or 404.
+        ///   - headerFields: The header fields of the response, other than `Content-Length`.
+        ///   - body: The body of the response, sent as UTF-8.
+        /// - Throws: An error if the response could not be sent.
+        public func send(statusCode: Int = 200, headerFields: [String: String] = [:], body: String) async throws {
+            try await send(statusCode: statusCode, headerFields: headerFields, body: Data(body.utf8))
+        }
+
         /// Closes the connection.
         public func terminate() async {
             // Through the server, so that shutting it down does not also try to terminate this connection.
             await server.terminateIfNeeded(connection)
+        }
+    }
+}
+
+extension HTTPServer.Connection {
+    /// A request that a client sent on a connection, as returned by ``receiveRequest()``.
+    public struct ReceivedRequest: Sendable {
+        /// The path of the request, including any query.
+        public let path: String
+
+        fileprivate let headerFields: [(name: String, value: String)]
+
+        /// Finds the value of a header field of the request.
+        ///
+        /// - Parameter name: The name of the header field, matched case-insensitively.
+        /// - Returns: The value of the first header field with this name, without surrounding whitespace, or `nil` if the
+        ///   request has no such header field.
+        public func headerField(_ name: String) -> String? {
+            let lowercasedName = name.lowercased()
+            return headerFields.first { $0.name.lowercased() == lowercasedName }?.value
         }
     }
 }

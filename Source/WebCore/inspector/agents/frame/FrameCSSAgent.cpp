@@ -48,7 +48,6 @@
 #include "Document.h"
 #include "DocumentInlines.h"
 #include "DocumentPage.h"
-#include "ElementAncestorIteratorInlines.h"
 #include "ExtensionStyleSheets.h"
 #include "FrameDOMAgent.h"
 #include "HTMLHeadElement.h"
@@ -339,21 +338,23 @@ Inspector::CommandResultOf<RefPtr<JSON::ArrayOf<Inspector::Protocol::CSS::RuleMa
                 }
             }
         }
+    }
 
-        if (!includeInherited || *includeInherited) {
-            inherited = JSON::ArrayOf<Inspector::Protocol::CSS::InheritedStyleEntry>::create();
-            for (Ref ancestor : ancestorsOfType<Element>(*element)) {
-                Ref parentStyleResolver = ancestor->styleResolver();
-                auto parentMatchedRules = parentStyleResolver->styleRulesForElement(ancestor.ptr(), Style::Resolver::AllCSSRules);
-                auto entry = Inspector::Protocol::CSS::InheritedStyleEntry::create()
-                    .setMatchedCSSRules(buildArrayForMatchedRuleList(parentMatchedRules, styleResolver, ancestor))
-                    .release();
-                if (RefPtr styledElement = dynamicDowncast<StyledElement>(ancestor); styledElement && protect(styledElement->cssomStyle())->length()) {
-                    Ref inlineStyleSheet = asInspectorStyleSheet(*styledElement);
-                    entry->setInlineStyle(inlineStyleSheet->buildObjectForStyle(protect(inlineStyleSheet->styleForId(InspectorCSSId(inlineStyleSheet->id(), 0)))));
-                }
-                inherited->addItem(WTF::move(entry));
+    if (!includeInherited || *includeInherited) {
+        inherited = JSON::ArrayOf<Inspector::Protocol::CSS::InheritedStyleEntry>::create();
+        CheckedPtr domAgent = protect(m_instrumentingAgents)->persistentFrameDOMAgent();
+        for (RefPtr ancestor = originalElement->parentElementInComposedTree(); ancestor; ancestor = ancestor->parentElementInComposedTree()) {
+            Ref parentStyleResolver = ancestor->styleResolver();
+            auto parentMatchedRules = parentStyleResolver->styleRulesForElement(ancestor.get(), Style::Resolver::AllCSSRules);
+            auto entry = Inspector::Protocol::CSS::InheritedStyleEntry::create()
+                .setMatchedCSSRules(buildArrayForMatchedRuleList(parentMatchedRules, styleResolver, *ancestor))
+                .release();
+            entry->setNodeId(domAgent->pushNodePathToFrontend(ancestor.get()));
+            if (RefPtr styledElement = dynamicDowncast<StyledElement>(*ancestor); styledElement && protect(styledElement->cssomStyle())->length()) {
+                Ref inlineStyleSheet = asInspectorStyleSheet(*styledElement);
+                entry->setInlineStyle(inlineStyleSheet->buildObjectForStyle(protect(inlineStyleSheet->styleForId(InspectorCSSId(inlineStyleSheet->id(), 0)))));
             }
+            inherited->addItem(WTF::move(entry));
         }
     }
 
@@ -429,8 +430,9 @@ Inspector::CommandResult<void> FrameCSSAgent::setStyleSheetText(const Inspector:
     return { };
 }
 
-Inspector::CommandResult<Ref<Inspector::Protocol::CSS::CSSStyle>> FrameCSSAgent::setStyleText(Ref<JSON::Object>&& styleId, const String& text)
+Inspector::CommandResult<Ref<Inspector::Protocol::CSS::CSSStyle>> FrameCSSAgent::setStyleText(Ref<JSON::Object>&& styleIdMoveIn, const String& text)
 {
+    const Ref styleId = WTF::move(styleIdMoveIn);
     Inspector::Protocol::ErrorString errorString;
 
     InspectorCSSId compoundId { styleId };
@@ -452,8 +454,9 @@ Inspector::CommandResult<Ref<Inspector::Protocol::CSS::CSSStyle>> FrameCSSAgent:
     return inspectorStyleSheet->buildObjectForStyle(protect(inspectorStyleSheet->styleForId(compoundId)));
 }
 
-Inspector::CommandResult<Ref<Inspector::Protocol::CSS::CSSRule>> FrameCSSAgent::setRuleSelector(Ref<JSON::Object>&& ruleId, const String& selector)
+Inspector::CommandResult<Ref<Inspector::Protocol::CSS::CSSRule>> FrameCSSAgent::setRuleSelector(Ref<JSON::Object>&& ruleIdMoveIn, const String& selector)
 {
+    const Ref ruleId = WTF::move(ruleIdMoveIn);
     Inspector::Protocol::ErrorString errorString;
 
     InspectorCSSId compoundId { ruleId };
@@ -562,8 +565,9 @@ Inspector::CommandResult<Ref<JSON::ArrayOf<String>>> FrameCSSAgent::getSupported
     return InspectorCSSAgent::systemFontFamilyNames();
 }
 
-Inspector::CommandResult<void> FrameCSSAgent::forcePseudoState(Inspector::Protocol::DOM::NodeId nodeId, Ref<JSON::Array>&& forcedPseudoClasses)
+Inspector::CommandResult<void> FrameCSSAgent::forcePseudoState(Inspector::Protocol::DOM::NodeId nodeId, Ref<JSON::Array>&& forcedPseudoClassesMoveIn)
 {
+    const Ref forcedPseudoClasses = WTF::move(forcedPseudoClassesMoveIn);
     Inspector::Protocol::ErrorString errorString;
 
     RefPtr element = elementForId(errorString, nodeId);
@@ -572,7 +576,7 @@ Inspector::CommandResult<void> FrameCSSAgent::forcePseudoState(Inspector::Protoc
 
     PseudoClassHashSet forcedPseudoClassesToSet;
     for (const auto& pseudoClassValue : forcedPseudoClasses.get()) {
-        auto pseudoClassString = pseudoClassValue->asString();
+        String pseudoClassString = pseudoClassValue->asString();
         if (!pseudoClassString)
             return makeUnexpected("Unexpected non-string value in given forcedPseudoClasses"_s);
 
@@ -605,9 +609,10 @@ Inspector::CommandResult<void> FrameCSSAgent::forcePseudoState(Inspector::Protoc
         }
     }
 
+    Ref document = element->document();
     if (!forcedPseudoClassesToSet.isEmpty()) {
         m_nodeIdToForcedPseudoState.set(nodeId, WTF::move(forcedPseudoClassesToSet));
-        m_documentsWithForcedPseudoStates.add(&element->document());
+        m_documentsWithForcedPseudoStates.add(document.get());
     } else {
         if (!m_nodeIdToForcedPseudoState.remove(nodeId))
             return { };
@@ -615,7 +620,7 @@ Inspector::CommandResult<void> FrameCSSAgent::forcePseudoState(Inspector::Protoc
             m_documentsWithForcedPseudoStates.clear();
     }
 
-    protect(element->document().styleScope())->didChangeStyleSheetEnvironment();
+    protect(document->styleScope())->didChangeStyleSheetEnvironment();
 
     return { };
 }
@@ -813,7 +818,7 @@ void FrameCSSAgent::documentDetached(Document& document)
 {
     Vector<CSSStyleSheet*> emptyList;
     setActiveStyleSheetsForDocument(document, emptyList);
-    m_documentToKnownCSSStyleSheets.remove(&document);
+    m_documentToKnownCSSStyleSheets.remove(document);
 }
 
 void FrameCSSAgent::fontDataChanged()
@@ -842,6 +847,12 @@ void FrameCSSAgent::activeStyleSheetsUpdated(Document& document)
     setActiveStyleSheetsForDocument(document, cssStyleSheets);
 }
 
+void FrameCSSAgent::didMutateStyleSheet(CSSStyleSheet& styleSheet, StyleSheetMutation mutation)
+{
+    if (RefPtr inspectorStyleSheet = m_cssStyleSheetToInspectorStyleSheet.get(&styleSheet))
+        inspectorStyleSheet->pageStyleSheetDidMutate(mutation);
+}
+
 void FrameCSSAgent::reset()
 {
     m_idToInspectorStyleSheet.clear();
@@ -850,8 +861,8 @@ void FrameCSSAgent::reset()
     m_documentToKnownCSSStyleSheets.clear();
     m_nodeToInspectorStyleSheet.clear();
 
-    for (auto& document : m_documentsWithForcedPseudoStates)
-        document->styleScope().didChangeStyleSheetEnvironment();
+    for (Ref document : m_documentsWithForcedPseudoStates)
+        protect(document->styleScope())->didChangeStyleSheetEnvironment();
     m_nodeIdToForcedPseudoState.clear();
     m_documentsWithForcedPseudoStates.clear();
 
@@ -977,7 +988,7 @@ Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSRule>> FrameCSSAgent::buildArrayF
     if (computedStyle.animations().isInitial())
         return result;
 
-    HashSet<CSSKeyframesRule*> seenKeyframesRules;
+    HashSet<Ref<CSSKeyframesRule>> seenKeyframesRules;
     for (auto& animation : computedStyle.animations().usedValues()) {
         auto keyframesName = animation.name().tryKeyframesName();
         if (!keyframesName || keyframesName->name.isEmpty())
@@ -998,7 +1009,7 @@ Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSRule>> FrameCSSAgent::buildArrayF
         wrappers.collectScopeWrappers(*styleScope);
 
         RefPtr keyframesRule = wrappers.getWrapperForKeyframesRuleInSheets(styleRule.get());
-        if (!keyframesRule || !seenKeyframesRules.add(keyframesRule.get()).isNewEntry)
+        if (!keyframesRule || !seenKeyframesRules.add(*keyframesRule).isNewEntry)
             continue;
 
         for (unsigned i = 0; i < keyframesRule->length(); ++i) {
@@ -1048,7 +1059,7 @@ void FrameCSSAgent::collectAllStyleSheets(Vector<InspectorStyleSheet*>& result)
 void FrameCSSAgent::collectAllDocumentStyleSheets(Document& document, Vector<CSSStyleSheet*>& result)
 {
     auto cssStyleSheets = document.styleScope().activeStyleSheetsForInspector();
-    for (auto& cssStyleSheet : cssStyleSheets)
+    for (auto& cssStyleSheet : borrow(cssStyleSheets))
         collectStyleSheets(cssStyleSheet.ptr(), result);
 }
 
@@ -1068,11 +1079,11 @@ void FrameCSSAgent::setActiveStyleSheetsForDocument(Document& document, Vector<C
 {
     bool shouldReport = !documentIsReportedByPageCSSAgent();
 
-    HashSet<CSSStyleSheet*>& previouslyKnownActiveStyleSheets = m_documentToKnownCSSStyleSheets.add(&document, HashSet<CSSStyleSheet*>()).iterator->value;
+    HashSet<CSSStyleSheet*>& previouslyKnownActiveStyleSheets = m_documentToKnownCSSStyleSheets.add(document, HashSet<CSSStyleSheet*>()).iterator->value;
 
     HashSet<CSSStyleSheet*> removedStyleSheets(previouslyKnownActiveStyleSheets);
     Vector<CSSStyleSheet*> addedStyleSheets;
-    for (auto& activeStyleSheet : activeStyleSheets) {
+    for (auto& activeStyleSheet : borrow(activeStyleSheets)) {
         if (removedStyleSheets.contains(activeStyleSheet))
             removedStyleSheets.remove(activeStyleSheet);
         else

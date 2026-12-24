@@ -104,8 +104,9 @@ JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::createUninit
 }
 
 template<typename Adaptor>
-JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlobalObject* globalObject, Structure* structure, RefPtr<ArrayBuffer>&& buffer, size_t byteOffset, std::optional<size_t> length)
+JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlobalObject* globalObject, Structure* structure, RefPtr<ArrayBuffer>&& bufferMoveIn, size_t byteOffset, std::optional<size_t> length)
 {
+    RefPtr buffer = WTF::move(bufferMoveIn);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     size_t elementSize = sizeof(typename Adaptor::Type);
@@ -127,7 +128,7 @@ JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlo
         return nullptr;
     }
 
-    ConstructionContext context(vm, structure, WTF::move(buffer), byteOffset, length);
+    ConstructionContext context(vm, structure, *buffer, byteOffset, length);
     ASSERT(context);
     JSGenericTypedArrayView* result =
         new (NotNull, allocateCell<JSGenericTypedArrayView>(vm))
@@ -139,7 +140,7 @@ JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlo
 template<typename Adaptor>
 JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(VM& vm, Structure* structure, RefPtr<typename Adaptor::ViewType>&& impl)
 {
-    ConstructionContext context(vm, structure, impl->possiblySharedBuffer(), impl->byteOffsetRaw(), impl->isAutoLength() ? std::nullopt : std::optional { impl->lengthRaw() });
+    ConstructionContext context(vm, structure, *impl->possiblySharedBuffer(), impl->byteOffsetRaw(), impl->isAutoLength() ? std::nullopt : std::optional { impl->lengthRaw() });
     ASSERT(context);
     JSGenericTypedArrayView* result =
         new (NotNull, allocateCell<JSGenericTypedArrayView>(vm))
@@ -247,10 +248,17 @@ bool JSGenericTypedArrayView<Adaptor>::setWithSpecificType(
     size_t sourceBytes = length * otherElementSize;
     bool overlapping = sameBlock && length && destination < source + sourceBytes && source < destination + destinationBytes;
 
-    // Handle cases (1) and (2A).
-    if (!overlapping
-        || (elementSize == otherElementSize && destination <= source)
-        || type == CopyType::LeftToRight) {
+    // Handle case (1).
+    if (!overlapping) {
+        auto* destinationElements = typedVector() + offset;
+        const auto* sourceElements = other->typedVector() + otherOffset;
+        for (size_t i = 0; i < length; ++i)
+            destinationElements[i] = OtherAdaptor::template convertTo<Adaptor>(sourceElements[i]);
+        return true;
+    }
+
+    // Handle case (2A).
+    if ((elementSize == otherElementSize && destination <= source) || type == CopyType::LeftToRight) {
         for (size_t i = 0; i < length; ++i) {
             setIndexQuicklyToNativeValue(
                 offset + i, OtherAdaptor::template convertTo<Adaptor>(
@@ -407,12 +415,12 @@ void JSGenericTypedArrayView<Adaptor>::copyFromInt32ShapeArray(size_t offset, JS
         WTF::copyElements(spanReinterpretCast<uint32_t>(typedSpan().subspan(offset)), std::span { std::bit_cast<const uint64_t*>(array->butterfly()->contiguous().data() + objectOffset), length });
         return;
     }
+
+    auto* destination = typedVector() + offset;
+    const auto* source = array->butterfly()->contiguous().data() + objectOffset;
     for (size_t i = 0; i < length; ++i) {
-        JSValue value = array->butterfly()->contiguous().at(array, static_cast<unsigned>(i + objectOffset)).get();
-        if (!!value) [[likely]]
-            setIndexQuicklyToNativeValue(offset + i, Adaptor::toNativeFromInt32(value.asInt32()));
-        else
-            setIndexQuicklyToNativeValue(offset + i, Adaptor::toNativeFromUndefined());
+        JSValue value = source[i].get();
+        destination[i] = value ? Adaptor::toNativeFromInt32(value.asInt32()) : Adaptor::toNativeFromUndefined();
     }
 }
 
@@ -430,10 +438,10 @@ void JSGenericTypedArrayView<Adaptor>::copyFromDoubleShapeArray(size_t offset, J
         return;
     }
 
-    for (size_t i = 0; i < length; ++i) {
-        double d = array->butterfly()->contiguousDouble().at(array, static_cast<unsigned>(i + objectOffset));
-        setIndexQuicklyToNativeValue(offset + i, Adaptor::toNativeFromDouble(d));
-    }
+    auto* destination = typedVector() + offset;
+    const auto* source = array->butterfly()->contiguousDouble().data() + objectOffset;
+    for (size_t i = 0; i < length; ++i)
+        destination[i] = Adaptor::toNativeFromDouble(source[i]);
 }
 
 template<typename Adaptor>
@@ -635,7 +643,7 @@ bool JSGenericTypedArrayView<Adaptor>::defineOwnProperty(
     if (index) {
         auto throwTypeErrorIfNeeded = [&] (ASCIILiteral errorMessage) -> bool {
             if (shouldThrow)
-                throwTypeError(globalObject, scope, makeString(errorMessage, *index));
+                throwTypeError(globalObject, scope, makeString(errorMessage, *index).impl());
             return false;
         };
 

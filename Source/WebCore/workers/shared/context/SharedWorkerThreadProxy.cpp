@@ -31,7 +31,6 @@
 #include "Chrome.h"
 #include "DocumentSettingsValues.h"
 #include "ErrorEvent.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FileSystemStorageConnection.h"
 #include "FrameLoader.h"
@@ -51,11 +50,13 @@
 #include "SharedWorkerThread.h"
 #include "SocketProvider.h"
 #include "StorageConnection.h"
+#include "TaskSource.h"
 #include "WebRTCProvider.h"
 #include "WorkerClient.h"
 #include "WorkerFetchResult.h"
 #include "WorkerInitializationData.h"
 #include "WorkerThread.h"
+#include <wtf/Borrow.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebCore {
@@ -81,6 +82,7 @@ static WorkerParameters generateWorkerParameters(const WorkerFetchResult& worker
         workerFetchResult.contentSecurityPolicy,
         false,
         workerFetchResult.crossOriginEmbedderPolicy,
+        workerFetchResult.ipAddressSpace,
         MonotonicTime::now(),
         parseReferrerPolicy(workerFetchResult.referrerPolicy, ReferrerPolicySource::HTTPHeader).value_or(ReferrerPolicy::EmptyString),
         workerOptions.type,
@@ -152,7 +154,7 @@ void SharedWorkerThreadProxy::notifyNetworkStateChange(bool isOnline)
     postTaskForModeToWorkerOrWorkletGlobalScope([isOnline] (ScriptExecutionContext& context) {
         auto& globalScope = downcast<WorkerGlobalScope>(context);
         globalScope.setIsOnline(isOnline);
-        protect(globalScope.eventLoop())->queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
+        globalScope.queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
             globalScope->dispatchEvent(Event::create(isOnline ? eventNames().onlineEvent : eventNames().offlineEvent, Event::CanBubble::No, Event::IsCancelable::No));
         });
     }, WorkerRunLoop::defaultMode());
@@ -167,7 +169,7 @@ void SharedWorkerThreadProxy::postExceptionToWorkerObject(const String& errorMes
     if (protect(m_workerThread->WorkerOrWorkletThread::globalScope())->settingsValues().workerParseErrorReportingEnabled)
         return;
 
-    callOnMainThread([sharedWorkerIdentifier = m_workerThread->identifier(), errorMessage = errorMessage.isolatedCopy(), lineNumber, columnNumber, sourceURL = sourceURL.isolatedCopy()] {
+    callOnMainThread([sharedWorkerIdentifier = m_workerThread->identifier(), errorMessage, lineNumber, columnNumber, sourceURL] {
         bool isErrorEvent = true;
         if (RefPtr connection = SharedWorkerContextManager::singleton().connection())
             connection->postErrorToWorkerObject(sharedWorkerIdentifier, errorMessage, lineNumber, columnNumber, sourceURL, isErrorEvent);
@@ -178,7 +180,7 @@ void SharedWorkerThreadProxy::reportErrorToWorkerObject(const String& errorMessa
 {
     assertIsCurrent(m_workerThread);
 
-    callOnMainThread([sharedWorkerIdentifier = m_workerThread->identifier(), errorMessage = errorMessage.isolatedCopy()] {
+    callOnMainThread([sharedWorkerIdentifier = m_workerThread->identifier(), errorMessage] {
         bool isErrorEvent = false;
         if (RefPtr connection = SharedWorkerContextManager::singleton().connection())
             connection->postErrorToWorkerObject(sharedWorkerIdentifier, errorMessage, 0, 0, { }, isErrorEvent);
@@ -240,7 +242,8 @@ void SharedWorkerThreadProxy::setResourceCachingDisabledByWebInspector(bool)
 
 void SharedWorkerThreadProxy::networkStateChanged(bool isOnLine)
 {
-    for (auto& weakProxy : allSharedWorkerThreadProxies().values()) {
+    auto weakProxies = copyToVector(allSharedWorkerThreadProxies().values());
+    for (auto& weakProxy : borrow(weakProxies)) {
         if (RefPtr proxy = weakProxy.get())
             proxy->notifyNetworkStateChange(isOnLine);
     }

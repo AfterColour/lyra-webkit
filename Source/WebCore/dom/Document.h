@@ -47,6 +47,7 @@
 #include <WebCore/MutationObserverOptions.h>
 #include <WebCore/OriginKeyed.h>
 #include <WebCore/PageIdentifier.h>
+#include <WebCore/PermissionsPolicy.h>
 #include <WebCore/PlaybackTargetClientContextIdentifier.h>
 #include <WebCore/PseudoElementIdentifier.h>
 #include <WebCore/QualifiedName.h>
@@ -84,10 +85,10 @@
 #include <wtf/ThreadingPrimitives.h>
 #endif
 
-#if __has_include(<WebKitAdditions/DocumentAdditionsIncludes.h>)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnon-modular-include-in-module"
-#include <WebKitAdditions/DocumentAdditionsIncludes.h>
+#include <WebKitAdditions/PredominantPageAppearance.h>
 #pragma clang diagnostic pop
 #endif
 
@@ -153,6 +154,7 @@ class DocumentSharedObjectPool;
 class DocumentSyncData;
 class DocumentTimeline;
 class AnimationTimelinesController;
+class AnimationTriggersController;
 class DocumentType;
 class EditingBehavior;
 class Editor;
@@ -226,7 +228,6 @@ class OrientationNotifier;
 class Page;
 class PaintWorklet;
 class PaintWorkletGlobalScope;
-class PermissionsPolicy;
 class PlatformMouseEvent;
 class PointerEvent;
 class ProcessingInstruction;
@@ -305,6 +306,10 @@ class ContentChangeObserver;
 class DOMTimerHoldingTank;
 #endif
 
+#if ENABLE(SPATIAL_PORTAL)
+class SpatialPortalController;
+#endif
+
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
 class DocumentImmersive;
 #endif
@@ -320,6 +325,8 @@ struct ElementCreationOptions;
 struct FocusOptions;
 struct ImportNodeOptions;
 struct IntersectionObserverData;
+struct DocumentURLMutationPolicy;
+struct NavigationRequester;
 struct OwnerPermissionsPolicyData;
 struct SecurityPolicyViolationEventInit;
 struct StartViewTransitionOptions;
@@ -338,6 +345,7 @@ class RTCPeerConnection;
 #endif
 
 enum class CollectionType : uint8_t;
+enum class DocumentURLMutationAudience : uint8_t;
 enum class CSSPropertyID : uint16_t;
 enum class DidUpdateAnyContentRelevancy : bool;
 
@@ -391,6 +399,7 @@ struct RandomCachingKey;
 namespace Style {
 class ComputedStyle;
 class CustomPropertyRegistry;
+class Image;
 class Resolver;
 class Scope;
 class DocumentScope;
@@ -451,9 +460,12 @@ using RenderingContext = Variant<
     Ref<WebGLRenderingContext>,
     Ref<WebGL2RenderingContext>,
 #endif
+#if ENABLE(WEBGPU)
     Ref<GPUCanvasContext>,
+#endif
     Ref<ImageBitmapRenderingContext>,
     Ref<CanvasRenderingContext2D>
+
 >;
 
 class DocumentParserYieldToken {
@@ -721,6 +733,7 @@ public:
     // Other methods (not part of DOM)
     bool isSynthesized() const { return m_isSynthesized; }
 
+    DocumentClasses documentClasses() const { return m_documentClasses; }
     bool isHTMLDocument() const { return m_documentClasses.contains(DocumentClass::HTML); }
     bool isXHTMLDocument() const { return m_documentClasses.contains(DocumentClass::XHTML); }
     bool isXMLDocument() const { return m_documentClasses.contains(DocumentClass::XML); }
@@ -771,9 +784,9 @@ public:
     ExtensionStyleSheets* extensionStyleSheetsIfExists() LIFETIME_BOUND { return m_extensionStyleSheets.get(); }
     inline ExtensionStyleSheets& extensionStyleSheets(); // Defined in DocumentInlines.h.
 
-    NODELETE const Style::CustomPropertyRegistry& customPropertyRegistry() const;
-    NODELETE const CSSCounterStyleRegistry& counterStyleRegistry() const;
-    NODELETE CSSCounterStyleRegistry& counterStyleRegistry();
+    NODELETE const Style::CustomPropertyRegistry& customPropertyRegistry() const LIFETIME_BOUND;
+    NODELETE const CSSCounterStyleRegistry& counterStyleRegistry() const LIFETIME_BOUND;
+    NODELETE CSSCounterStyleRegistry& counterStyleRegistry() LIFETIME_BOUND;
     // Returns true the first time a user script with this world, URL and source is recorded for this document.
     // The match patterns and page ID are not part of the identity, so a page-scoped copy and a wider copy of the same script count as one.
     bool recordInjectedUserScript(const DOMWrapperWorld&, const UserScript&);
@@ -803,8 +816,8 @@ public:
     void urlsAffectingQuirksDidChange();
 
     // The page's device scale factor, or 1 without a page.
-    NODELETE float deviceScaleFactor() const { return m_deviceScaleFactor; }
-    void updateDeviceScaleFactor();
+    NODELETE WEBCORE_EXPORT float deviceScaleFactor() const;
+    void updateRenderViewState();
     NODELETE float pixelSnappingScaleFactor() const;
 
     NODELETE WEBCORE_EXPORT bool useElevatedUserInterfaceLevel() const;
@@ -869,8 +882,11 @@ public:
     inline CachedResourceLoader& cachedResourceLoader(); // Defined in DocumentResourceLoader.h
 
     WEBCORE_EXPORT void didBecomeCurrentDocumentInFrame();
+    enum class DocumentIsGoingAway : bool { No, Yes };
+    void destroyRenderTree(DocumentIsGoingAway);
     void destroyRenderTree();
-    WEBCORE_EXPORT void willBeRemovedFromFrame();
+    void updateRenderTreeForOwnerElementBox();
+    WEBCORE_EXPORT void willBeRemovedFromFrame(LocalFrame* backForwardCacheFrame = nullptr);
 
     // Override ScriptExecutionContext methods to do additional work
     WEBCORE_EXPORT bool shouldBypassMainWorldContentSecurityPolicy() const final;
@@ -958,7 +974,10 @@ public:
     WEBCORE_EXPORT void setURL(URL&&);
     WEBCORE_EXPORT const URL& urlForBindings();
 
-    URL adjustedURL() const;
+    OptionSet<DocumentURLMutationAudience> documentURLMutationAudience();
+    // What document.URL is for the scripts that link components are hidden from, whichever script is running.
+    const URL& adjustedURLForBindings() LIFETIME_BOUND;
+    URL navigationSourceURL() const;
     ConsistentQueryParameterFilteringLevel consistentQueryParameterFilteringLevelForBindings();
 
     const URL& creationURL() const LIFETIME_BOUND { return m_creationURL; }
@@ -1285,6 +1304,9 @@ public:
 
     WEBCORE_EXPORT String domain() const;
     ExceptionOr<void> setDomain(const String& newDomain);
+    String domainForBindings();
+    ExceptionOr<void> setDomainForBindings(const String& newDomain);
+    String originForBindings();
 
     NODELETE void overrideLastModified(const std::optional<WallTime>&);
     WEBCORE_EXPORT String lastModified() const;
@@ -1372,6 +1394,7 @@ public:
 
     WEBCORE_EXPORT Document* mainFrameDocument() const;
     bool isTopDocument() const { return mainFrameDocument() == this; }
+    NODELETE bool isTopLevelMediaDocument() const;
 
     RefPtr<Document> sameOriginTopLevelTraversable() const;
 
@@ -1451,6 +1474,11 @@ public:
 
     void registerForDocumentSuspensionCallbacks(Element&);
     void unregisterForDocumentSuspensionCallbacks(Element&);
+
+#if ENABLE(SPATIAL_PORTAL)
+    void registerSpatialPortalController(SpatialPortalController&);
+    void unregisterSpatialPortalController(SpatialPortalController&);
+#endif
 
     void documentWillBecomeInactive();
     void suspend(ReasonForSuspension);
@@ -1616,8 +1644,8 @@ public:
     const DocumentEventTiming& eventTiming() const LIFETIME_BOUND { return m_eventTiming; }
 
     LargestContentfulPaintData& largestContentfulPaintData() const;
-    void didLoadImage(Element&, CachedImage*) const;
-    void didPaintImage(Element&, CachedImage*, FloatRect localRect) const;
+    void didLoadImage(Element&, const Style::Image*) const;
+    void didPaintImage(Element&, const Style::Image*, FloatRect localRect) const;
     void didPaintText(const RenderBlockFlow&, FloatRect localRect, bool isOnlyTextBoxForElement) const;
 
     unsigned requestAnimationFrame(Ref<RequestAnimationFrameCallback>&&);
@@ -1763,6 +1791,9 @@ public:
     AXCustomColorModeController& axCustomColorModeController();
 
     WEBCORE_EXPORT bool isAXCustomColorModeActive() const;
+
+    std::optional<PredominantPageAppearance> cachedPredominantPageAppearance() const { return m_predominantPageAppearance; }
+    void setCachedPredominantPageAppearance(PredominantPageAppearance appearance) { m_predominantPageAppearance = appearance; }
 #endif
 
     NODELETE void adjustStyleColorOptionsIfNeeded(OptionSet<StyleColorOptions>&) const;
@@ -1854,6 +1885,7 @@ public:
     void microphoneCaptureStateDidChange();
     void screenshareCaptureStateDidChange();
     void setShouldListenToVoiceActivity(bool);
+    bool shouldListenToVoiceActivity() const { return m_shouldListenToVoiceActivity; }
     void voiceActivityDetected();
     NODELETE bool hasMutedAudioCaptureDevice() const;
 #endif
@@ -2016,6 +2048,8 @@ public:
     WEBCORE_EXPORT bool hasProgressBasedScrollDrivenAnimation() const;
     StyleOriginatedTimelinesController* styleOriginatedTimelinesController() LIFETIME_BOUND { return m_styleOriginatedTimelinesController.get(); }
     StyleOriginatedTimelinesController& ensureStyleOriginatedTimelinesController();
+    AnimationTriggersController* animationTriggersController() LIFETIME_BOUND { return m_animationTriggersController.get(); }
+    AnimationTriggersController& ensureAnimationTriggersController();
     void keyframesRuleDidChange(const String& name);
 
     void addTopLayerElement(Element&);
@@ -2168,6 +2202,14 @@ public:
     void addCanvasNeedingPreparationForDisplayOrFlush(CanvasRenderingContext&);
     void removeCanvasNeedingPreparationForDisplayOrFlush(CanvasRenderingContext&);
 
+    void addCanvasRecordingForPrinting(CanvasRenderingContext&);
+    void stopCanvasRecordingsForPrinting();
+    bool isDispatchingBeforePrintEvent() const { return m_isDispatchingBeforePrintEvent; }
+    void setIsDispatchingBeforePrintEvent(bool isDispatching) { m_isDispatchingBeforePrintEvent = isDispatching; }
+    bool isInPrintEventCycle() const { return m_isInPrintEventCycle; }
+    void dispatchBeforePrintEvent();
+    void dispatchAfterPrintEvent();
+
     void serviceCanvasPaintEvents();
     void requestCanvasPaintEvent(HTMLCanvasElement&);
     void cancelCanvasPaintEvent(HTMLCanvasElement&);
@@ -2229,7 +2271,7 @@ public:
     WEBCORE_EXPORT FrameMemoryMonitor& frameMemoryMonitor();
 
 #if ENABLE(CONTENT_EXTENSIONS)
-    NODELETE ResourceMonitor* resourceMonitorIfExists();
+    NODELETE WEBCORE_EXPORT ResourceMonitor* resourceMonitorIfExists();
     ResourceMonitor& resourceMonitor();
     NODELETE ResourceMonitor* parentResourceMonitorIfExists();
 
@@ -2320,6 +2362,8 @@ private:
     void setRenderer(RenderObject*) = delete;
 
     void createRenderTree();
+    void updateRenderTreesForDescendantFrames();
+    bool ownerElementGeneratesBox() const;
     void detachParser();
 
     // Recomputes the safe area opt-in from the current viewport arguments and, if it changed, pushes
@@ -2353,6 +2397,13 @@ private:
     void updateTitleFromTitleElement();
     void updateTitle(const StringWithDirection&);
     void updateBaseURL();
+    bool isCrossSiteScript();
+    bool isKnownTrackingScript();
+    DocumentURLMutationPolicy documentURLMutationPolicy();
+    bool shouldAdjustURLForBindings();
+    URL adjustedURL() const;
+    bool shouldAdjustReferrerForBindings(const NavigationRequester&);
+    bool shouldAdjustOriginForBindings();
 
     RefPtr<HTMLMetaElement> determineActiveThemeColorMetaElement();
     void themeColorChanged();
@@ -2457,7 +2508,7 @@ private:
     bool computeHasUnpartitionedStorageAccess(const DocumentLoader*) const;
 
     inline Ref<DocumentSyncData> syncData();
-    NODELETE void populateDocumentSyncDataForNewlyConstructedDocument(DocumentSyncDataType);
+    void populateDocumentSyncDataForNewlyConstructedDocument(DocumentSyncDataType);
 
     RegionFixedPair absoluteEventRegionForNode(Node&);
 
@@ -2486,7 +2537,7 @@ private:
     URL m_cookieURL; // The URL to use for cookie access.
     URL m_firstPartyForCookies; // The policy URL for third-party cookie blocking.
     URL m_siteForCookies; // The policy URL for Same-Site cookies.
-    URL m_adjustedURL; // The URL to return for bindings after a cross-site navigation when advanced privacy protections are enabled.
+    std::optional<URL> m_adjustedURL; // The URL to return for bindings after a cross-site navigation when advanced privacy protections are enabled.
     std::optional<ConsistentQueryParameterFilteringLevel> m_consistentQueryParameterFilteringLevelForBindings;
 
     // Document.documentURI:
@@ -2597,11 +2648,17 @@ private:
     // would be managed.
     WeakHashSet<CanvasRenderingContext> m_canvasContextsToPrepare;
 
+    WeakHashSet<CanvasRenderingContext> m_canvasesRecordingForPrinting;
+
     WeakHashSet<HTMLCanvasElement, WeakPtrImplWithEventTargetData> m_canvasesNeedingPaintEvent;
 
     HashMap<String, Ref<HTMLCanvasElement>> m_cssCanvasElements;
 
     WeakHashSet<Element, WeakPtrImplWithEventTargetData> m_documentSuspensionCallbackElements;
+
+#if ENABLE(SPATIAL_PORTAL)
+    WeakHashSet<SpatialPortalController> m_spatialPortalControllers;
+#endif
 
 #if ENABLE(VIDEO)
     WeakHashSet<HTMLMediaElement> m_mediaElements;
@@ -2621,7 +2678,6 @@ private:
     std::optional<HashMap<String, WeakPtr<Element, WeakPtrImplWithEventTargetData>, ASCIICaseInsensitiveHash>> m_accessKeyCache;
 
     RenderPtr<RenderView> m_renderView;
-    float m_deviceScaleFactor { 1 };
     std::unique_ptr<Style::ComputedStyle> m_initialContainingBlockStyle;
 
     // The `initial style` is used to resolve CSS values used outside of element contexts
@@ -2767,13 +2823,7 @@ private:
     WeakHashSet<Element, WeakPtrImplWithEventTargetData> m_associatedFormControls;
 #if ENABLE(ADAPTIVE_DARK_MODE)
     std::unique_ptr<AXCustomColorModeController> m_axCustomColorModeController;
-#endif
-
-#if __has_include(<WebKitAdditions/DocumentAdditions.h>)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wnon-modular-include-in-module"
-#include <WebKitAdditions/DocumentAdditions.h>
-#pragma clang diagnostic pop
+    std::optional<PredominantPageAppearance> m_predominantPageAppearance;
 #endif
 
     const std::unique_ptr<OrientationNotifier> m_orientationNotifier;
@@ -2782,6 +2832,7 @@ private:
     RefPtr<DocumentTimeline> m_timeline;
     const std::unique_ptr<AnimationTimelinesController> m_timelinesController;
     const std::unique_ptr<StyleOriginatedTimelinesController> m_styleOriginatedTimelinesController;
+    const std::unique_ptr<AnimationTriggersController> m_animationTriggersController;
 
     RefPtr<WindowEventLoop> m_eventLoop;
     const std::unique_ptr<EventLoopTaskGroup> m_documentTaskGroup;
@@ -2952,6 +3003,8 @@ private:
     bool m_hasElementUsingStyleBasedEditability : 1 { false };
     bool m_focusNavigationStartingNodeIsRemoved : 1 { false };
     bool m_printing : 1 { false };
+    bool m_isDispatchingBeforePrintEvent : 1 { false };
+    bool m_isInPrintEventCycle : 1 { false };
     bool m_paginatedForScreen : 1 { false };
     bool m_compatibilityModeLocked : 1 { false }; // This is cheaper than making setCompatibilityMode virtual.
 
@@ -3033,7 +3086,7 @@ private:
     std::optional<bool> m_cachedCookiesEnabled;
 
     mutable std::unique_ptr<CSSParserContext> m_cachedCSSParserContext;
-    mutable std::unique_ptr<PermissionsPolicy> m_permissionsPolicy;
+    std::optional<PermissionsPolicy> m_permissionsPolicy;
 
     mutable std::unique_ptr<AXObjectCache> m_axObjectCache;
 #if !ENABLE_ACCESSIBILITY_LOCAL_FRAME

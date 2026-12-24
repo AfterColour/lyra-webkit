@@ -95,8 +95,8 @@ void CurlRequest::setUserPass(const String& user, const String& password)
 {
     ASSERT(isMainThread());
 
-    m_user = user.isolatedCopy();
-    m_password = password.isolatedCopy();
+    m_user = user;
+    m_password = password;
 }
 
 void CurlRequest::resume()
@@ -330,7 +330,7 @@ size_t CurlRequest::didReceiveHeader(String&& header)
         m_response.expectedContentLength = *length;
 
     if (auto proxyURL = m_curlHandle->getProxyUrl())
-        m_response.proxyUrl = URL { *proxyURL };
+        m_response.proxyUrl = URL { proxyURL->impl() };
 
     if (auto auth = m_curlHandle->getHttpAuthAvail())
         m_response.availableHttpAuth = *auth;
@@ -556,7 +556,7 @@ void CurlRequest::appendAcceptLanguageHeaderIfNeeded(HTTPHeaderMap& header)
         return;
 
     for (const auto& language : userPreferredLanguages())
-        header.add(HTTPHeaderName::AcceptLanguage, language);
+        header.add(HTTPHeaderName::AcceptLanguage, language.get());
 }
 
 void CurlRequest::setupPUT()
@@ -610,7 +610,7 @@ void CurlRequest::invokeDidReceiveResponseForFile(const URL& url)
         size = fileSize.QuadPart;
     else
 #endif
-    size = FileSystem::fileSize(url.fileSystemPath());
+    size = FileSystem::fileSize(url.fileSystemPath().get());
     if (size) {
         headers.append("Accept-Ranges: bytes"_s);
         std::optional<uint64_t> first, last;
@@ -635,7 +635,7 @@ void CurlRequest::invokeDidReceiveResponseForFile(const URL& url)
     }
 
     // DidReceiveResponse must not be called immediately
-    runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }, url = crossThreadCopy(url), headers = crossThreadCopy(WTF::move(headers)), statusCode, length]() mutable {
+    runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }, url = URL { url }, headers = WTF::move(headers), statusCode, length]() mutable {
         CurlResponse response;
         response.url = WTF::move(url);
         response.statusCode = statusCode;
@@ -665,7 +665,7 @@ void CurlRequest::readFileHandle()
 
     // Off the curl worker thread, which all other transfers share.
     static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("CurlRequest file reads"_s);
-    queue.get()->dispatch([this, protectedThis = Ref { *this }, file = WTF::move(m_fileHandle), url = m_request.url().isolatedCopy(), offset = first.value_or(0), remaining = first && last ? std::optional<uint64_t>(*last - *first + 1) : std::nullopt]() mutable {
+    queue.get()->dispatch([this, protectedThis = Ref { *this }, file = WTF::move(m_fileHandle), url = m_request.url(), offset = first.value_or(0), remaining = first && last ? std::optional<uint64_t>(*last - *first + 1) : std::nullopt]() mutable {
         constexpr size_t chunkSize = 256 * 1024;
         Vector<uint8_t> buffer(chunkSize);
         bool failed = false;

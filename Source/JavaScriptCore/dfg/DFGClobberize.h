@@ -237,10 +237,22 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         write(CatchLocals);
         return;
         
-    case LazyJSConstant:
-        // We should enable CSE of LazyJSConstant. It's a little annoying since LazyJSValue has
-        // more bits than we currently have in PureValue.
+    case LazyJSConstant: {
+        LazyJSValue value = node->lazyJSValue();
+        uintptr_t info = 0;
+        switch (value.kind()) {
+        case LazyJSValue::KnownValue:
+            info = std::bit_cast<uintptr_t>(value.value());
+            ASSERT(!(info & 1));
+            break;
+        case LazyJSValue::KnownStringImpl:
+            info = std::bit_cast<uintptr_t>(value.stringImpl()) | 1;
+            ASSERT(!(std::bit_cast<uintptr_t>(value.stringImpl()) & 1));
+            break;
+        }
+        def(PureValue(node, info));
         return;
+    }
 
     case CompareEqPtr:
         def(PureValue(node, node->cellOperand()->cell()));
@@ -275,7 +287,6 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case CheckInBoundsInt52:
     case DoubleRep:
     case PurifyNaN:
-    case ValueRep:
     case Int52Rep:
     case BooleanToNumber:
     case FiatInt52:
@@ -287,6 +298,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case BottomValue:
     case SymbolToString:
         def(PureValue(node));
+        return;
+
+    case ValueRep:
+        def(PureValue(node, static_cast<uintptr_t>(node->valueRepBoxesIntegralDoubleAsInt32())));
         return;
 
     // These nodes are realm-dependent when MasqueradesAsUndefined is involved.
@@ -1593,7 +1608,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
 
     case OverridesHasInstance:
         read(JSCell_typeInfoFlags);
-        def(HeapLocation(OverridesHasInstanceLoc, JSCell_typeInfoFlags, node->child1()), LazyNode(node));
+        def(HeapLocation(OverridesHasInstanceLoc, JSCell_typeInfoFlags, node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
         return;
 
     case PutStructure:

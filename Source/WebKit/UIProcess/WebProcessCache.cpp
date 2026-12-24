@@ -32,6 +32,7 @@
 #include "Logging.h"
 #include "ProcessThrottler.h"
 #include "WebProcessPool.h"
+#include <wtf/Borrow.h>
 #include <wtf/RAMSize.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -102,6 +103,12 @@ bool WebProcessCache::canCacheProcess(WebProcessProxy& process) const
         return false;
     }
 
+    // Such a process may hold content from any site, so it must not be reused for a page with site isolation.
+    if (process.hasHostedPageWithoutSiteIsolation() && process.sharedPreferencesForWebProcessValue().siteIsolationEnabled) {
+        WEBPROCESSCACHE_RELEASE_LOG("canCacheProcess: Not caching process because it has site isolation on but has hosted a page that has it off", process.processID());
+        return false;
+    }
+
     if (!process.isSharedProcess() && (!process.site() || process.site()->domain().isEmpty())) {
         WEBPROCESSCACHE_RELEASE_LOG("canCacheProcess: Not caching process because it does not have an associated registrable domain", process.processID());
         return false;
@@ -133,8 +140,9 @@ bool WebProcessCache::canCacheProcess(WebProcessProxy& process) const
     return true;
 }
 
-bool WebProcessCache::addProcessIfPossible(Ref<WebProcessProxy>&& process)
+bool WebProcessCache::addProcessIfPossible(Ref<WebProcessProxy>&& processMoveIn)
 {
+    const Ref process = WTF::move(processMoveIn);
     ASSERT(!process->pageCount());
     ASSERT(!process->provisionalPageCount());
     ASSERT(!process->suspendedPageCount());
@@ -162,8 +170,9 @@ bool WebProcessCache::addProcessIfPossible(Ref<WebProcessProxy>&& process)
     return true;
 }
 
-bool WebProcessCache::addProcess(Ref<CachedProcess>&& cachedProcess)
+bool WebProcessCache::addProcess(Ref<CachedProcess>&& cachedProcessMoveIn)
 {
+    Ref cachedProcess = WTF::move(cachedProcessMoveIn);
     ASSERT(!cachedProcess->process().pageCount());
     ASSERT(!cachedProcess->process().provisionalPageCount());
     ASSERT(!cachedProcess->process().suspendedPageCount());
@@ -183,7 +192,7 @@ bool WebProcessCache::addProcess(Ref<CachedProcess>&& cachedProcess)
 
         evictAtRandomIfNeeded();
 
-        WEBPROCESSCACHE_RELEASE_LOG("addProcess: Added COOP process to WebProcess cache (size=%u, capacity=%u) %" SENSITIVE_LOG_STRING, cachedProcess->process().processID(), size() + 1, capacity(), makeUTF8CString(origin->toString()));
+        WEBPROCESSCACHE_RELEASE_LOG("addProcess: Added COOP process to WebProcess cache (size=%u, capacity=%u) %" SENSITIVE_LOG_STRING, cachedProcess->process().processID(), size() + 1, capacity(), origin->toString());
         m_coopProcessesPerOrigin.add(*origin, WTF::move(cachedProcess));
 
         return true;
@@ -197,7 +206,7 @@ bool WebProcessCache::addProcess(Ref<CachedProcess>&& cachedProcess)
 
         evictAtRandomIfNeeded();
 
-        WEBPROCESSCACHE_RELEASE_LOG("addProcess: Added shared process to WebProcess cache (size=%u, capacity=%u) %" SENSITIVE_LOG_STRING, cachedProcess->process().processID(), size() + 1, capacity(), makeUTF8CString(site->toString()));
+        WEBPROCESSCACHE_RELEASE_LOG("addProcess: Added shared process to WebProcess cache (size=%u, capacity=%u) %" SENSITIVE_LOG_STRING, cachedProcess->process().processID(), size() + 1, capacity(), site->toString());
         m_sharedProcessesPerSite.add(*site, WTF::move(cachedProcess));
 
         return true;
@@ -216,7 +225,7 @@ bool WebProcessCache::addProcess(Ref<CachedProcess>&& cachedProcess)
 
     evictAtRandomIfNeeded();
 
-    WEBPROCESSCACHE_RELEASE_LOG("addProcess: Added process to WebProcess cache (size=%u, capacity=%u, isolatedProcessType=%d) %" SENSITIVE_LOG_STRING ", mainFrameSite: %" SENSITIVE_LOG_STRING, cachedProcess->process().processID(), size() + 1, capacity(), static_cast<int>(isolatedProcessType), makeUTF8CString(site.loggingString()), makeUTF8CString(mainFrameSite.loggingString()));
+    WEBPROCESSCACHE_RELEASE_LOG("addProcess: Added process to WebProcess cache (size=%u, capacity=%u, isolatedProcessType=%d) %" SENSITIVE_LOG_STRING ", mainFrameSite: %" SENSITIVE_LOG_STRING, cachedProcess->process().processID(), size() + 1, capacity(), static_cast<int>(isolatedProcessType), site.loggingString(), mainFrameSite.loggingString());
     m_processesPerSite.add({ site, mainFrameSite }, WTF::move(cachedProcess));
 
     return true;
@@ -260,7 +269,7 @@ RefPtr<WebProcessProxy> WebProcessCache::takeProcess(const WebCore::Site& site, 
 
     auto it = m_processesPerSite.find({ site, mainFrameSite });
     if (it == m_processesPerSite.end()) {
-        WEBPROCESSCACHE_RELEASE_LOG("takeProcess: did not find %" SENSITIVE_LOG_STRING ", mainFrameSite: %" SENSITIVE_LOG_STRING, 0, makeUTF8CString(site.loggingString()), makeUTF8CString(mainFrameSite.loggingString()));
+        WEBPROCESSCACHE_RELEASE_LOG("takeProcess: did not find %" SENSITIVE_LOG_STRING ", mainFrameSite: %" SENSITIVE_LOG_STRING, 0, site.loggingString(), mainFrameSite.loggingString());
         return nullptr;
     }
 
@@ -285,7 +294,7 @@ RefPtr<WebProcessProxy> WebProcessCache::takeProcess(const WebCore::Site& site, 
     }
 
     Ref process = m_processesPerSite.take(it)->takeProcess();
-    WEBPROCESSCACHE_RELEASE_LOG("takeProcess: Taking process from WebProcess cache (size=%u, capacity=%u, processWasTerminated=%d, isolatedProcessType=%d) %" SENSITIVE_LOG_STRING ", mainFrameSite %" SENSITIVE_LOG_STRING, process->processID(), size(), capacity(), process->wasTerminated(), static_cast<int>(isolatedProcessType), makeUTF8CString(site.loggingString()), makeUTF8CString(mainFrameSite.loggingString()));
+    WEBPROCESSCACHE_RELEASE_LOG("takeProcess: Taking process from WebProcess cache (size=%u, capacity=%u, processWasTerminated=%d, isolatedProcessType=%d) %" SENSITIVE_LOG_STRING ", mainFrameSite %" SENSITIVE_LOG_STRING, process->processID(), size(), capacity(), process->wasTerminated(), static_cast<int>(isolatedProcessType), site.loggingString(), mainFrameSite.loggingString());
 
     ASSERT(!process->pageCount());
     ASSERT(!process->provisionalPageCount());
@@ -303,10 +312,9 @@ RefPtr<WebProcessProxy> WebProcessCache::takeSharedProcess(const WebCore::Site& 
 {
     RefPtr<CachedProcess> cachedProcess;
     std::optional<uint64_t> pendingAddRequestIdentifier;
-    if (auto it = m_sharedProcessesPerSite.find(mainFrameSite); it != m_sharedProcessesPerSite.end())
-        cachedProcess = it->value.ptr();
-    else {
-        for (auto& pair : m_pendingAddRequests) {
+    cachedProcess = borrow(m_sharedProcessesPerSite)->get(mainFrameSite);
+    if (!cachedProcess) {
+        for (auto& pair : borrow(m_pendingAddRequests)) {
             Ref process = pair.value->process();
             auto& site = process->sharedProcessMainFrameSite();
             if (process->isSharedProcess() && site && *site == mainFrameSite) {
@@ -318,7 +326,7 @@ RefPtr<WebProcessProxy> WebProcessCache::takeSharedProcess(const WebCore::Site& 
     }
 
     if (!cachedProcess) {
-        WEBPROCESSCACHE_RELEASE_LOG("takeSharedProcess: did not find %" SENSITIVE_LOG_STRING, 0, makeUTF8CString(mainFrameSite.loggingString()));
+        WEBPROCESSCACHE_RELEASE_LOG("takeSharedProcess: did not find %" SENSITIVE_LOG_STRING, 0, mainFrameSite.loggingString());
         return nullptr;
     }
 
@@ -347,7 +355,7 @@ RefPtr<WebProcessProxy> WebProcessCache::takeSharedProcess(const WebCore::Site& 
     else
         m_sharedProcessesPerSite.remove(mainFrameSite);
     Ref process = cachedProcess->takeProcess();
-    WEBPROCESSCACHE_RELEASE_LOG("takeSharedProcess: Taking process from WebProcess cache (size=%u, capacity=%u, processWasTerminated=%d, wasPendingAddRequest=%d) %" SENSITIVE_LOG_STRING, process->processID(), size(), capacity(), process->wasTerminated(), !!pendingAddRequestIdentifier, makeUTF8CString(mainFrameSite.loggingString()));
+    WEBPROCESSCACHE_RELEASE_LOG("takeSharedProcess: Taking process from WebProcess cache (size=%u, capacity=%u, processWasTerminated=%d, wasPendingAddRequest=%d) %" SENSITIVE_LOG_STRING, process->processID(), size(), capacity(), process->wasTerminated(), !!pendingAddRequestIdentifier, mainFrameSite.loggingString());
 
     ASSERT(!process->pageCount());
     ASSERT(!process->provisionalPageCount());
@@ -365,7 +373,7 @@ RefPtr<WebProcessProxy> WebProcessCache::takeCOOPProcess(const WebCore::Security
 {
     auto it = m_coopProcessesPerOrigin.find(origin);
     if (it == m_coopProcessesPerOrigin.end()) {
-        WEBPROCESSCACHE_RELEASE_LOG("takeCOOPProcess: did not find %" SENSITIVE_LOG_STRING, 0, makeUTF8CString(origin.toString()));
+        WEBPROCESSCACHE_RELEASE_LOG("takeCOOPProcess: did not find %" SENSITIVE_LOG_STRING, 0, origin.toString());
         return nullptr;
     }
 
@@ -390,7 +398,7 @@ RefPtr<WebProcessProxy> WebProcessCache::takeCOOPProcess(const WebCore::Security
     }
 
     Ref process = m_coopProcessesPerOrigin.take(it)->takeProcess();
-    WEBPROCESSCACHE_RELEASE_LOG("takeCOOPProcess: Taking process from WebProcess cache (size=%u, capacity=%u, processWasTerminated=%d) %" SENSITIVE_LOG_STRING, process->processID(), size(), capacity(), process->wasTerminated(), makeUTF8CString(origin.toString()));
+    WEBPROCESSCACHE_RELEASE_LOG("takeCOOPProcess: Taking process from WebProcess cache (size=%u, capacity=%u, processWasTerminated=%d) %" SENSITIVE_LOG_STRING, process->processID(), size(), capacity(), process->wasTerminated(), origin.toString());
 
     ASSERT(!process->pageCount());
     ASSERT(!process->provisionalPageCount());
@@ -535,13 +543,15 @@ void WebProcessCache::removeProcess(WebProcessProxy& process, ShouldShutDownProc
     }
 
     if (!cachedProcess) {
-        for (auto& pair : m_pendingAddRequests) {
+        std::optional<uint64_t> pendingAddRequestIdentifier;
+        for (auto& pair : borrow(m_pendingAddRequests)) {
             if (&pair.value->process() == &process) {
-                cachedProcess = WTF::move(pair.value);
-                m_pendingAddRequests.remove(pair.key);
+                pendingAddRequestIdentifier = pair.key;
                 break;
             }
         }
+        if (pendingAddRequestIdentifier)
+            cachedProcess = m_pendingAddRequests.take(*pendingAddRequestIdentifier);
     }
 
     ASSERT(cachedProcess);

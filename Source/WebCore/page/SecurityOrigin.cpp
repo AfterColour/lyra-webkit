@@ -156,9 +156,9 @@ SecurityOrigin::SecurityOrigin()
 }
 
 SecurityOrigin::SecurityOrigin(const SecurityOrigin* other)
-    : m_data { other->m_data.isolatedCopy() }
-    , m_domain { other->m_domain.isolatedCopy() }
-    , m_filePath { other->m_filePath.isolatedCopy() }
+    : m_data { other->m_data }
+    , m_domain { other->m_domain }
+    , m_filePath { other->m_filePath }
     , m_universalAccess { other->m_universalAccess }
     , m_domainWasSetInDOM { other->m_domainWasSetInDOM }
     , m_canLoadLocalResources { other->m_canLoadLocalResources }
@@ -205,7 +205,7 @@ Ref<SecurityOrigin> SecurityOrigin::createForBlobURL(const URL& url)
     if (auto origin = getCachedOrigin(url))
         return origin.releaseNonNull();
 
-    URL pathURL { url.path().toString() };
+    URL pathURL { url.path().toString().releaseImpl() };
     if (isSafelistedBlobProtocol(pathURL))
         return adoptRef(*new SecurityOrigin(pathURL));
 
@@ -386,7 +386,7 @@ static bool filesHaveSameVolume(const String& pathA, const String& pathB)
     if (auto driveA = drive(pathA))
         return driveA == drive(pathB);
 #endif
-    return FileSystem::filesHaveSameVolume(pathA, pathB);
+    return FileSystem::filesHaveSameVolume(pathA.impl(), pathB.impl());
 }
 #endif
 
@@ -394,7 +394,7 @@ bool SecurityOrigin::canDisplay(const URL& url, const OriginAccessPatterns& patt
 {
     ASSERT(!isInNetworkProcess());
 
-    if (url.string().length() > maximumURLSize)
+    if (length(url.string()) > maximumURLSize)
         return false;
 
     if (url.fragmentIdentifier().length() > maximumFragmentIdentifierSize)
@@ -422,7 +422,7 @@ bool SecurityOrigin::canDisplay(const URL& url, const OriginAccessPatterns& patt
     if (!SecurityPolicy::restrictAccessToLocal())
         return true;
 
-    if (url.protocolIsFile() && url.fileSystemPath() == m_filePath)
+    if (url.protocolIsFile() && WTF::equal(url.fileSystemPath(), m_filePath.impl()))
         return true;
 
     if (LegacySchemeRegistry::shouldTreatURLSchemeAsLocal(protocol))
@@ -587,12 +587,12 @@ bool serializedOriginsMatch(const SecurityOrigin* origin1, const SecurityOrigin*
 
 Ref<SecurityOrigin> SecurityOrigin::createFromString(const String& originString)
 {
-    return SecurityOrigin::create(URL { originString });
+    return SecurityOrigin::create(URL { originString.impl() });
 }
 
 Ref<SecurityOrigin> SecurityOrigin::create(const String& protocol, const String& host, std::optional<uint16_t> port)
 {
-    auto origin = create(URL { makeString(protocol, "://"_s, host, '/') });
+    auto origin = create(URL { makeString(protocol, "://"_s, host, '/').releaseImpl() });
     if (port && !WTF::isDefaultPortForProtocol(*port, protocol))
         origin->m_data.setPort(port);
     return origin;

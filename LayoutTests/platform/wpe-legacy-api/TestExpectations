@@ -20,6 +20,11 @@ fast/events/touch/touch-inside-iframe-scrolled.html [ Pass ]
 imported/w3c/web-platform-tests/css/css-grid/grid-model/grid-layout-stale-002.html [ Pass ]
 loader/go-back-to-different-window-size.html [ Pass ]
 
+# These run at 1x, because the deviceScaleFactor test option is not supported with the legacy API.
+fast/frames/hidpi-position-iframe-on-device-pixel.html [ Pass ]
+fast/harness/image-diff/hidpi-pixel-tolerance.html [ Pass ]
+fast/inline-block/hidpi-margin-top-with-subpixel-value-and-overflow-hidden.html [ Pass ]
+
 #////////////////////////////////////////////////////////////////////////////////////////
 # End of PASSING tests. See below where to put expected failures.
 #////////////////////////////////////////////////////////////////////////////////////////
@@ -38,6 +43,10 @@ fast/events/touch/touch-event-pageXY.html [ Skip ] # Timeout.
 fast/events/touch/zoomed-touch-event-pageXY.html [ Skip ] # Timeout.
 fast/events/touch/multi-touch-inside-nested-iframes.html [ Skip ] # Timeout.
 fast/events/touch/multi-touch-grouped-targets.html [ Skip ] # Timeout.
+
+# libwpe has no touch cancel event, so the test runner cannot send one.
+fast/events/touch/send-oncancel-event.html [ WontFix ]
+fast/events/touch/touch-slider-change-event.html [ WontFix ]
 
 webkit.org/b/278719 fast/events/touch/basic-multi-touch-events-limited.html [ Failure ]
 webkit.org/b/278719 fast/events/touch/basic-multi-touch-events.html [ Failure ]
@@ -106,6 +115,34 @@ webkit.org/b/131347 svg/custom/hidpi-masking-clipping.svg [ Pass ImageOnlyFailur
 
 webkit.org/b/131347 svg/compositing/hidpi-legacy-svg-compositing-sibling-no-shift.html [ ImageOnlyFailure ]
 
+# The deviceScaleFactor test option is not supported with the legacy API.
+webkit.org/b/131347 compositing/hidpi-subpixel-transform-origin.html [ ImageOnlyFailure ]
+webkit.org/b/131347 compositing/hidpi-transform-with-render-layer-on-fractional-pixel-value.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/block/inside-inlines/hidpi-missing-hugging-outline.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/borders/hidpi-border-clipping-right-after-move.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/borders/hidpi-border-radius-with-subpixel-margin-not-renderable.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/borders/hidpi-double-border-with-border-radius-always-produce-solid-line.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/borders/hidpi-outline-hairline-painting.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/borders/hidpi-simple-hairline-border-painting.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/box-shadow/hidpi-box-shadow-inset-on-subpixel-position.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/box-shadow/hidpi-webkit-box-shadow-subpixel-position.html [ Failure ]
+webkit.org/b/131347 fast/hidpi/hidpi-3x-device-pixel-ratio.html [ Failure ]
+webkit.org/b/131347 fast/hidpi/hidpi-nested-layers-missing-content.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/images/hidpi-image-position-on-device-pixels-with-border-radius.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/inline/hidpi-inline-selection-leaves-gap.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/inline/hidpi-outline-inline-box-writing-modes.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/inline/hidpi-pixel-gap-between-adjacent-selection-inlines.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/inline/hidpi-select-inline-on-subpixel-position.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/layers/hidpi-box-positioned-off-by-one-when-transform-is-present.html [ ImageOnlyFailure ]
+webkit.org/b/131347 fast/repaint/hidpi-absolute-positioned-element-wrong-cliprect-after-move.html [ Failure ]
+webkit.org/b/131347 fast/repaint/hidpi-box-with-subpixel-height-inflates.html [ Failure ]
+webkit.org/b/131347 fast/repaint/hidpi-content-inside-iframe-leaves-trails.html [ Failure ]
+webkit.org/b/131347 fast/repaint/hidpi-device-pixel-based-repaint-rect-tracking.html [ Failure ]
+webkit.org/b/131347 fast/repaint/hidpi-transform-on-subpixel-repaintrect.html [ Failure ]
+webkit.org/b/131347 fast/table/hidpi-collapsed-border-with-odd-pixel-width.html [ ImageOnlyFailure ]
+webkit.org/b/131347 http/tests/loading/hidpi-preload-picture-sizes.html [ Failure ]
+webkit.org/b/131347 svg/as-image/image-device-pixel-ratio-media-query.html [ ImageOnlyFailure ]
+
 fast/forms/input-text-max-length-emojis.html [ Failure ]
 
 webkit.org/b/188509 fast/dom/Window/window-resize-update-scrollbars.html [ Timeout ]
@@ -171,6 +208,7 @@ webkit.org/b/327436 imported/w3c/web-platform-tests/selection/move-by-word-korea
 webkit.org/b/327436 imported/w3c/web-platform-tests/selection/contenteditable/modifying-selection-with-primary-mouse-button.tentative.html [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?secondary [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle [ Failure ]
+webkit.org/b/327436 imported/w3c/web-platform-tests/selection/bidi/caret-around-contenteditable-false.tentative.html [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/pointerevents/compat/pointerevent_mouse-pointer-updown-events.html [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/input-events/input-events-typing.html [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/input-events/input-events-get-target-ranges-non-collapsed-selection.tentative.html?TypingA [ Failure ]
@@ -218,6 +256,12 @@ webkit.org/b/327436 imported/w3c/web-platform-tests/html/semantics/disabled-elem
 webkit.org/b/327436 imported/w3c/web-platform-tests/html/rendering/the-details-element/details-focus-steps.html [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/html/interaction/focus/tab-table-caption.html?caption-side=top [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/html/interaction/focus/tab-table-caption.html?caption-side=bottom [ Failure ]
+webkit.org/b/327436 imported/w3c/web-platform-tests/editing/whitespaces/forwarddelete-chars-following-collapsible-white-space.html [ Failure ]
+webkit.org/b/327436 imported/w3c/web-platform-tests/editing/whitespaces/delete-word-around-span.html?white-space=pre-wrap [ Failure ]
+webkit.org/b/327436 imported/w3c/web-platform-tests/editing/whitespaces/delete-word-around-span.html?white-space=pre-line [ Failure ]
+webkit.org/b/327436 imported/w3c/web-platform-tests/editing/whitespaces/delete-word-around-span.html?white-space=pre [ Failure ]
+webkit.org/b/327436 imported/w3c/web-platform-tests/editing/whitespaces/delete-word-around-span.html?white-space=normal [ Failure ]
+webkit.org/b/327436 imported/w3c/web-platform-tests/editing/whitespaces/chrome-compat/insert-or-paste-image.tentative.html?paste-image [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/editing/other/typing-space-in-editable-summary.tentative.html [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/editing/other/typing-space-in-editable-button.tentative.html [ Failure ]
 webkit.org/b/327436 imported/w3c/web-platform-tests/editing/other/restyle-textcontrol-during-beforeinput.html [ Failure ]
@@ -337,7 +381,6 @@ webkit.org/b/327438 editing/async-clipboard/clipboard-read-while-pasting.html [ 
 webkit.org/b/327438 fast/css-grid-layout/flex-content-sized-columns-resize.html [ Timeout ]
 webkit.org/b/327438 fast/dynamic/window-resize-scrollbars-test.html [ Timeout ]
 webkit.org/b/327438 fast/events/clipboard-dataTransferItemList.html [ Timeout ]
-webkit.org/b/327438 fast/events/touch/send-oncancel-event.html [ Timeout ]
 webkit.org/b/327438 fast/fixed-layout/fixed-layout.html [ Timeout ]
 webkit.org/b/327438 media/crash-closing-page-with-media-as-plugin-fallback.html [ Timeout ]
 webkit.org/b/327438 fast/frames/detached-frame-pending-async-script-collected.html [ Timeout ]
@@ -361,6 +404,8 @@ webkit.org/b/332963 imported/w3c/web-platform-tests/pointerevents/pointerlock/po
 webkit.org/b/332963 imported/w3c/web-platform-tests/pointerlock/movementX_Y_basic.html [ Failure ]
 webkit.org/b/332963 pointer-lock/mouse-event-delivery.html [ Failure ]
 webkit.org/b/332963 pointer-lock/pointermove-movement-delta.html [ Timeout ]
+
+webkit.org/b/337066 imported/w3c/web-platform-tests/selection/bidi/textarea-bidi-line-start.tentative.html [ Crash ]
 
 fast/hidpi/hidpi-form-controls-drawing-size.html [ Pass ImageOnlyFailure ]
 

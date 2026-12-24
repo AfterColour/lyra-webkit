@@ -818,7 +818,8 @@ extension WebGPU.Metal.CommandEncoder {
 
         if !WebGPU.Metal.Texture.isDepthOrStencilFormat(sourceTexture.format()) {
             let texelBlockSize = WebGPU.Metal.Texture.texelBlockSize(sourceTexture.format())
-            if destination.layout.offset % texelBlockSize.value() != 0 {
+            // FIXME (rdar://195604092): Read value() as UInt32; Swift 6.4 miscompiles non-default value<U>() on arm64_32.
+            if destination.layout.offset % UInt64(texelBlockSize.value() as UInt32) != 0 {
                 return errorString("destination.layout.offset is not a multiple of texelBlockSize")
             }
         }
@@ -913,7 +914,8 @@ extension WebGPU.Metal.CommandEncoder {
 
         if !WebGPU.Metal.Texture.isDepthOrStencilFormat(destinationTexture.format()) {
             let texelBlockSize = WebGPU.Metal.Texture.texelBlockSize(destinationTexture.format())
-            if source.layout.offset % texelBlockSize.value() != 0 {
+            // FIXME (rdar://195604092): Read value() as UInt32; Swift 6.4 miscompiles non-default value<U>() on arm64_32.
+            if source.layout.offset % UInt64(texelBlockSize.value() as UInt32) != 0 {
                 return errorString("source.layout.offset is not a multiple of texelBlockSize")
             }
         }
@@ -1100,7 +1102,7 @@ extension WebGPU.Metal.CommandEncoder {
         var textureHeight: UInt32 = 0
         var sampleCount: UInt32 = 0
 
-        var depthSlices: [UInt64: Set<UInt64>] = [:]
+        var depthSlices: [ObjectIdentifier?: Set<UInt64>] = [:]
         // FIXME: it shouldn't be necessary to pass colorAttachmentCount here
         var compositorTextureSlice: UInt32 = 0
         if descriptor.colorAttachmentCount() != 0 {
@@ -1220,7 +1222,7 @@ extension WebGPU.Metal.CommandEncoder {
                     depthSliceOrArrayLayer = UInt64(textureIsDestroyed ? 0 : texture.baseArrayLayer())
                 }
                 #endif
-                let bridgedTexture = texture.parentTexture().gpuResourceID._impl
+                let bridgedTexture = texture.parentTexture().map(ObjectIdentifier.init)
                 let baseMipLevel = textureIsDestroyed ? 0 : texture.baseMipLevel()
                 let depthAndMipLevel: UInt64 = depthSliceOrArrayLayer | (UInt64(baseMipLevel) << 32)
 
@@ -1282,11 +1284,21 @@ extension WebGPU.Metal.CommandEncoder {
                         return WebGPU.Metal.RenderPassEncoder.createInvalid(self, m_device.ptr(), "resolve target is invalid")
                     }
 
-                    mtlAttachment.resolveTexture = resolveTexture
-                    mtlAttachment.resolveLevel = 0
-                    mtlAttachment.resolveSlice = 0
-                    mtlAttachment.resolveDepthPlane = 0
-                    if resolveTarget.width() != texture.width() || resolveTarget.height() != texture.height() {
+                    if !resolveTarget.isDestroyed()
+                        || (resolveTexture.width == mtlTexture.width && resolveTexture.height == mtlTexture.height)
+                    {
+                        mtlAttachment.resolveTexture = resolveTexture
+                        mtlAttachment.resolveLevel = 0
+                        mtlAttachment.resolveSlice = 0
+                        mtlAttachment.resolveDepthPlane = 0
+                    } else {
+                        mtlAttachment.storeAction = storeAction(storeOp: attachment.storeOp)
+                    }
+                    if resolveTarget.width() != texture.width()
+                        || resolveTarget.height() != texture.height()
+                        || (!textureIsDestroyed && !resolveTarget.isDestroyed()
+                            && (resolveTexture.width != mtlTexture.width || resolveTexture.height != mtlTexture.height))
+                    {
                         return WebGPU.Metal.RenderPassEncoder.createInvalid(self, m_device.ptr(), "resolve target dimensions are invalid")
                     }
                 }
@@ -1728,8 +1740,9 @@ extension WebGPU.Metal.CommandEncoder {
             return
         }
 
+        // FIXME (rdar://195604092): Read value() as UInt32; Swift 6.4 miscompiles value<UInt>() here on arm64_32.
         let maxDestinationBytesPerRow =
-            textureDimension == WebGPU.TextureDimension._3d ? (2048 * blockSize.value()) : destinationBytesPerRow
+            textureDimension == WebGPU.TextureDimension._3d ? (2048 * UInt(blockSize.value() as UInt32)) : destinationBytesPerRow
         if destinationBytesPerRow > maxDestinationBytesPerRow {
             // Each copy below is one row of blocks.
             var rowCopySize = copySize
@@ -1850,7 +1863,8 @@ extension WebGPU.Metal.CommandEncoder {
                     return
                 }
                 var widthTimesBlockSize = UInt(widthForMetal)
-                (widthTimesBlockSize, didOverflow) = widthTimesBlockSize.multipliedReportingOverflow(by: blockSize.value())
+                // FIXME (rdar://195604092): Read value() as UInt32; Swift 6.4 miscompiles value<UInt>() here on arm64_32.
+                (widthTimesBlockSize, didOverflow) = widthTimesBlockSize.multipliedReportingOverflow(by: UInt(blockSize.value() as UInt32))
                 guard !didOverflow else {
                     return
                 }
@@ -2056,8 +2070,9 @@ extension WebGPU.Metal.CommandEncoder {
                 clearTextureIfNeeded(destination: destination, slice: UInt(destinationSlice))
             }
         }
+        // FIXME (rdar://195604092): Read value() as UInt32; Swift 6.4 miscompiles value<UInt>() here on arm64_32.
         let maxSourceBytesPerRow =
-            textureDimension == WebGPU.TextureDimension._3d ? (2048 * blockSize.value()) : sourceBytesPerRow
+            textureDimension == WebGPU.TextureDimension._3d ? (2048 * UInt(blockSize.value() as UInt32)) : sourceBytesPerRow
         let blockHeight = WebGPU.Metal.Texture.texelBlockHeight(aspectSpecificFormat)
         guard blockHeight != 0 else {
             return
@@ -2293,7 +2308,12 @@ extension WebGPU.Metal.CommandEncoder {
         guard let blitCommandEncoder = ensureBlitCommandEncoder() else {
             return
         }
+        #if WTF_PLATFORM_WATCHOS
+        // FIXME (rdar://195591422): watchOS has no Metal Swift overlay, so call the NSRange method that the overlay wraps.
+        blitCommandEncoder.__fill(buffer.buffer(), range: NSRange(range), value: 0)
+        #else
         blitCommandEncoder.fill(buffer: buffer.buffer(), range: range, value: 0)
+        #endif
     }
 
     func resolveQuerySet(
@@ -2356,27 +2376,56 @@ extension WebGPU.Metal.CommandEncoder {
         }
 
         if Optional(fromCxx: querySet.type()) == WebGPU.QueryType.Timestamp {
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=283385 - https://bugs.webkit.org/show_bug.cgi?id=283088 should be reverted when the blocking issue is resolved
-            finalizeBlitCommandEncoder()
-            let workaround = m_device.ptr().resolveTimestampsSharedEvent()
-            // The signal value does not matter, the event alone prevents reordering.
-            m_commandBuffer?.encodeSignalEvent(workaround, value: 1)
-            m_commandBuffer?.encodeWaitForEvent(workaround, value: 1)
-            guard ensureBlitCommandEncoder() != nil else {
-                return false
-            }
             let counterSampleBuffer = querySet.counterSampleBufferWithOffset()
-            guard let buffer = counterSampleBuffer.buffer else {
-                return false
+            if let buffer = counterSampleBuffer.buffer {
+                // FIXME: https://bugs.webkit.org/show_bug.cgi?id=283385 - https://bugs.webkit.org/show_bug.cgi?id=283088 should be reverted when the blocking issue is resolved
+                finalizeBlitCommandEncoder()
+                let workaround = m_device.ptr().resolveTimestampsSharedEvent()
+                // The signal value does not matter, the event alone prevents reordering.
+                m_commandBuffer?.encodeSignalEvent(workaround, value: 1)
+                m_commandBuffer?.encodeWaitForEvent(workaround, value: 1)
+                guard ensureBlitCommandEncoder() != nil else {
+                    return false
+                }
+
+                let counterRange = Int(firstQuery + counterSampleBuffer.offset)..<Int(firstQuery + counterSampleBuffer.offset + queryCount)
+                #if WTF_PLATFORM_WATCHOS
+                // FIXME (rdar://195591422): watchOS has no Metal Swift overlay, so call the NSRange method that the overlay wraps.
+                m_blitCommandEncoder?
+                    .__resolveCounters(
+                        buffer,
+                        in: NSRange(counterRange),
+                        destinationBuffer: destination.buffer(),
+                        destinationOffset: Int(destinationOffset)
+                    )
+                #else
+                m_blitCommandEncoder?
+                    .resolveCounters(
+                        buffer,
+                        range: counterRange,
+                        destinationBuffer: destination.buffer(),
+                        destinationOffset: Int(destinationOffset)
+                    )
+                #endif
+                return true
             }
 
-            m_blitCommandEncoder?
-                .resolveCounters(
-                    buffer,
-                    range: Int(firstQuery + counterSampleBuffer.offset)..<Int(firstQuery + counterSampleBuffer.offset + queryCount),
-                    destinationBuffer: destination.buffer(),
-                    destinationOffset: Int(destinationOffset)
-                )
+            guard
+                let timestampBuffer = querySet.visibilityBuffer(),
+                let blitCommandEncoder = ensureBlitCommandEncoder(),
+                let sourceOffset = Int(exactly: 8 * firstQuery),
+                let destinationOffsetChecked = Int(exactly: destinationOffset),
+                let size = Int(exactly: 8 * queryCount)
+            else {
+                return false
+            }
+            blitCommandEncoder.copy(
+                from: timestampBuffer,
+                sourceOffset: sourceOffset,
+                to: destination.buffer(),
+                destinationOffset: destinationOffsetChecked,
+                size: size
+            )
             return true
         }
 

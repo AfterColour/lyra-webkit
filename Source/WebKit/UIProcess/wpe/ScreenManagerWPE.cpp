@@ -27,6 +27,7 @@
 #include "ScreenManager.h"
 
 #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM)
+#include "WPEUtilities.h"
 #include <WebCore/AnimationFrameRate.h>
 #include <wpe/wpe-platform.h>
 
@@ -68,14 +69,17 @@ int Screen::depthPerComponent() const
 
 unsigned Screen::refreshRate() const
 {
-    if (auto rate = wpe_screen_get_refresh_rate(m_screen.get()))
-        return rate / 1000;
+    // wpe_screen_get_refresh_rate() returns -1 when the rate is unknown.
+    if (auto rate = wpe_screen_get_refresh_rate(m_screen.get()) / 1000; rate > 0)
+        return rate;
     return WebCore::FullSpeedFramesPerSecond;
 }
 
 ScreenManager::ScreenManager()
 {
+    ASSERT(WKWPE::isUsingWPEPlatformAPI());
     auto* display = wpe_display_get_primary();
+    ASSERT(display);
     auto screensCount = wpe_display_get_n_screens(display);
     for (unsigned i = 0; i < screensCount; ++i) {
         if (auto* platformScreen = wpe_display_get_screen(display, i))
@@ -98,6 +102,7 @@ void ScreenManager::updatePrimaryDisplayID()
 {
     // Assume the first screen is the primary one.
     auto* display = wpe_display_get_primary();
+    ASSERT(display);
     auto screensCount = wpe_display_get_n_screens(display);
     auto* platformScreen = screensCount ? wpe_display_get_screen(display, 0) : nullptr;
     RefPtr screen = platformScreen ? this->screen(platformScreen) : nullptr;

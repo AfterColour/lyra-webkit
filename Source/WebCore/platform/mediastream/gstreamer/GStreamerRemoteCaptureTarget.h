@@ -40,7 +40,6 @@ struct GStreamerRemoteCaptureTarget {
     int width { 0 };
     int height { 0 };
 
-    GStreamerRemoteCaptureTarget isolatedCopy() const { return { type, persistentId.isolatedCopy(), displayHandle, mimeType.isolatedCopy(), width, height }; }
 };
 
 } // namespace WebCore

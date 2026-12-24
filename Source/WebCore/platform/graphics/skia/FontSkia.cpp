@@ -27,6 +27,7 @@
 #include "Font.h"
 
 #include "GlyphBuffer.h"
+#include "GraphicsContextSkia.h"
 #include "NotImplemented.h"
 #include "PathSkia.h"
 #include "SkiaHarfBuzzFont.h"
@@ -105,8 +106,18 @@ void FontBase::platformInit()
     SkFontMetrics metrics;
     font.getMetrics(&metrics);
 
-    auto ascent = SkScalarRoundToScalar(-metrics.fAscent);
-    auto descent = SkScalarRoundToScalar(metrics.fDescent);
+    SkString familyName;
+    font.getTypeface()->getFamilyName(&familyName);
+    bool isAhem = equalIgnoringASCIICase(familyName.c_str(), "Ahem"_s);
+
+    float ascent = -metrics.fAscent;
+    float descent = metrics.fDescent;
+    // Many tests rely on whole pixels when using Ahem, see also FontCoreText.cpp.
+    // Rounding would make the ascent and descent of a tiny font zero.
+    if (isAhem && font.getSize() >= FontPlatformData::tinyFontSize) {
+        ascent = SkScalarRoundToScalar(ascent);
+        descent = SkScalarRoundToScalar(descent);
+    }
     m_fontMetrics.setAscent(ascent);
     m_fontMetrics.setDescent(descent);
 
@@ -139,9 +150,7 @@ void FontBase::platformInit()
     else
         m_emojiType = NoEmojiGlyphs { };
 
-    SkString familyName;
-    font.getTypeface()->getFamilyName(&familyName);
-    if (equalIgnoringASCIICase(familyName.c_str(), "Ahem"_s))
+    if (isAhem)
         m_allowsAntialiasing = false;
 }
 
@@ -265,6 +274,16 @@ sk_sp<SkTextBlob> FontBase::buildTextBlob(std::span<const GlyphBufferGlyph> glyp
 bool FontBase::enableAntialiasing(FontSmoothingMode smoothingMode) const
 {
     return allowsAntialiasing() && edgingForFontSmoothingMode(m_platformData.skFont(), smoothingMode) != SkFont::Edging::kAlias;
+}
+
+void FontBase::drawGlyphs(GraphicsContext& graphicsContext, std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances, const FloatPoint& position, FontSmoothingMode smoothingMode) const
+{
+    auto blob = buildTextBlob(glyphs, advances, smoothingMode);
+    if (!blob)
+        return;
+
+    static_cast<GraphicsContextSkia*>(&graphicsContext)->drawSkiaText(blob, SkFloatToScalar(position.x()), SkFloatToScalar(position.y()),
+        enableAntialiasing(smoothingMode), platformData().orientation() == FontOrientation::Vertical);
 }
 
 } // namespace WebCore

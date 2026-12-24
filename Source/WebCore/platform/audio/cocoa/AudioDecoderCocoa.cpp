@@ -115,7 +115,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(InternalAudioDecoderCocoa);
 Ref<AudioDecoder::CreatePromise> AudioDecoderCocoa::create(const String& codecName, const Config& config, OutputCallback&& outputCallback)
 {
     Ref decoder = adoptRef(*new AudioDecoderCocoa(WTF::move(outputCallback)));
-    return invokeAsync(queueSingleton(), [decoder = WTF::move(decoder), codecName = codecName.isolatedCopy(), config]() mutable {
+    return invokeAsync(queueSingleton(), [decoder = WTF::move(decoder), codecName, config] mutable {
         assertIsCurrent(queueSingleton());
         Ref internalDecoder = decoder->m_internalDecoder;
         if (auto error = internalDecoder->initialize(codecName, config); !error.isEmpty())
@@ -256,7 +256,7 @@ std::expected<std::pair<FourCharCode, std::optional<AudioStreamDescription::PCMF
 
 Ref<AudioDecoder::DecodePromise> AudioDecoderCocoa::decode(AudioEncodedData&& data)
 {
-    return invokeAsync(queueSingleton(), [data = WTF::move(data).isolatedCopy(), decoder = m_internalDecoder] mutable {
+    return invokeAsync(queueSingleton(), [data = WTF::move(data), decoder = m_internalDecoder] mutable {
         return decoder->decode(WTF::move(data));
     });
 }

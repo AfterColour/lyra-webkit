@@ -133,6 +133,19 @@ void Update::addRendererStateUpdate(Element& element)
     element.setNeedsRendererStateUpdate(true);
 }
 
+void Update::addNonRenderedElementRequiringStyle(Element& element)
+{
+    ASSERT(m_elements.contains(&element));
+    m_nonRenderedElementsRequiringStyle.append(element);
+}
+
+void Update::addRenderViewStateUpdate()
+{
+    // Adding the document as a root is enough to make the render tree update run.
+    // RenderTreeUpdater transfers the document-level state to RenderView in every update.
+    addPossibleRoot(nullptr);
+}
+
 void Update::addInitialContainingBlockUpdate(std::unique_ptr<Style::ComputedStyle> style)
 {
     m_initialContainingBlockUpdate = WTF::move(style);

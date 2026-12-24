@@ -178,11 +178,11 @@ Ref<Notification> Notification::create(ScriptExecutionContext& context, const UR
 Notification::Notification(ScriptExecutionContext& context, WTF::UUID identifier, const String& title, Options&& options, Ref<SerializedScriptValue>&& dataForBindings)
     : ActiveDOMObject(&context)
     , m_identifier(identifier)
-    , m_title(title.isolatedCopy())
+    , m_title(title)
     , m_direction(options.dir)
-    , m_lang(WTF::move(options.lang).isolatedCopy())
-    , m_body(WTF::move(options.body).isolatedCopy())
-    , m_tag(WTF::move(options.tag).isolatedCopy())
+    , m_lang(WTF::move(options.lang))
+    , m_body(WTF::move(options.body))
+    , m_tag(WTF::move(options.tag))
     , m_dataForBindings(WTF::move(dataForBindings))
     , m_silent(options.silent)
     , m_state(Idle)
@@ -199,14 +199,14 @@ Notification::Notification(ScriptExecutionContext& context, WTF::UUID identifier
 
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     if (!options.navigate.isEmpty()) {
-        auto navigate = context.parseURL(WTF::move(options.navigate).isolatedCopy());
+        auto navigate = context.parseURL(WTF::move(options.navigate));
         if (navigate.isValid())
             m_navigate = WTF::move(navigate);
     }
 #endif
 
     if (!options.icon.isEmpty()) {
-        auto iconURL = context.parseURL(WTF::move(options.icon).isolatedCopy());
+        auto iconURL = context.parseURL(WTF::move(options.icon));
         if (iconURL.isValid())
             m_icon = iconURL;
     }
@@ -419,7 +419,7 @@ auto Notification::permission(ScriptExecutionContext& context) -> Permission
 void Notification::requestPermission(Document& document, RefPtr<NotificationPermissionCallback>&& callback, Ref<DeferredPromise>&& promise)
 {
     auto resolvePromiseAndCallback = [document = protect(document), callback = WTF::move(callback), promise = WTF::move(promise)](Permission permission) mutable {
-        protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [callback = WTF::move(callback), promise = WTF::move(promise), permission]() mutable {
+        document->queueTask(TaskSource::DOMManipulation, [callback = WTF::move(callback), promise = WTF::move(promise), permission] mutable {
             if (callback)
                 callback->invoke(permission);
             promise->resolve<IDLEnumeration<NotificationPermission>>(permission);

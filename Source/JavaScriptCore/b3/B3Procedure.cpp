@@ -533,7 +533,7 @@ void Procedure::setIonGraphPasses(Ref<JSON::Array>&& array)
 void Procedure::appendIonGraphPass(ASCIILiteral passName)
 {
     auto pass = JSON::Object::create();
-    pass->setString("name"_s, makeString("B3: "_s, passName));
+    pass->setString("name"_s, makeString("B3: "_s, passName).releaseImpl());
     {
         auto ionGraph = JSON::Object::create();
         auto ionBlocks = JSON::Array::create();
@@ -556,7 +556,7 @@ void Procedure::appendIonGraphPass(ASCIILiteral passName)
                 for (auto* child : value->children())
                     inputs->pushInteger(child->index());
 
-                String type;
+                RefPtr<StringImpl> type;
                 {
                     StringPrintStream stream;
                     if (value->type().isTuple())

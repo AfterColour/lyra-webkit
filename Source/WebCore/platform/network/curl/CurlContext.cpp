@@ -172,7 +172,7 @@ CurlStreamScheduler& CurlContext::streamScheduler()
 void CurlContext::clearAlternativeServicesStorageFile()
 {
     if (!m_alternativeServicesStorageFile.isEmpty())
-        FileSystem::deleteFile(m_alternativeServicesStorageFile);
+        FileSystem::deleteFile(m_alternativeServicesStorageFile.impl());
 }
 
 // CurlShareHandle --------------------------------------------
@@ -395,7 +395,7 @@ void CurlHandle::enableShareHandle()
 
 void CurlHandle::setURL(const URL& url, LocalhostAlias localhostAlias)
 {
-    m_url = url.isolatedCopy();
+    m_url = url;
 
     URL curlUrl = url;
 

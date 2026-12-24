@@ -155,7 +155,7 @@ void HTMLVideoElement::didAttachRenderers()
         m_imageLoader->updateFromElement();
         resumePosterLoadIfAlreadyVisible();
         if (CheckedPtr renderer = this->renderer())
-            protect(renderer->imageResource())->setCachedImage(protect(m_imageLoader->image()));
+            renderer->setImage(m_imageLoader->styleImage());
     }
 }
 
@@ -244,8 +244,8 @@ void HTMLVideoElement::attributeChanged(const QualifiedName& name, const AtomStr
             if (m_imageLoader && m_imageLoader->isDeferred() && posterImageURL().isEmpty())
                 m_imageLoader->updateFromElementIgnoringPreviousError();
             if (CheckedPtr renderer = this->renderer()) {
-                protect(renderer->imageResource())->clearCachedImage();
-                renderer->updateFromElement();
+                renderer->setImage(nullptr);
+                renderer->videoElementChanged();
             }
         }
     } else {
@@ -283,6 +283,9 @@ void HTMLVideoElement::spatialCameraDidMove(double yaw, double pitch, double fie
     m_cameraFieldOfView = fieldOfView;
 
     scheduleEvent(CameraMovedEvent::create(eventNames().cameramovedEvent, yaw, pitch, fieldOfView));
+
+    if (RefPtr page = document().page())
+        page->chrome().client().videoSpatialCameraChanged(*this, yaw, pitch, fieldOfView);
 }
 
 // The renderer adopts a scripted value on its next frame and reports back what it used, so these
@@ -563,7 +566,7 @@ void HTMLVideoElement::mediaPlayerFirstVideoFrameAvailable()
         player->prepareForRendering();
 
     if (CheckedPtr renderer = this->renderer()) {
-        renderer->updateFromElement();
+        renderer->videoElementChanged();
         protect(document())->didPaintImage(*this, nullptr, renderer->videoBox());
     }
 }

@@ -37,20 +37,8 @@ namespace JSC::Wasm {
 
 inline TypeInformation& TypeInformation::singleton()
 {
-    static TypeInformation* theOne;
-    static std::once_flag typeInformationFlag;
-
-    std::call_once(typeInformationFlag, [] () {
-        theOne = new TypeInformation;
-    });
+    static TypeInformation* theOne = new TypeInformation;
     return *theOne;
-}
-
-inline RefPtr<const RTT> TypeInformation::tryGetRTT(TypeIndex typeIndex)
-{
-    if (isAbstractTypeIndex(typeIndex) || typeIndex == invalidTypeIndex)
-        return nullptr;
-    return std::bit_cast<const RTT*>(typeIndex);
 }
 
 // Provider-based typeDefinitionForStruct. Builds the RTTStructPayload's

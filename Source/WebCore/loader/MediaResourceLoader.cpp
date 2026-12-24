@@ -184,7 +184,6 @@ void MediaResourceLoader::removeResource(MediaResource& mediaResource)
 {
     assertIsMainThread();
 
-    ASSERT(m_resources.contains(mediaResource));
     m_resources.remove(mediaResource);
 }
 
@@ -414,7 +413,9 @@ void MediaResource::sendPartialPlaylistLine(String& line)
         return;
 
     static NeverDestroyed<JSC::Yarr::RegularExpression> subtitlesAttr("SUBTITLES=\"[^\"]*\",?"_s);
-    replace(line, subtitlesAttr, ""_s);
+    RefPtr<StringImpl> lineImpl = line.releaseImpl();
+    replace(lineImpl, subtitlesAttr, ""_s);
+    line = WTF::move(lineImpl);
 
     if (auto lineBuffer = utf8Buffer(line)) {
         client->dataReceived(*this, *lineBuffer);

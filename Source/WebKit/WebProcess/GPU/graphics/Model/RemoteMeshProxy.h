@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "Mesh.h"
 #include "RemoteDeviceProxy.h"
@@ -55,14 +55,13 @@ struct UpdateMaterialDescriptor;
 
 namespace WebKit {
 
-class ModelConvertToBackingContext;
 
 class RemoteMeshProxy final : public Mesh {
     WTF_MAKE_TZONE_ALLOCATED(RemoteMeshProxy);
 public:
-    static Ref<RemoteMeshProxy> create(Ref<RemoteGPUProxy>&& root, ModelConvertToBackingContext& convertToBackingContext, WebModelIdentifier identifier, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange)
+    static Ref<RemoteMeshProxy> create(Ref<RemoteGPUProxy>&& root, WebModelIdentifier identifier, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange)
     {
-        return adoptRef(*new RemoteMeshProxy(WTF::move(root), convertToBackingContext, identifier, renderBufferSize, standardDynamicRange));
+        return adoptRef(*new RemoteMeshProxy(WTF::move(root), identifier, renderBufferSize, standardDynamicRange));
     }
 
     virtual ~RemoteMeshProxy();
@@ -71,8 +70,6 @@ public:
     static bool supportsTransform(const WebCore::TransformationMatrix&);
 
 private:
-    friend class ModelDowncastConvertToBackingContext;
-
 #if PLATFORM(COCOA)
     struct ModelBounds {
         simd_float4 minCorner { simd_make_float4(FLT_MAX, FLT_MAX, FLT_MAX, 1.f) };
@@ -82,7 +79,7 @@ private:
     };
 #endif
 
-    RemoteMeshProxy(Ref<RemoteGPUProxy>&&, ModelConvertToBackingContext&, WebModelIdentifier, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange);
+    RemoteMeshProxy(Ref<RemoteGPUProxy>&&, WebModelIdentifier, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange);
 
     RemoteMeshProxy(const RemoteMeshProxy&) = delete;
     RemoteMeshProxy(RemoteMeshProxy&&) = delete;
@@ -124,7 +121,7 @@ private:
     void render(uint32_t textureIndex, Function<void(bool)>&&) final;
     void setLabelInternal(const String&) final;
     void setEntityTransform(const WebModel::Float4x4&) final;
-    NODELETE void setEntityTransformInternal(const WebModel::Float4x4&);
+    void setEntityTransformInternal(const WebModel::Float4x4&);
 #if PLATFORM(COCOA)
     std::optional<WebModel::Float4x4> entityTransform() const final;
 #endif
@@ -141,12 +138,16 @@ private:
     void setPortalTransform(const WebCore::UsedPortalTransform&) final;
     void setPortalChildTransform(WebCore::NodeIdentifier, const WebModel::Float4x4&) final;
     void setPortalChildQuads(Vector<PortalChildQuad>&&) final;
+    void setSelectedPortalChild(std::optional<WebCore::NodeIdentifier>) final;
+    void updateSelectionOcclusionMaskBuffers(unsigned, unsigned, CompletionHandler<void(Vector<MachSendRight>&&)>&&) final;
     std::optional<WebModel::Float4x4> resolvedPortalTransform() const final;
+    std::optional<WebCore::TransformationMatrix> anchoredPortalChildTransform(WebCore::NodeIdentifier) const final;
 #endif
 #if ENABLE(SPATIAL_PORTAL) && ENABLE(GPU_PROCESS_MODEL)
     std::pair<simd_float4, simd_float4> portalContentCenterAndExtents(const simd_float4x4& transformBeforeAuto) const;
     std::optional<WebModel::Float4x4> portalChildQuadTransform(const PortalChildQuad&) const;
     void updatePortalChildQuads();
+    void updateSelectedPortalContentTextures();
 #endif
     void setEnvironmentMap(WebModel::UpdateTextureDescriptor&&) final;
 #if ENABLE(SPATIAL_PORTAL)
@@ -156,7 +157,6 @@ private:
     void updateContentsHeadroom(float) final;
 
     const WebModelIdentifier m_backing;
-    const Ref<ModelConvertToBackingContext> m_convertToBackingContext;
     const Ref<RemoteGPUProxy> m_root;
 #if PLATFORM(COCOA)
     HashMap<WebCore::NodeIdentifier, ModelBounds> m_modelBounds;
@@ -181,7 +181,11 @@ private:
     std::optional<WebModel::Float4x4> m_fittedPortalTransform;
     std::optional<WebModel::Float4x4> m_sentEntityTransform;
     Vector<PortalChildQuad> m_portalChildQuads;
+    using PortalQuadKey = std::pair<WebCore::NodeIdentifier, uint8_t>;
+    HashMap<PortalQuadKey, WebCore::NodeIdentifier> m_portalQuadNodeIDs;
     HashMap<WebCore::NodeIdentifier, WebModel::Float4x4> m_sentPortalChildTransforms;
+    std::optional<WebCore::NodeIdentifier> m_selectedPortalChildRootNodeID;
+    Vector<WebModel::TypedResourceId> m_sentSelectedPortalContentTextures;
     Vector<WebModel::PortalContentSource> m_sentPortalContentSources;
 #endif
 };
@@ -192,4 +196,4 @@ SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::RemoteMeshProxy)
     static bool isType(const WebKit::Mesh& mesh) { return mesh.isRemoteMeshProxy(); }
 SPECIALIZE_TYPE_TRAITS_END()
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

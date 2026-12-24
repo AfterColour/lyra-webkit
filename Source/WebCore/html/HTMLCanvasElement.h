@@ -81,7 +81,7 @@ public:
     WEBCORE_EXPORT ExceptionOr<void> setWidth(unsigned);
     WEBCORE_EXPORT ExceptionOr<void> setHeight(unsigned);
 
-    NODELETE const AtomString& canvasContentForBindings() const;
+    const AtomString& canvasContentForBindings() const;
     CanvasContent canvasContent() const;
     bool hasDrawableContent() const;
 
@@ -93,13 +93,17 @@ public:
     ExceptionOr<Ref<CanvasElementImage>> captureElementImage(Element&) const;
 
     ExceptionOr<Ref<Element>> canvasDrawableElement(const CanvasElementImageSource&) const;
+    FloatSize paintOffset() const;
     FloatSize paintScaleFactor() const;
     ExceptionOr<void> updateElementCanvasTransform(Element&, const std::optional<TransformationMatrix>& canvasTransform);
-    ExceptionOr<void> updateElementGeometry(Element&, const std::optional<TransformationMatrix>& canvasTransform);
+    ExceptionOr<void> updateElementGeometry(Ref<Element>&&, const std::optional<TransformationMatrix>& canvasTransform, bool preserveHitTestOrder);
+    ExceptionOr<void> clearElementGeometry(Ref<Element>&&);
 
     ExceptionOr<void> updateElementGeometry(const CanvasElementImageSource&, const UpdateElementGeometryOptions&);
     ExceptionOr<void> clearElementGeometry(const CanvasElementImageSource&);
     ExceptionOr<Ref<DOMMatrix>> getElementTransform(const Element&);
+
+    WeakListHashSet<Element, WeakPtrImplWithEventTargetData>& hitTestableDrawableElements() { return m_hitTestableDrawableElements; }
 
     NODELETE CanvasRenderingContext* renderingContext() const LIFETIME_BOUND final { return m_context.get(); }
     ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, JSC::JSValue options);
@@ -107,8 +111,8 @@ public:
     RefPtr<CanvasRenderingContext> getContext(const String&);
 
     static bool is2dType(const String&);
-    CanvasRenderingContext2D* createContext2d(const String&, CanvasRenderingContext2DSettings&&);
-    CanvasRenderingContext2D* getContext2d(const String&, CanvasRenderingContext2DSettings&&);
+    RefPtr<CanvasRenderingContext2D> createContext2d(const String&, CanvasRenderingContext2DSettings&&);
+    RefPtr<CanvasRenderingContext2D> getContext2d(const String&, CanvasRenderingContext2DSettings&&);
 
 #if ENABLE(WEBGL)
     static bool isWebGLType(const String&);
@@ -121,9 +125,12 @@ public:
     ImageBitmapRenderingContext* createContextBitmapRenderer(const String&, ImageBitmapRenderingContextSettings&&);
     ImageBitmapRenderingContext* getContextBitmapRenderer(const String&, ImageBitmapRenderingContextSettings&&);
 
+#if ENABLE(WEBGPU)
     static bool isWebGPUType(const String&);
     GPUCanvasContext* createContextWebGPU(const String&, GPU*);
     GPUCanvasContext* getContextWebGPU(const String&, GPU*);
+#endif
+
 
     WEBCORE_EXPORT ExceptionOr<UncachedString> toDataURL(const String& mimeType, JSC::JSValue quality);
     WEBCORE_EXPORT ExceptionOr<UncachedString> toDataURL(const String& mimeType);
@@ -211,6 +218,7 @@ private:
 
     std::unique_ptr<CanvasRenderingContext> m_context;
     WeakHashSet<Element, WeakPtrImplWithEventTargetData> m_changedDrawableElements;
+    WeakListHashSet<Element, WeakPtrImplWithEventTargetData> m_hitTestableDrawableElements;
     PlatformDynamicRangeLimit m_dynamicRangeLimit { PlatformDynamicRangeLimit::initialValue() };
     mutable RefPtr<NativeImage> m_copiedImage; // For CSSCanvasValue.
 };

@@ -43,11 +43,7 @@ UTF8CString RemoteInspector::s_inspectorServerAddress;
 
 RemoteInspector& RemoteInspector::singleton()
 {
-    static LazyNeverDestroyed<RemoteInspector> shared;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        shared.construct();
-    });
+    static NeverDestroyed<RemoteInspector> shared;
     return shared;
 }
 
@@ -177,15 +173,15 @@ TargetListing RemoteInspector::listingForInspectionTarget(const RemoteInspection
         return nullptr;
 
     return gVariantNew("(tsssb)", static_cast<guint64>(target.targetIdentifier()),
-        targetDebuggableType(target.type()), makeUTF8CString(target.name()),
-        target.type() == RemoteInspectionTarget::Type::JavaScript ? "null"_s : makeUTF8CString(target.url()),
+        targetDebuggableType(target.type()), makeUTF8CString(target.name().get()),
+        target.type() == RemoteInspectionTarget::Type::JavaScript ? "null"_s : makeUTF8CString(target.url().get()),
         target.hasLocalDebugger());
 }
 
 TargetListing RemoteInspector::listingForAutomationTarget(const RemoteAutomationTarget& target) const
 {
     return gVariantNew("(tsssb)", static_cast<guint64>(target.targetIdentifier()),
-        "Automation", makeUTF8CString(target.name()), "null", target.isPaired());
+        "Automation", makeUTF8CString(target.name().get()), "null", target.isPaired());
 }
 
 void RemoteInspector::pushListingsNow()

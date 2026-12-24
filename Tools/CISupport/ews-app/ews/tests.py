@@ -116,6 +116,7 @@ class StatusViewTest(TestCase):
 class SkippedBuildBubbleTest(TestCase):
     NO_RELEVANT_CHANGES = f"Pull request {PR_NUMBER} doesn't have relevant changes"
     UNTESTED_BRANCH = "Changes to 'main' are not tested"
+    ALREADY_PASSED = 'Only comments changed since 7496f8ec, which already passed'
 
     def setUp(self):
         Change.save_change(CHANGE_ID, pr_number=PR_NUMBER, pr_project=PR_PROJECT)
@@ -157,6 +158,25 @@ class SkippedBuildBubbleTest(TestCase):
         bubble = StatusBubble()._build_bubble(self.change(), 'mac')
         self.assertEqual(bubble['state'], 'skipped')
         self.assertIn(StatusBubble.NO_RELEVANT_CHANGES_MESSAGE, bubble['details_message'])
+
+    def test_build_skipped_for_an_equivalent_change_is_marked_skipped(self):
+        save_queue_build('mac', 1, Buildbot.SKIPPED, state_string=self.ALREADY_PASSED)
+        cell = GitHubEWS().github_status_for_buildbot_queue(self.change(), 'mac')
+        self.assertIn(f'[{GitHubEWS.ICON_BUILD_SKIPPED} {StatusBubble.BUILDER_ICON} mac]', cell)
+        self.assertIn('Skipped: Only comments changed since 7496f8ec, which already passed.', cell)
+
+    def test_tester_of_a_build_skipped_for_an_equivalent_change_is_marked_skipped(self):
+        save_queue_build('mac', 1, Buildbot.SKIPPED, state_string=self.ALREADY_PASSED)
+        cell = GitHubEWS().github_status_for_buildbot_queue(self.change(), 'mac-wk2')
+        self.assertIn(f'[{GitHubEWS.ICON_BUILD_SKIPPED} {StatusBubble.TESTER_ICON} mac-wk2]', cell)
+        self.assertIn('Skipped: Only comments changed since 7496f8ec, which already passed.', cell)
+
+    def test_web_bubble_for_an_equivalent_change_explains_the_skip(self):
+        save_queue_build('mac', 1, Buildbot.SKIPPED, state_string=self.ALREADY_PASSED)
+        bubble = StatusBubble()._build_bubble(self.change(), 'mac-wk2')
+        self.assertEqual(bubble['state'], 'skipped')
+        self.assertIn('Skipped: Only comments changed since 7496f8ec, which already passed.', bubble['details_message'])
+        self.assertNotIn('no longer eligible', bubble['details_message'])
 
     def test_build_skipped_for_an_untested_branch_is_hidden(self):
         save_queue_build('mac-swift', 1, Buildbot.SKIPPED, state_string=self.UNTESTED_BRANCH)
@@ -244,3 +264,38 @@ class SkippedBuildBubbleTest(TestCase):
         shown = set(re.findall(r' ([\w-]+) (?=\||$)', '\n'.join(rows), re.M))
         expected = {queue for column in GitHubEWS.STATUS_BUBBLE_COLUMNS for queue in column} - {'merge', 'unsafe-merge'}
         self.assertEqual(shown, expected)
+
+
+class AppleInternalBuildsTest(TestCase):
+    def setUp(self):
+        Change.save_change(CHANGE_ID, pr_number=PR_NUMBER, pr_project=PR_PROJECT)
+        patcher = mock.patch.object(GitHubEWS, 'approved_user_list_for_apple_internal_builds', ['approved-user'])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def should_include(self, pr_author='approved-user', pr_project=PR_PROJECT):
+        return GitHubEWS().should_include_apple_internal_builds(pr_author, pr_project, Change.get_change(CHANGE_ID))
+
+    def test_included_for_approved_author(self):
+        save_queue_build('style', 1, Buildbot.SUCCESS)
+        self.assertTrue(self.should_include())
+
+    def test_excluded_for_unapproved_author(self):
+        self.assertFalse(self.should_include(pr_author='someone-else'))
+
+    def test_excluded_for_unknown_project(self):
+        self.assertFalse(self.should_include(pr_project='Someone/WebKit'))
+
+    def test_excluded_for_feature_branch(self):
+        save_queue_build('style', 1, Buildbot.SUCCESS)
+        save_queue_build('mac', 2, Buildbot.SKIPPED, state_string=f"Skipping as PR {PR_NUMBER} targets the 'swift-adoption-experiments' feature branch")
+        self.assertFalse(self.should_include())
+
+    def test_included_for_branch_skipped_by_some_queues(self):
+        save_queue_build('mac-swift', 1, Buildbot.SKIPPED, state_string="Changes to 'main' are not tested")
+        save_queue_build('mac', 2, Buildbot.SKIPPED, state_string=f"Skipping as PR {PR_NUMBER} targets 'webkitglib/2.50' branch")
+        self.assertTrue(self.should_include())
+
+    def test_included_when_feature_branch_message_is_not_a_skip(self):
+        save_queue_build('mac', 1, Buildbot.FAILURE, state_string=f"Skipping as PR {PR_NUMBER} targets the 'swift-adoption-experiments' feature branch")
+        self.assertTrue(self.should_include())

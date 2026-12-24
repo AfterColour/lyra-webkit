@@ -57,7 +57,7 @@ RenderMathMLFenced::RenderMathMLFenced(MathMLRowElement& element, UniqueRef<Styl
 
 RenderMathMLFenced::~RenderMathMLFenced() = default;
 
-void RenderMathMLFenced::updateFromElement()
+void RenderMathMLFenced::updateFenceCharacters()
 {
     const Ref fenced = element();
 
@@ -76,7 +76,7 @@ void RenderMathMLFenced::updateFromElement()
             if (!deprecatedIsSpaceOrNewline(separators[i]))
                 characters.append(separators[i]);
         }
-        m_separators = !characters.length() ? 0 : characters.toString().impl();
+        m_separators = !characters.length() ? nullptr : characters.releaseStringImpl();
     } else {
         // The separator defaults to a single comma.
         m_separators = StringImpl::create(","_s);

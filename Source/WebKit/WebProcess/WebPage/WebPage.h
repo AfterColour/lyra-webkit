@@ -26,6 +26,8 @@
 #pragma once
 
 #include "APIObject.h"
+#include "BidiPreloadScripts.h"
+#include "ImageOptions.h"
 #include "MessageReceiver.h"
 #include "MessageSender.h"
 #include "RemoteSnapshotIdentifier.h"
@@ -109,9 +111,12 @@
 #include "InputMethodState.h"
 #endif
 
+#if PLATFORM(COCOA)
+#include <WebCore/InspectorOverlay.h>
+#endif
+
 #if PLATFORM(IOS_FAMILY)
 #include "DynamicViewportSizeUpdate.h"
-#include <WebCore/InspectorOverlay.h>
 #include <WebCore/IntPoint.h>
 #endif
 
@@ -130,7 +135,7 @@
 #endif
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
-#include <WebCore/LinkComponentHidingData.h>
+#include <WebCore/DocumentURLMutationData.h>
 #include <WebCore/LinkDecorationFilteringData.h>
 #endif
 
@@ -244,6 +249,7 @@ class PolicyDecision;
 class PrintContext;
 class Range;
 class RegistrableDomain;
+class RemoteFrame;
 class RemoteFrameGeometryTransformer;
 class RenderImage;
 class RenderObject;
@@ -263,6 +269,7 @@ class VisiblePosition;
 class LayoutRect;
 
 enum class AccessibilityMode : uint8_t;
+enum class AccuracyMode : bool;
 enum class ActivityState : uint16_t;
 enum class AdjustViewSize : bool;
 enum class COEPDisposition : bool;
@@ -373,9 +380,11 @@ struct MediaUsageInfo;
 struct MessageWithMessagePorts;
 struct NavigationIdentifierType;
 struct NowPlayingInfo;
+struct NowPlayingSelectionState;
 struct PlatformMediaSessionRemoteCommandArgument;
 struct DocumentSyncSerializationData;
 struct PromisedAttachmentInfo;
+struct RemoteMessageCallFrame;
 struct RemoteUserInputEventData;
 struct RequestStorageAccessResult;
 struct ScrollingNodeIDType;
@@ -446,10 +455,13 @@ using TextSuggestionID = WTF::UUID;
 
 namespace WebKit {
 
+enum class LoginDetectionMethod : uint8_t;
+
 class CallbackID;
 class ContextMenuContextData;
 class DrawingArea;
 class FindController;
+class FindMatchRectsCollector;
 class FrameState;
 class JavaScriptEvaluationResult;
 class GPUProcessConnection;
@@ -533,6 +545,7 @@ enum class DidCacheOutgoingDocument : bool;
 enum class DragControllerAction : uint8_t;
 enum class FindOptions : uint16_t;
 enum class FindDecorationStyle : uint8_t;
+enum class FindOverlayOwnerType : uint8_t;
 enum class FrameTraversalResult : uint8_t;
 enum class ImageOption : uint8_t;
 enum class InputType : uint8_t;
@@ -555,6 +568,7 @@ enum class WebMouseEventSyntheticClickType : uint8_t;
 struct BackForwardItemIdentifiers;
 struct ContentWorldData;
 struct ContentWorldIdentifierType;
+struct ContextMenuForDragRequestIdentifierType;
 struct CoreIPCAuditToken;
 #if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
 struct RendererBufferFormat;
@@ -619,6 +633,7 @@ struct WebsitePoliciesData;
 
 using ActivityStateChangeID = uint64_t;
 using ContentWorldIdentifier = WebCore::ProcessQualified<ObjectIdentifier<ContentWorldIdentifierType>>;
+using ContextMenuForDragRequestIdentifier = ObjectIdentifier<ContextMenuForDragRequestIdentifierType>;
 using GeolocationIdentifier = ObjectIdentifier<GeolocationIdentifierType>;
 using DragOperationResult = Variant<bool, DragEventForwardingData>;
 using ImageBufferBackendHandle = Variant<
@@ -631,6 +646,7 @@ using ImageBufferBackendHandle = Variant<
 #endif
 >;
 using ImageOptions = OptionSet<ImageOption>;
+using LayerHostingContextID = uint32_t;
 using PDFPluginIdentifier = ObjectIdentifier<PDFPluginIdentifierType>;
 using SnapshotOptions = OptionSet<SnapshotOption>;
 using StorageNamespaceIdentifier = ObjectIdentifier<StorageNamespaceIdentifierType>;
@@ -640,7 +656,6 @@ using TransactionIdentifier = MonotonicObjectIdentifier<TransactionIDType>;
 using TransactionID = WebCore::ProcessQualified<TransactionIdentifier>;
 using UserContentControllerIdentifier = ObjectIdentifier<UserContentControllerIdentifierType>;
 using VisitedLinkTableIdentifier = ObjectIdentifier<VisitedLinkTableIdentifierType>;
-using WKEventModifiers = uint32_t;
 using WebPageProxyIdentifier = ObjectIdentifier<WebPageProxyIdentifierType>;
 using WebURLSchemeHandlerIdentifier = ObjectIdentifier<WebURLSchemeHandlerIdentifierType>;
 using WebUndoStepID = ObjectIdentifier<WebUndoStepIDType>;
@@ -714,6 +729,13 @@ public:
     void removePDFHUD(PDFPluginBase&);
     void showPDFHUD(PDFPluginBase&);
     void updatePDFHUDLocationsAfterRemoteFrameGeometryChange();
+#endif
+
+#if PLATFORM(MAC)
+    void frameInspectorHighlightNeedsUpdate(WebCore::LocalFrame&);
+    void frameInspectorHighlightsNeedUpdate();
+    void hideFrameInspectorHighlight(WebCore::FrameIdentifier);
+    void setInspectorRulerBarsSuppressed(bool);
 #endif
 
 #if ENABLE(PDF_PAGE_NUMBER_INDICATOR)
@@ -933,15 +955,18 @@ public:
     void allFrameTreeSyncDataChangedInAnotherProcess(WebCore::FrameIdentifier, Ref<WebCore::FrameTreeSyncData>&&);
 
     void broadcastFrameGeometryUpdatesIfNeeded();
+    void scrollAndCallAfterRemoteParentScrolls(NOESCAPE const Function<void()>& scroll, CompletionHandler<void()>&&);
+    CallbackAggregator* remoteParentScrollCallbackAggregator() const LIFETIME_BOUND { return m_remoteParentScrollCallbackAggregator.get(); }
 
     // Updates visible rect state (e.g. windowClipRect and exposedContentRect) in this process using
     // clipping rects from a parent frame process.
-    void updateChildFrameVisibleRectsFromParent(WebCore::Frame& parentCoreFrame);
+    void updateChildFrameVisibleRectsFromParentRemoteFrame(WebCore::RemoteFrame&);
 
     void updateRemoteIntersectionObservers();
 
     void updateUserActivationState(const Vector<WebCore::FrameIdentifier>&, MonotonicTime, std::optional<WebCore::UserGestureTokenIdentifier>);
-    void consumeUserActivations(const Vector<WebCore::FrameIdentifier>&);
+    void consumeUserActivations();
+    void consumeHistoryActionUserActivations();
     void revokeForcedUserActivation(WebCore::UserGestureTokenIdentifier);
     void updateLastHandledUserGestureTimestamp(const Vector<WebCore::FrameIdentifier>&, MonotonicTime);
 
@@ -1133,6 +1158,11 @@ public:
 
     FindController& findController() LIFETIME_BOUND { return m_findController.get(); }
     WebFoundTextRangeController& foundTextRangeController() LIFETIME_BOUND { return m_foundTextRangeController.get(); }
+#if PLATFORM(COCOA)
+    FindMatchRectsCollector& findMatchRectsCollector() LIFETIME_BOUND { return m_findMatchRectsCollector.get(); }
+#endif
+    void setFindMatchRectsAreRequested(FindOverlayOwnerType, bool);
+    void setFindMatchRectsNeedUpdate();
 
 #if ENABLE(GEOLOCATION)
     GeolocationPermissionRequestManager& geolocationPermissionRequestManager() LIFETIME_BOUND { return m_geolocationPermissionRequestManager.get(); }
@@ -1198,6 +1228,7 @@ public:
 
     void selectPositionAtPoint(std::optional<WebCore::FrameIdentifier>, WebCore::IntPoint, bool isInteractingWithFocusedElement, CompletionHandler<void(std::optional<WebCore::RemoteUserInputEventData>)>&&);
     void updateSelectionWithExtentPoint(WebCore::IntPoint, bool isInteractingWithFocusedElement, RespectSelectionAnchor, CompletionHandler<void(bool)>&&);
+    void updateSelectionWithTouches(const WebCore::IntPoint&, SelectionTouch, bool baseIsStart, CompletionHandler<void(const WebCore::IntPoint&, SelectionTouch, OptionSet<SelectionFlags>)>&&);
     void updateSelectionWithExtentPointAndBoundary(WebCore::IntPoint, WebCore::TextGranularity, bool isInteractingWithFocusedElement, TextInteractionSource, SelectionExtentAnchor, CompletionHandler<void(bool)>&&);
     void selectTextWithGranularityAtPoint(std::optional<WebCore::FrameIdentifier>, WebCore::IntPoint, WebCore::TextGranularity, bool isInteractingWithFocusedElement, CompletionHandler<void(std::optional<WebCore::RemoteUserInputEventData>, bool preventedByPage)>&&);
 #endif // PLATFORM(COCOA)
@@ -1222,6 +1253,7 @@ public:
 #endif
 
 #if PLATFORM(MAC)
+    void setWantsSelectionGeometryUpdates(bool wantsUpdates) { m_wantsSelectionGeometryUpdates = wantsUpdates; }
     void dispatchTrackedPointerEvent(std::optional<WebCore::FrameIdentifier>, WebEventPhase, WebCore::FloatPoint locationInRootView, OptionSet<WebKit::WebEventModifier>, CompletionHandler<void(bool wasCanceled, std::optional<WebCore::RemoteUserInputEventData>)>&&);
 #endif
 
@@ -1253,13 +1285,12 @@ public:
     void tapHighlightAtPosition(std::optional<WebCore::FrameIdentifier>, WebKit::TapIdentifier, const WebCore::FloatPoint&, CompletionHandler<void(std::optional<WebCore::RemoteUserInputEventData>)>&&);
     void didRecognizeLongPress();
 
-    void inspectorNodeSearchMovedToPosition(const WebCore::FloatPoint&);
-    void inspectorNodeSearchEndedAtPosition(const WebCore::FloatPoint&);
+    void inspectorNodeSearchMovedToPosition(std::optional<WebCore::FrameIdentifier>, const WebCore::FloatPoint&, CompletionHandler<void(std::optional<WebCore::RemoteUserInputEventData>)>&&);
+    void inspectorNodeSearchEndedAtPosition(std::optional<WebCore::FrameIdentifier>, const WebCore::FloatPoint&, CompletionHandler<void(std::optional<WebCore::RemoteUserInputEventData>)>&&);
 
     void blurFocusedElement();
     void requestFocusedElementInformation(CompletionHandler<void(const std::optional<FocusedElementInformation>&)>&&);
     void updateFocusedElementInformation();
-    void updateSelectionWithTouches(const WebCore::IntPoint&, SelectionTouch, bool baseIsStart, CompletionHandler<void(const WebCore::IntPoint&, SelectionTouch, OptionSet<SelectionFlags>)>&&);
     void selectWithTwoTouches(std::optional<WebCore::FrameIdentifier>, const WebCore::IntPoint& from, const WebCore::IntPoint& to, GestureType, GestureRecognizerState, CompletionHandler<void(const WebCore::IntPoint&, GestureType, GestureRecognizerState, OptionSet<SelectionFlags>, std::optional<WebCore::RemoteUserInputEventData>)>&&);
     void extendSelection(WebCore::TextGranularity, CompletionHandler<void()>&&);
     void extendSelectionForReplacement(CompletionHandler<void()>&&);
@@ -1296,7 +1327,6 @@ public:
     void setSelectElementIsOpen(const WebCore::ElementContext&, bool isOpen);
     void setIsShowingInputViewForFocusedElement(bool);
     bool isShowingInputViewForFocusedElement() const { return m_isShowingInputViewForFocusedElement; }
-    void updateSelectionAppearance();
     void getSelectionContext(CompletionHandler<void(const String&, const String&, const String&)>&&);
     void handleTwoFingerTapAtPoint(std::optional<WebCore::FrameIdentifier>, const WebCore::IntPoint&, OptionSet<WebKit::WebEventModifier>, WebKit::TapIdentifier, CompletionHandler<void(std::optional<WebCore::RemoteUserInputEventData>)>&&);
     void getRectsForGranularityWithSelectionOffset(WebCore::TextGranularity, int32_t, CompletionHandler<void(const Vector<WebCore::SelectionGeometry>&)>&&);
@@ -1326,9 +1356,15 @@ public:
 #endif // PLATFORM(IOS_FAMILY)
 
 #if PLATFORM(COCOA)
+    void updateSelectionAppearance();
+    void scheduleEditorStateUpdateForSelectionGeometry();
+    void scheduleEditorStateUpdateAfterAnimationIfNeeded(const WebCore::Element&);
     WebCore::RenderObject* rendererForSelectionAutoscroll(WebCore::LocalFrame&) const;
     void startAutoscrollAtPosition(const WebCore::FloatPoint&, CompletionHandler<void(bool)>&&);
     void cancelAutoscroll();
+#endif
+#if PLATFORM(MAC)
+    void updateSelectionAutoscroll(WebCore::LocalFrame&, const WebCore::IntPoint& pointInRootView);
 #endif
 
     void willChangeSelectionForAccessibility() { m_isChangingSelectionForAccessibility = true; }
@@ -1371,6 +1407,9 @@ public:
 
 #if ENABLE(CONTEXT_MENUS)
     WebContextMenu& contextMenu() LIFETIME_BOUND;
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    std::optional<ContextMenuForDragRequestIdentifier> contextMenuForDragRequestID() const { return m_contextMenuForDragRequestID; }
+#endif
     RefPtr<WebContextMenu> contextMenuAtPointInWindow(WebCore::FrameIdentifier, const WebCore::DoublePoint&);
 #endif
 
@@ -1385,13 +1424,13 @@ public:
         void beginLoad(SandboxExtensionHandle&&);
         void beginReload(WebFrame*, SandboxExtensionHandle&&);
         void willPerformLoadDragDestinationAction(RefPtr<SandboxExtension>&& pendingDropSandboxExtension);
-        void didStartProvisionalLoad(WebFrame*);
+        void didStartProvisionalLoad(WebCore::LocalFrame&);
         void didCommitProvisionalLoad(WebFrame*);
         void didFailProvisionalLoad(WebFrame*);
 
     private:
         void setPendingProvisionalSandboxExtension(RefPtr<SandboxExtension>&&);
-        bool shouldReuseCommittedSandboxExtension(WebFrame*);
+        bool shouldReuseCommittedSandboxExtension(WebCore::LocalFrame&);
 
         RefPtr<SandboxExtension> m_pendingProvisionalSandboxExtension;
         RefPtr<SandboxExtension> m_provisionalSandboxExtension;
@@ -1550,6 +1589,10 @@ public:
     void stageModeSessionDidBegin(std::optional<WebCore::FrameIdentifier>, WebCore::NodeIdentifier, const WebCore::TransformationMatrix&);
     void stageModeSessionDidUpdate(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>, const WebCore::TransformationMatrix&);
     void stageModeSessionDidEnd(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>);
+#if ENABLE(SPATIAL_PORTAL)
+    void setPortalInteractionRegionContexts(WebCore::PlatformLayerIdentifier, Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>&&);
+    Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>> portalInteractionRegionContexts(WebCore::PlatformLayerIdentifier) const;
+#endif
 #endif
 
     void beginPrinting(WebCore::FrameIdentifier, const PrintInfo&);
@@ -1602,7 +1645,7 @@ public:
     void drawToSnapshot(const std::optional<WebCore::FloatRect>&, bool allowTransparentBackground, RemoteSnapshotIdentifier, CompletionHandler<void(bool)>&&);
 
     // Submessage for a frame delivered during web page snapshot draw.
-    void drawFrameToSnapshot(WebCore::FrameIdentifier, const WebCore::IntRect& rectRelativeToVisibleContent, RemoteSnapshotIdentifier, WebCore::RenderingMode, const WebCore::FloatSize& scale);
+    void drawFrameToSnapshot(WebCore::FrameIdentifier, const WebCore::IntRect& rectRelativeToVisibleContent, RemoteSnapshotIdentifier, WebCore::RenderingMode, const WebCore::FloatSize& scale, SelectionInSnapshot);
 
     void addResourceRequest(WebCore::ResourceLoaderIdentifier, const WebCore::ResourceRequest&, const WebCore::DocumentLoader*, WebCore::LocalFrame*);
     void removeResourceRequest(WebCore::ResourceLoaderIdentifier, WebCore::LocalFrame*);
@@ -1777,7 +1820,7 @@ public:
 
     Ref<WebCore::DocumentLoader> createDocumentLoader(WebCore::LocalFrame&, WebCore::ResourceRequest&&, WebCore::SubstituteData&&, WebCore::ResourceRequest&&);
     Ref<WebCore::DocumentLoader> createDocumentLoader(WebCore::LocalFrame&, WebCore::ResourceRequest&&, WebCore::SubstituteData&&);
-    NODELETE void updateCachedDocumentLoader(WebCore::DocumentLoader&, WebCore::LocalFrame&);
+    void updateCachedDocumentLoader(WebCore::DocumentLoader&, WebCore::LocalFrame&);
 
     void getBytecodeProfile(CompletionHandler<void(const String&)>&&);
     void getSamplingProfilerOutput(CompletionHandler<void(const String&)>&&);
@@ -1824,6 +1867,11 @@ public:
 
     NODELETE bool isControlledByAutomation() const;
     NODELETE void setControlledByAutomation(bool);
+#if ENABLE(WEBDRIVER_BIDI)
+    const BidiPreloadScripts& bidiPreloadScripts() const LIFETIME_BOUND { return m_bidiPreloadScripts; }
+    void setBidiPreloadScripts(BidiPreloadScripts&&);
+    void clearBidiPreloadScripts(const String& sessionIdentifier);
+#endif
     void setNetworkInterception(Inspector::NetworkInterception&&, CompletionHandler<void()>&&);
     void resolveNetworkInterception(WebCore::ResourceLoaderIdentifier, Inspector::NetworkInterceptOwner, Inspector::NetworkInterceptionPhase, Inspector::NetworkInterceptionResolution&&);
     void setResourceCachingDisabledByAutomation(bool);
@@ -1831,6 +1879,7 @@ public:
     void connectInspector(Inspector::FrontendChannel::ConnectionType);
     void disconnectInspector();
     void sendMessageToTargetBackend(const String& message);
+    void setInspectorShowRulers(bool);
 
     void insertNewlineInQuotedContent();
 
@@ -1870,10 +1919,14 @@ public:
     void exitVolumetricSceneForElement(WebCore::Element&);
     void reconnectVolumetricSceneForElement(WebCore::Element&);
     void dismissVolumetricScenesForDetachedElements();
+    void volumetricSceneAsTextForTesting(const WebCore::Element&, CompletionHandler<void(String&&)>&&);
 
     void volumetricSceneDidClose(WebCore::NodeIdentifier);
     void updateVolumetricSceneSize(WebCore::NodeIdentifier, WebCore::FloatSize volumeSizeInMeters);
     void updateVolumetricSceneHitSphere(WebCore::ModelPlayer&, const WebCore::FloatPoint3D& center, float radius);
+    void updateVolumetricSceneContentSize(WebCore::ModelPlayer&, const WebCore::FloatSize&);
+    void setVolumetricSceneInteractionRegionContexts(WebCore::NodeIdentifier, Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>&&);
+    std::optional<Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>> volumetricSceneInteractionRegionContexts(const WebCore::ModelPlayer&) const;
 #endif
 
     WebURLSchemeHandlerProxy* urlSchemeHandlerForScheme(StringView);
@@ -1891,12 +1944,6 @@ public:
 #if PLATFORM(MAC) || PLATFORM(WPE) || PLATFORM(GTK)
     void flushPendingThemeColorChange();
 #endif
-
-    void pageExtendedBackgroundColorDidChange() { m_pendingPageExtendedBackgroundColorChange = true; }
-    void flushPendingPageExtendedBackgroundColorChange();
-
-    void sampledPageTopColorChanged() { m_pendingSampledPageTopColorChange = true; }
-    void flushPendingSampledPageTopColorChange();
 
 #if __has_include(<WebKitAdditions/WebPageAdditions.h>)
 #include <WebKitAdditions/WebPageAdditions.h>
@@ -1922,8 +1969,9 @@ public:
 
     void hasStorageAccess(WebCore::RegistrableDomain&& subFrameDomain, WebCore::RegistrableDomain&& topFrameDomain, WebFrame&, CompletionHandler<void(bool)>&&);
     void requestStorageAccess(WebCore::RegistrableDomain&& subFrameDomain, WebCore::RegistrableDomain&& topFrameDomain, WebFrame&, WebCore::StorageAccessScope, WebCore::HasUserGestureOrNoUserGestureRequired, CompletionHandler<void(WebCore::RequestStorageAccessResult)>&&);
-    void setLoginStatus(WebCore::RegistrableDomain&&, WebCore::IsLoggedIn, CompletionHandler<void()>&&);
+    void setLoginStatus(WebCore::LocalFrame&, WebCore::RegistrableDomain&&, WebCore::IsLoggedIn, CompletionHandler<void()>&&);
     void isLoggedIn(WebCore::RegistrableDomain&&, CompletionHandler<void(bool)>&&);
+    void didDetectPossibleLogin(WebCore::LocalFrame&, LoginDetectionMethod);
     bool hasPageLevelStorageAccess(const WebCore::RegistrableDomain& topLevelDomain, const WebCore::RegistrableDomain& resourceDomain) const;
     void addDomainWithPageLevelStorageAccess(const WebCore::RegistrableDomain& topLevelDomain, const WebCore::RegistrableDomain& resourceDomain);
     void clearPageLevelStorageAccess();
@@ -1965,6 +2013,7 @@ public:
     NODELETE void updateCurrentModifierState(OptionSet<WebCore::PlatformEventModifier> modifiers);
 
     inline UserContentControllerIdentifier userContentControllerIdentifier() const;
+    RefPtr<InjectedBundleScriptWorld> scriptWorldForContentWorld(const ContentWorldData&);
 
 #if ENABLE(WK_WEB_EXTENSIONS)
     WebExtensionControllerProxy* webExtensionControllerProxy() const
@@ -2091,7 +2140,7 @@ public:
 
     std::pair<URL, WebCore::DidFilterLinkDecoration> applyLinkDecorationFilteringWithResult(const URL&, WebCore::LinkDecorationFilteringTrigger);
     URL applyLinkDecorationFiltering(const URL& url, WebCore::LinkDecorationFilteringTrigger trigger) { return applyLinkDecorationFilteringWithResult(url, trigger).first; }
-    URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL&);
+    URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL&, const URL& navigationSourceURL);
 
 #if ENABLE(IMAGE_ANALYSIS)
     void requestTextRecognition(WebCore::Element&, WebCore::TextRecognitionOptions&&, CompletionHandler<void(RefPtr<WebCore::Element>&&)>&& = { });
@@ -2241,9 +2290,10 @@ public:
     const Vector<RendererBufferFormat>& preferredBufferFormats() const LIFETIME_BOUND { return m_preferredBufferFormats; }
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     const String& mediaPlaybackEnvironment() const LIFETIME_BOUND { return m_mediaPlaybackEnvironment; }
-    void setMediaPlaybackEnvironment(const String&);
+    const String& mediaPlaybackEnvironmentURL() const LIFETIME_BOUND { return m_mediaPlaybackEnvironmentURL; }
+    void setMediaPlaybackEnvironment(const String& environment, const String& environmentURL);
     const String& displayCaptureEnvironment() const LIFETIME_BOUND { return m_displayCaptureEnvironment; }
     void setDisplayCaptureEnvironment(const String&);
 #endif
@@ -2273,7 +2323,6 @@ public:
     bool writingToolsAvailable() const { return m_writingToolsAvailable; }
     void setWritingToolsAvailable(bool);
 
-    void createTextIndicatorForTextAnimationID(const WTF::UUID&, CompletionHandler<void(RefPtr<WebCore::TextIndicator>&&)>&&);
 
     void didEndPartialIntelligenceTextAnimation();
 #endif
@@ -2413,6 +2462,7 @@ private:
     void sendEditorStateUpdate();
 
     void getPlatformEditorStateCommon(WebCore::LocalFrame&, EditorState&) const;
+    void clipAndMapSelectionClipRectsForSubframe(WebCore::LocalFrame&, EditorState&) const;
 
     void updateSizeForCSSDefaultViewportUnits();
     void updateSizeForCSSSmallViewportUnits();
@@ -2433,7 +2483,6 @@ private:
     bool applyAutocorrectionInternal(const String& correction, const String& originalText, bool isCandidate);
     void clearSelectionAfterTapIfNeeded();
     void scheduleLayoutViewportHeightExpansionUpdate();
-    void scheduleEditorStateUpdateAfterAnimationIfNeeded(const WebCore::Element&);
     void computeEnclosingLayerID(EditorState&, const WebCore::VisibleSelection&) const;
     bool mainFramePlugInDefersScalingToViewport() const;
     bool mainFramePlugInRejectsZeroViewLayoutSizeUpdates() const;
@@ -2445,7 +2494,7 @@ private:
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     void setLinkDecorationFilteringData(Vector<WebCore::LinkDecorationFilteringData>&&);
     void setAllowedQueryParametersForAdvancedPrivacyProtections(Vector<WebCore::LinkDecorationFilteringData>&&);
-    void setLinkComponentHidingData(Vector<WebCore::LinkComponentHidingData>&&);
+    void setDocumentURLMutationData(Vector<WebCore::DocumentURLMutationData>&&);
 #endif
 
 #if ENABLE(META_VIEWPORT)
@@ -2453,6 +2502,7 @@ private:
     enum class ZoomToInitialScale : bool { No, Yes };
     void viewportConfigurationChanged(ZoomToInitialScale = ZoomToInitialScale::No);
     bool shouldIgnoreMetaViewport() const;
+    WebCore::ViewportScaleLimits mainFrameViewportScaleLimits() const;
 #endif
 
     void textAutoSizingAdjustmentTimerFired();
@@ -2488,6 +2538,7 @@ private:
 #if PLATFORM(MAC)
     bool executeKeypressCommandsInternal(const Vector<WebCore::KeypressCommand>&, WebCore::KeyboardEvent*);
     void updateScrollerPairsForScrollbarStyleOverride();
+    void sendFrameInspectorHighlights();
 #endif
 
     void testProcessIncomingSyncMessagesWhenWaitingForSyncReply(CompletionHandler<void(bool)>&&);
@@ -2536,6 +2587,7 @@ private:
     void setEditable(bool);
 
     void didChangeSelectionOrOverflowScrollPosition();
+    void didChangeOrMoveSelection(WebCore::LocalFrame&);
 
     void increaseListLevel();
     void decreaseListLevel();
@@ -2554,10 +2606,11 @@ private:
     void mouseDidLeaveLocalRoot(WebCore::FrameIdentifier);
     void dispatchFakeMouseMoveEventInFrame(WebCore::FrameIdentifier, const WebCore::DoublePoint&, const WebCore::DoublePoint&);
 
+    RefPtr<WebCore::SecurityOrigin> potentialTapSecurityOrigin(const WebCore::LocalFrame&) const;
 #if ENABLE(IOS_TOUCH_EVENTS)
     void touchEventSync(const WebTouchEvent&, CompletionHandler<void(bool)>&&);
     void didBeginTouchPoint(WebCore::FloatPoint locationInRootView);
-    void updatePotentialTapSecurityOrigin(const WebTouchEvent&, bool wasHandled);
+    void updatePotentialTapSecurityOrigin(WebCore::FrameIdentifier, const WebTouchEvent&, bool wasHandled);
 #elif ENABLE(TOUCH_EVENTS)
     void touchEvent(Ref<WebTouchEvent>&&, CompletionHandler<void(std::optional<WebEventType>, bool)>&&);
 #endif
@@ -2578,13 +2631,20 @@ private:
     void contextMenuForKeyEvent();
 #endif
 
+#if ENABLE(CONTEXT_MENUS) && HAVE(APPKIT_GESTURES_SUPPORT)
+    void requestContextMenuForDrag(std::optional<WebCore::FrameIdentifier>, WebCore::IntPoint locationInRootView, WebCore::IntPoint locationInScreen, ContextMenuForDragRequestIdentifier, CompletionHandler<void()>&&);
+#endif
+
     static bool scroll(WebCore::Page*, WebCore::ScrollDirection, WebCore::ScrollGranularity);
     static bool logicalScroll(WebCore::Page*, WebCore::ScrollLogicalDirection, WebCore::ScrollGranularity);
 
-    void loadURLInFrame(URL&&, const String& referrer, WebCore::FrameIdentifier);
+    void loadURLInFrame(URL&&, const String& referrer, WebCore::FrameIdentifier, WebCore::AllowFragmentNavigationToCurrentURL);
     void loadDataInFrame(std::span<const uint8_t>, String&& MIMEType, String&& encodingName, URL&& baseURL, WebCore::FrameIdentifier, const WebCore::AgentClusterAssignment&);
 
     void applyMonitorUnloadToIFrameElement(WebCore::FrameIdentifier, WebCore::IFrameUnloadReason);
+#if ENABLE(CONTENT_EXTENSIONS)
+    void addNetworkUsageToResourceMonitor(WebCore::FrameIdentifier, uint64_t bytes);
+#endif
 
     void didRemoveBackForwardItem(WebCore::BackForwardFrameItemIdentifier);
     void invalidateBackForwardListCache();
@@ -2707,6 +2767,9 @@ private:
     void selectFindMatch(uint32_t matchIndex);
     void indicateFindMatch(uint32_t matchIndex);
     void hideFindUI();
+#if PLATFORM(IOS_FAMILY)
+    void hideFindIndicator();
+#endif
     void updateFindUIAfterFindingAllMatches(bool found, const String&, OptionSet<FindOptions>, uint32_t maxMatchCount, bool shouldUpdateFindIndicator);
     void countStringMatches(const String&, OptionSet<FindOptions>, uint32_t maxMatchCount, CompletionHandler<void(uint32_t)>&&);
     void replaceMatches(const Vector<uint32_t>& matchIndices, const String& replacementText, bool selectionOnly, CompletionHandler<void(uint64_t)>&&);
@@ -2716,7 +2779,7 @@ private:
     void decorateTextRangeWithStyle(const WebFoundTextRange&, WebKit::FindDecorationStyle);
     void scrollTextRangeToVisible(const WebFoundTextRange&);
     void clearAllDecoratedFoundText();
-    void didBeginTextSearchOperation();
+    void setTextSearchOperationIsActive(bool);
 
     void requestRectForFoundTextRange(const WebFoundTextRange&, CompletionHandler<void(WebCore::FloatRect)>&&);
     void addLayerForFindOverlay(CompletionHandler<void(std::optional<WebCore::PlatformLayerIdentifier>)>&&);
@@ -2748,7 +2811,7 @@ private:
     void extendSandboxForFilesFromOpenPanel(Vector<SandboxExtensionHandle>&&);
 #endif
 
-    void didReceiveGeolocationPermissionDecision(GeolocationIdentifier, const String& authorizationToken);
+    void didReceiveGeolocationPermissionDecision(GeolocationIdentifier, const String& authorizationToken, WebCore::AccuracyMode);
 
 #if ENABLE(MEDIA_STREAM)
     void userMediaAccessWasGranted(WebCore::UserMediaRequestIdentifier, WebCore::CaptureDevice&& audioDeviceUID, WebCore::CaptureDevice&& videoDeviceUID, WebCore::MediaDeviceHashSalts&& mediaDeviceIdentifierHashSalt, Vector<SandboxExtensionHandle>&&, CompletionHandler<void()>&&);
@@ -2816,7 +2879,7 @@ private:
     void performHitTestForModifierFlagsChangeOnMouseEvent(WebCore::FrameIdentifier, Ref<WebMouseEvent>&&, CompletionHandler<void(Variant<WebHitTestResultData, WebCore::RemoteUserInputEventData>&&, OptionSet<WebEventModifier>)>&&);
 
 #if PLATFORM(COCOA)
-    void requestActiveNowPlayingSessionInfo(CompletionHandler<void(bool, WebCore::NowPlayingInfo&&)>&&);
+    void requestActiveNowPlayingSessionInfo(CompletionHandler<void(bool, std::optional<WebCore::NowPlayingInfo>&&, WebCore::NowPlayingSelectionState&&)>&&);
     RetainPtr<NSData> accessibilityRemoteTokenData() const;
     RetainPtr<NSData> accessibilityRemoteTokenDataForFrame(WebCore::FrameIdentifier) const;
     void accessibilityTransferRemoteToken(RetainPtr<NSData>);
@@ -2910,7 +2973,8 @@ private:
     void useRedirectionForCurrentNavigation(WebCore::ResourceResponse&&);
 
     void dispatchLoadEventToFrameOwnerElement(WebCore::FrameIdentifier);
-    void addResourceTimingFromSubframe(WebCore::FrameIdentifier parentFrameID, WebCore::ResourceTiming&&);
+    void renderFallbackContentInFrameOwnerElement(WebCore::FrameIdentifier);
+    void addResourceTimingFromSubframe(WebCore::FrameIdentifier childFrameID, WebCore::ResourceTiming&&);
 
     void frameWasFocusedInAnotherProcess(std::optional<WebCore::FrameIdentifier>&&);
     void focusedFrameProcessDidTerminate(WebCore::FrameIdentifier);
@@ -2950,7 +3014,9 @@ private:
     void createTextIndicatorForTextEffectID(const WTF::UUID&, CompletionHandler<void(RefPtr<WebCore::TextIndicator>&&)>&&);
 #endif
 
-    void remotePostMessage(WebCore::FrameIdentifier source, const WebCore::SecurityOriginData& sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData>&& targetOrigin, const WebCore::MessageWithMessagePorts&, std::optional<WebCore::UserGestureTokenData>&&);
+    void remotePostMessage(WebCore::FrameIdentifier source, const WebCore::SecurityOriginData& sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData>&& targetOrigin, const WebCore::MessageWithMessagePorts&, std::optional<WebCore::UserGestureTokenData>&&, Vector<Vector<WebCore::RemoteMessageCallFrame>>&&);
+    void remotePostMessageAndNotifyWhenDispatched(WebCore::FrameIdentifier source, const WebCore::SecurityOriginData& sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData>&& targetOrigin, const WebCore::MessageWithMessagePorts&, std::optional<WebCore::UserGestureTokenData>&&, Vector<Vector<WebCore::RemoteMessageCallFrame>>&&, CompletionHandler<void()>&&);
+    void remotePostMessageInternal(WebCore::FrameIdentifier source, const WebCore::SecurityOriginData& sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData>&& targetOrigin, const WebCore::MessageWithMessagePorts&, std::optional<WebCore::UserGestureTokenData>&&, Vector<Vector<WebCore::RemoteMessageCallFrame>>&&, CompletionHandlerCallingScope&& didDispatch);
     void renderTreeAsTextForTesting(WebCore::FrameIdentifier, uint64_t baseIndent, OptionSet<WebCore::RenderAsTextFlag>, CompletionHandler<void(String&&)>&&);
     void layerTreeAsTextForTesting(WebCore::FrameIdentifier, uint64_t baseIndent, OptionSet<WebCore::LayerTreeAsTextOptions>, CompletionHandler<void(String&&)>&&);
     void frameTextForTesting(WebCore::FrameIdentifier, CompletionHandler<void(String&&)>&&);
@@ -2984,8 +3050,6 @@ private:
 
     template<typename T> T contentsToRootView(WebCore::FrameIdentifier, T);
     template<typename T> T rootViewToContents(WebCore::FrameIdentifier, T);
-    void contentsToRootViewRect(WebCore::FrameIdentifier, WebCore::FloatRect, CompletionHandler<void(WebCore::FloatRect)>&&);
-    void contentsToRootViewPoint(WebCore::FrameIdentifier, WebCore::FloatPoint, CompletionHandler<void(WebCore::FloatPoint)>&&);
     void contentsToMainFrameViewRect(WebCore::FrameIdentifier, WebCore::FloatRect, CompletionHandler<void(WebCore::FloatRect)>&&);
 
     void hitTestAtPoint(WebCore::FrameIdentifier, WebCore::FloatPoint, const ContentWorldData&, CompletionHandler<void(NodeHitTestResult)>&&);
@@ -3012,6 +3076,9 @@ private:
     const UniqueRef<Internals> m_internals;
 
     const WebCore::PageIdentifier m_identifier;
+#if ENABLE(WEBDRIVER_BIDI)
+    BidiPreloadScripts m_bidiPreloadScripts;
+#endif
 
     RefPtr<WebCore::Page> m_page;
 
@@ -3046,10 +3113,15 @@ private:
     SingleThreadWeakHashSet<PluginView> m_pluginViews;
 #endif
 #if ENABLE(PDF_HUD)
-    HashMap<PDFPluginIdentifier, WeakPtr<PDFPluginBase>> m_pdfPlugInsWithHUD;
+    HashMap<PDFPluginIdentifier, ThreadSafeWeakPtr<PDFPluginBase>> m_pdfPlugInsWithHUD;
+#endif
+#if PLATFORM(MAC)
+    HashSet<WebCore::FrameIdentifier> m_frameInspectorHighlightsNeedingUpdate;
+    // The highlight last built for each frame with one, which the UI process shows when it draws something.
+    HashMap<WebCore::FrameIdentifier, UniqueRef<WebCore::InspectorOverlay::Highlight>> m_frameInspectorHighlights;
 #endif
 #if ENABLE(PDF_PAGE_NUMBER_INDICATOR)
-    std::pair<Markable<PDFPluginIdentifier>, WeakPtr<PDFPluginBase>> m_pdfPlugInWithPageNumberIndicator;
+    std::pair<Markable<PDFPluginIdentifier>, ThreadSafeWeakPtr<PDFPluginBase>> m_pdfPlugInWithPageNumberIndicator;
 #endif
 
     WTF::Function<void()> m_selectionChangedHandler;
@@ -3063,6 +3135,8 @@ private:
 
     bool m_alwaysShowsHorizontalScroller { false };
     bool m_alwaysShowsVerticalScroller { false };
+
+    WeakHashSet<WebCore::Document, WebCore::WeakPtrImplWithEventTargetData> m_notifiedLoginDetectionDocuments;
 
 #if !PLATFORM(COCOA)
     bool m_shouldRenderDOMInGPUProcess { false };
@@ -3149,6 +3223,10 @@ private:
     std::unique_ptr<API::InjectedBundle::ResourceLoadClient> m_resourceLoadClient;
     std::unique_ptr<API::InjectedBundle::PageUIClient> m_uiClient;
 
+#if PLATFORM(COCOA)
+    const UniqueRef<FindMatchRectsCollector> m_findMatchRectsCollector;
+#endif
+
     const UniqueRef<FindController> m_findController;
 
     const UniqueRef<WebFoundTextRangeController> m_foundTextRangeController;
@@ -3177,6 +3255,10 @@ private:
 
 #if ENABLE(CONTEXT_MENUS)
     RefPtr<WebContextMenu> m_contextMenu;
+#endif
+
+#if ENABLE(CONTEXT_MENUS) && HAVE(APPKIT_GESTURES_SUPPORT)
+    std::optional<ContextMenuForDragRequestIdentifier> m_contextMenuForDragRequestID;
 #endif
 
     WeakPtr<WebColorChooser> m_activeColorChooser;
@@ -3282,6 +3364,18 @@ private:
     std::optional<WebCore::FloatSize> m_viewportSizeForCSSViewportUnits;
 
     bool m_userIsInteracting { false };
+#if PLATFORM(MAC)
+    bool m_wantsSelectionGeometryUpdates { false };
+#endif
+    uint64_t m_selectionChangeIdentifier { 0 };
+#if PLATFORM(COCOA)
+    enum class BidiSelectionFlippingState : uint8_t {
+        NotFlipping,
+        FlippingToStart,
+        FlippingToEnd
+    };
+    BidiSelectionFlippingState m_bidiSelectionFlippingState { BidiSelectionFlippingState::NotFlipping };
+#endif
     bool m_hasEverDisplayedContextMenu { false };
 
     enum class UserInteractionFlag : uint8_t {
@@ -3319,8 +3413,6 @@ private:
     RefPtr<WebCore::Element> m_recentlyBlurredElement;
     bool m_hasPendingInputContextUpdateAfterBlurringAndRefocusingElement { false };
     bool m_pendingThemeColorChange { false };
-    bool m_pendingPageExtendedBackgroundColorChange { false };
-    bool m_pendingSampledPageTopColorChange { false };
 
     enum class PendingEditorStateUpdateStatus : uint8_t {
         NotScheduled,
@@ -3328,6 +3420,7 @@ private:
         ScheduledDuringAccessibilitySelectionChange,
     };
     PendingEditorStateUpdateStatus m_pendingEditorStateUpdateStatus { PendingEditorStateUpdateStatus::NotScheduled };
+    bool m_pendingEditorStateUpdateIsForSelectionGeometry { false };
     bool m_needsEditorStateVisualDataUpdate { false };
 
     struct LastSentFrameGeometry {
@@ -3335,6 +3428,7 @@ private:
         std::optional<WebCore::FrameViewportInfo> viewportInfo;
     };
     WeakHashMap<WebCore::Frame, LastSentFrameGeometry> m_lastSentFrameGeometry;
+    RefPtr<CallbackAggregator> m_remoteParentScrollCallbackAggregator;
 
     WebCore::DevicePostureType m_devicePostureType { WebCore::DevicePostureType::Continuous };
 
@@ -3365,6 +3459,7 @@ private:
     RefPtr<WebCore::Node> m_potentialTapNode;
     WebCore::FloatPoint m_potentialTapLocation;
     RefPtr<WebCore::SecurityOrigin> m_potentialTapSecurityOrigin;
+    std::optional<WebCore::FrameIdentifier> m_potentialTapSecurityOriginRootFrameID;
     WebCore::MouseEventInputSource m_potentialTapInputSource { WebCore::MouseEventInputSource::Default };
 
     bool m_completingSyntheticClick { false };
@@ -3394,12 +3489,6 @@ private:
     enum class SelectionAnchor : bool { Start, End };
     SelectionAnchor m_selectionAnchor { SelectionAnchor::Start };
 
-    enum class BidiSelectionFlippingState : uint8_t {
-        NotFlipping,
-        FlippingToStart,
-        FlippingToEnd
-    };
-    BidiSelectionFlippingState m_bidiSelectionFlippingState { BidiSelectionFlippingState::NotFlipping };
 
     bool m_hasRestoredExposedContentRectAfterDidCommitLoad { false };
     bool m_userHasChangedPageScaleFactor { false };
@@ -3534,6 +3623,8 @@ private:
 #if ENABLE(PDF_PLUGIN)
         HashMap<PDFPluginIdentifier, WebCore::RenderingResourceIdentifier> recordedPDFDocuments;
 #endif
+        // Passed on to frames hosted elsewhere, which paint their own selection.
+        SelectionInSnapshot selectionInSnapshot { SelectionInSnapshot::Include };
     };
     std::optional<RemoteSnapshotState> m_remoteSnapshotState;
 #endif
@@ -3616,8 +3707,9 @@ private:
     WeakHashSet<WebCore::Element, WebCore::WeakPtrImplWithEventTargetData> m_elementsToExcludeFromRemoveBackground;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     String m_mediaPlaybackEnvironment;
+    String m_mediaPlaybackEnvironmentURL;
     String m_displayCaptureEnvironment;
 #endif
 
@@ -3640,9 +3732,20 @@ private:
         WeakPtr<WebCore::Element, WebCore::WeakPtrImplWithEventTargetData> element;
         VolumetricSceneState state { VolumetricSceneState::Pending };
         bool needsReconnection { false };
+        Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>> interactionRegionContexts;
     };
+
+    using VolumetricSceneMap = HashMap<WebCore::NodeIdentifier, VolumetricSceneRequest>;
+
+    VolumetricSceneMap::const_iterator findPresentedVolumetricScene(const WebCore::ModelPlayer&) const;
+    void notifyModelPlayerOfVolumetricSceneChange(const WebCore::Element&);
+
     // Keyed by node rather than layer: a reload changes the layer but not the node.
-    HashMap<WebCore::NodeIdentifier, VolumetricSceneRequest> m_volumetricSceneElements;
+    VolumetricSceneMap m_volumetricSceneElements;
+#endif
+
+#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL)
+    HashMap<WebCore::PlatformLayerIdentifier, Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>> m_portalInteractionRegionContexts;
 #endif
 
     mutable RefPtr<Logger> m_logger;
@@ -3671,7 +3774,9 @@ inline bool WebPage::shouldAvoidComputingPostLayoutDataForEditorState() const { 
 #endif
 
 #if !PLATFORM(COCOA)
-inline URL WebPage::adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url) { return url; }
+inline URL WebPage::adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url, const URL&) { return url; }
+inline void WebPage::setFindMatchRectsAreRequested(FindOverlayOwnerType, bool) { }
+inline void WebPage::setFindMatchRectsNeedUpdate() { }
 #endif
 
 } // namespace WebKit

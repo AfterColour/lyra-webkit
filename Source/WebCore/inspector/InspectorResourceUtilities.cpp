@@ -67,6 +67,7 @@
 #include <JavaScriptCore/ScriptCallStackFactory.h>
 #include <limits>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/RefPtr.h>
 #include <wtf/StdLibExtras.h>
@@ -160,8 +161,9 @@ static bool dataContent(std::span<const uint8_t> data, const String& textEncodin
     return decodeBuffer(data, textEncodingName, result);
 }
 
-bool sharedBufferContent(RefPtr<FragmentedSharedBuffer>&& buffer, const String& textEncodingName, bool withBase64Encode, String* result)
+bool sharedBufferContent(RefPtr<FragmentedSharedBuffer>&& bufferMoveIn, const String& textEncodingName, bool withBase64Encode, String* result)
 {
+    const RefPtr buffer = WTF::move(bufferMoveIn);
     return dataContent(buffer ? buffer->makeContiguous()->span() : std::span<const uint8_t> { }, textEncodingName, withBase64Encode, result);
 }
 
@@ -230,7 +232,7 @@ void collectRawCookiesForFrame(LocalFrame& frame, ListHashSet<Cookie>& cookies, 
         if (!protect(document->page()->cookieJar())->getRawCookies(*document, url, rawCookiesForURLInDocument))
             continue;
 
-        for (auto& rawCookieForURLInDocument : rawCookiesForURLInDocument)
+        for (auto& rawCookieForURLInDocument : borrow(rawCookiesForURLInDocument))
             cookies.add(rawCookieForURLInDocument);
     }
 }
@@ -331,7 +333,7 @@ String sourceMapURLForResource(CachedResource* cachedResource)
     String content;
     bool base64Encoded;
     if (cachedResourceContent(*cachedResource, &content, &base64Encoded) && !base64Encoded)
-        return ContentSearchUtilities::findStylesheetSourceMapURL(content);
+        return ContentSearchUtilities::findStylesheetSourceMapURL(content.impl());
 
     return String();
 }
@@ -376,6 +378,7 @@ Inspector::ResourceType inspectorResourceType(CachedResource::Type type)
     case CachedResource::Type::Script:
         return ResourceType::Script;
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
         return ResourceType::Document;
     case CachedResource::Type::Beacon:
         return ResourceType::Beacon;
@@ -562,7 +565,7 @@ Ref<Inspector::Protocol::Network::Headers> buildObjectForHeaders(const HTTPHeade
     auto headersValue = Inspector::Protocol::Network::Headers::create().release();
     auto headersObject = headersValue->asObject();
     for (const auto& header : headers)
-        headersObject->setString(header.key, header.value);
+        headersObject->setString(header.key.impl(), header.value.impl());
     return headersValue;
 }
 
@@ -671,14 +674,14 @@ Ref<Inspector::Protocol::Security::Security> buildObjectForSecurity(const Certif
             certificatePayload->setValidUntil(validUntil.seconds());
 
         auto dnsNamesPayload = JSON::ArrayOf<String>::create();
-        for (auto& dnsName : certificateSummaryInfo.value().dnsNames)
-            dnsNamesPayload->addItem(dnsName);
+        for (auto& dnsName : borrow(certificateSummaryInfo.value().dnsNames))
+            dnsNamesPayload->addItem(dnsName.impl());
         if (dnsNamesPayload->length())
             certificatePayload->setDnsNames(WTF::move(dnsNamesPayload));
 
         auto ipAddressesPayload = JSON::ArrayOf<String>::create();
-        for (auto& ipAddress : certificateSummaryInfo.value().ipAddresses)
-            ipAddressesPayload->addItem(ipAddress);
+        for (auto& ipAddress : borrow(certificateSummaryInfo.value().ipAddresses))
+            ipAddressesPayload->addItem(ipAddress.impl());
         if (ipAddressesPayload->length())
             certificatePayload->setIpAddresses(WTF::move(ipAddressesPayload));
 
@@ -739,7 +742,7 @@ InitiatorData copyInitiatorData(Document* document, const ResourceRequest* resou
         // topCallFrameIsBoundary stays false for the synchronous top level; only the async parent
         // levels mark it, matching ScriptCallStack::buildInspectorObject.
         data.stackTrace.append({ copyCallFrames(stackTrace), stackTrace->truncated(), false });
-        appendAsyncStackTraceLevels(stackTrace->parentStackTrace().get(), data.stackTrace);
+        appendAsyncStackTraceLevels(protect(stackTrace->parentStackTrace()).get(), data.stackTrace);
     } else if (document && document->scriptableDocumentParser()) {
         data.type = InitiatorType::Parser;
         data.parserURL = document->url().string();
@@ -776,9 +779,9 @@ static Ref<Inspector::Protocol::Console::StackTrace> buildStackTraceObject(const
     ASSERT(!levels.isEmpty());
 
     RefPtr<Inspector::Protocol::Console::StackTrace> parentStackTraceObject;
-    for (auto& level : levels | std::views::reverse) {
+    for (auto& level : borrow(levels).get() | std::views::reverse) {
         auto callFrames = JSON::ArrayOf<Inspector::Protocol::Console::CallFrame>::create();
-        for (auto& frame : level.callFrames) {
+        for (auto& frame : borrow(level.callFrames)) {
             callFrames->addItem(Inspector::Protocol::Console::CallFrame::create()
                 .setFunctionName(frame.functionName)
                 .setUrl(frame.sourceURL)
@@ -838,7 +841,7 @@ RequestExtras copyRequestExtras(const ResourceRequest& request, const ResourceLo
         // FIXME: <https://webkit.org/b/326621> Cap the size of postData.
         // flatten() omits files, so a non-empty body can yield no bytes. Keep postData non-null for it.
         auto bytes = body->flatten();
-        requestExtras.postData = bytes.isEmpty() ? emptyString() : String::fromUTF8WithLatin1Fallback(bytes.span());
+        requestExtras.postData = bytes.isEmpty() ? emptyString() : String::fromUTF8WithLatin1Fallback(borrow(bytes)->span());
     }
 
     if (resourceLoader) {

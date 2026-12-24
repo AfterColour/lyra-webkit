@@ -1359,6 +1359,22 @@ window.UIHelper = class UIHelper {
         });
     }
 
+    static selectMenuItemAccessibilityLabels()
+    {
+        return new Promise(resolve => {
+            testRunner.runUIScript(`
+            (function() {
+                if (!uiController.isShowingContextMenu) {
+                    uiController.didShowContextMenuCallback = function() {
+                        uiController.uiScriptComplete(JSON.stringify(uiController.contentsOfUserInterfaceItem('selectMenuAccessibilityLabels')));
+                    };
+                } else {
+                    uiController.uiScriptComplete(JSON.stringify(uiController.contentsOfUserInterfaceItem('selectMenuAccessibilityLabels')));
+                }
+            })();`, result => resolve(JSON.parse(result).selectMenuAccessibilityLabels));
+        });
+    }
+
     static contextMenuItems()
     {
         return new Promise(resolve => {
@@ -2303,13 +2319,13 @@ window.UIHelper = class UIHelper {
         });
     }
 
-    static getCALayerTreeForCompositedElement(element)
+    static getCALayerTreeForCompositedElement(element, options = 0)
     {
         if (!this.isWebKit2())
             return Promise.resolve();
 
         const layerID = window.internals?.layerIDForElement(element);
-        const script = `uiController.uiScriptComplete(uiController.caLayerTreeAsTextForLayerWithID(${layerID}))`;
+        const script = `uiController.uiScriptComplete(uiController.caLayerTreeAsTextForLayerWithID(${layerID}, ${options}))`;
         return new Promise(resolve => {
             testRunner.runUIScript(script, resolve);
         });
@@ -2360,7 +2376,7 @@ window.UIHelper = class UIHelper {
 
     static async displayLinkWantsHighFrameRate()
     {
-        if (!this.isWebKit2() || !this.isIOSFamily())
+        if (!this.isWebKit2())
             return Promise.resolve(false);
 
         const script = `uiController.displayLinkWantsHighFrameRate()`;

@@ -1157,8 +1157,8 @@ void PDFPluginBase::destroyScrollbar(ScrollbarOrientation orientation)
     if (!scrollbar)
         return;
 
-    willRemoveScrollbar(*scrollbar, orientation);
-    scrollbar->removeFromParent();
+    willRemoveScrollbar(*protect(scrollbar), orientation);
+    protect(scrollbar)->removeFromParent();
     scrollbar = nullptr;
 }
 
@@ -1539,14 +1539,14 @@ static void verboseLog(PDFIncrementalLoader* incrementalLoader, std::optional<ui
         stream << " not";
     stream << " complete";
 
-    LOG(IncrementalPDFVerbose, "%s", makeUTF8CString(stream.release()));
+    LOG(IncrementalPDFVerbose, "%s", stream.release());
 }
 #endif
 
 void PDFPluginBase::incrementalLoaderLog(const String& message)
 {
 #if HAVE(INCREMENTAL_PDF_APIS)
-    ensureOnMainRunLoop([this, protectedThis = Ref { *this }, message = message.isolatedCopy(), byteCount = streamedBytesForDebugLogging()] mutable {
+    ensureOnMainRunLoop([this, protectedThis = Ref { *this }, message, byteCount = streamedBytesForDebugLogging()] mutable {
         // If we failed to acquire the data lock, try again post main thread hop.
         byteCount = byteCount.or_else([&protectedThis] {
             return protectedThis->streamedBytesForDebugLogging();

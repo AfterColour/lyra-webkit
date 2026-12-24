@@ -33,6 +33,8 @@ NetworkProcess/cocoa/NetworkSessionCocoa.mm @nonARC
 NetworkProcess/cocoa/NetworkStorageSessionCocoa.mm @nonARC
 NetworkProcess/cocoa/NetworkTaskCocoa.mm @nonARC
 NetworkProcess/cocoa/SecItemShim.mm @nonARC
+NetworkProcess/cocoa/SecurityOverridesObserver.mm @nonARC
+NetworkProcess/cocoa/WebKitAdditionsNetworkProcess.mm @nonARC @no-unify // #includes opaque network process sources.
 NetworkProcess/cocoa/WKURLSessionTaskDelegate.mm @nonARC
 
 NetworkProcess/webtransport/cocoa/NetworkTransportSessionCocoa.mm @nonARC
@@ -54,6 +56,7 @@ NetworkProcess/EntryPoint/Cocoa/XPCService/NetworkServiceEntryPoint.mm @nonARC
 
 NetworkProcess/Notifications/Cocoa/WebPushDaemonConnectionCocoa.mm @nonARC
 
+NetworkProcess/PrivateClickMeasurement/cocoa/PCMDaemonEntryPoint.mm @nonARC
 NetworkProcess/PrivateClickMeasurement/cocoa/PrivateClickMeasurementConnectionCocoa.mm @nonARC
 NetworkProcess/PrivateClickMeasurement/cocoa/PrivateClickMeasurementNetworkLoaderCocoa.mm @nonARC
 NetworkProcess/PrivateClickMeasurement/cocoa/PrivateClickMeasurementXPCUtilities.mm @nonARC
@@ -71,198 +74,18 @@ NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
 NetworkProcess/webrtc/NetworkRTCTCPSocketCocoa.mm @nonARC
 NetworkProcess/webrtc/NetworkRTCUDPSocketCocoa.mm @nonARC
 
-GPUProcess/EntryPoint/Cocoa/XPCService/GPUServiceEntryPoint.mm @nonARC
-GPUProcess/cocoa/GPUConnectionToWebProcessCocoa.mm @nonARC
-GPUProcess/cocoa/GPUProcessCocoa.mm @nonARC
-GPUProcess/graphics/Model/MeshImpl.cpp
-GPUProcess/graphics/Model/WebKitMesh.mm
-GPUProcess/graphics/RemoteGraphicsContextGLCocoa.cpp
-GPUProcess/graphics/RemoteSnapshotPDFDrawingTask.cpp
-GPUProcess/graphics/ScopedRenderingResourcesRequestCocoa.mm @nonARC @no-unify-when(bundle<=8)
-GPUProcess/ios/GPUProcessIOS.mm @nonARC
-GPUProcess/mac/GPUProcessMac.mm @nonARC
-GPUProcess/mac/LocalAudioSessionRoutingArbitrator.cpp
-GPUProcess/media/RemoteAudioSourceProviderProxy.cpp
-GPUProcess/media/RemoteImageDecoderAVFProxy.cpp
-GPUProcess/media/cocoa/VideoReceiverEndpointManager.mm @nonARC
-GPUProcess/media/cocoa/RemoteMediaPlayerProxyCocoa.mm @nonARC
-GPUProcess/media/ios/RemoteMediaSessionHelperProxy.cpp
-GPUProcess/webrtc/CapturePreviewManager.mm @nonARC
-GPUProcess/webrtc/LibWebRTCCodecsProxy.mm @nonARC @no-unify // Includes libwebrtc headers with macro pollution.
-GPUProcess/webrtc/RemoteAudioMediaStreamTrackRendererInternalUnitManager.cpp
-GPUProcess/webrtc/RemoteSampleBufferDisplayLayer.mm @nonARC
-GPUProcess/webrtc/UserMediaCaptureManagerProxy.cpp @cost:3
-
 ModelProcess/EntryPoint/Cocoa/XPCService/ModelServiceEntryPoint.mm @nonARC
 ModelProcess/cocoa/ModelProcessCocoa.mm @nonARC
 ModelProcess/cocoa/WKModelProcessModelLayer.mm @nonARC
 ModelProcess/cocoa/ModelProcessModelPlayerProxy.mm @nonARC
+ModelProcess/cocoa/WebKitAdditionsModelProcess.mm @nonARC @no-unify // #includes opaque model process sources.
 ModelProcess/ios/ModelProcessIOS.mm @nonARC
 
-Platform/classifier/cocoa/TextExtractionFilter.mm @nonARC
-Platform/classifier/cocoa/TextExtractionTokenizer.mm @nonARC
-Platform/classifier/cocoa/ResourceLoadStatisticsClassifierCocoa.cpp
-Platform/classifier/ResourceLoadStatisticsClassifier.cpp
-
-Platform/cocoa/AssertionCapability.mm @nonARC @no-unify-when(bundle<=8)
-Platform/cocoa/ExtensionCapabilityGrant.mm @nonARC
-Platform/cocoa/MediaCapability.mm @nonARC
-Platform/cocoa/MediaPlaybackTargetContextSerialized.mm @nonARC
-Platform/cocoa/MediaPlaybackTargetSerialized.cpp
-Platform/cocoa/PaymentAuthorizationPresenter.mm @nonARC
-Platform/cocoa/PaymentAuthorizationViewController.mm @nonARC
-Platform/cocoa/WKPaymentAuthorizationDelegate.mm @nonARC
-Platform/cocoa/WebExtensionAdditionsHook.mm @no-unify // Includes WebKitAdditions sources.
-Platform/cocoa/WebKitAdditions.mm @nonARC @no-unify // #includes opaque WebKitAdditions sources.
-Platform/cocoa/WebPrivacyHelpers.mm @nonARC
-
-Platform/ios/PaymentAuthorizationController.mm @nonARC
-Platform/ios/PlaybackSessionInterfaceAVKit.mm @nonARC @no-unify
-Platform/ios/PlaybackSessionInterfaceLMK.mm @nonARC @no-unify
-Platform/ios/VideoPresentationInterfaceAVKit.mm @nonARC @no-unify
-Platform/ios/VideoPresentationInterfaceLMK.mm @nonARC
-Platform/ios/VideoReceiverEndpointMessage.mm @nonARC
-Platform/ios/WKAVContentSource.mm @nonARC @no-unify
-
-Platform/mac/MenuUtilities.mm @nonARC
-Platform/mac/StringUtilities.mm @nonARC
-
-Shared/API/c/cf/WKErrorCF.cpp
-Shared/API/c/cf/WKStringCF.mm @nonARC
-Shared/API/c/cf/WKURLCF.mm @nonARC
-
-Shared/API/c/cg/WKImageCG.cpp
-
-Shared/API/c/cocoa/WKCertificateInfoMac.mm @nonARC
-Shared/API/c/cocoa/WKObjCTypeWrapperRef.mm @nonARC
-Shared/API/c/cocoa/WKURLRequestNS.mm @nonARC
-Shared/API/c/cocoa/WKURLResponseNS.mm @nonARC
-Shared/API/c/cocoa/WKWebArchiveRef.cpp
-Shared/API/c/cocoa/WKWebArchiveResource.cpp
-
-Shared/API/Cocoa/_WKFrameHandle.mm @nonARC
-Shared/API/Cocoa/_WKHitTestResult.mm @nonARC
-Shared/API/Cocoa/_WKNSFileManagerExtras.mm @nonARC
-Shared/API/Cocoa/_WKNSWindowExtras.mm @nonARC
-Shared/API/Cocoa/_WKRemoteObjectInterface.mm @nonARC
-Shared/API/Cocoa/_WKRemoteObjectRegistry.mm @nonARC
-Shared/API/Cocoa/RemoteObjectInvocation.mm @nonARC
-Shared/API/Cocoa/RemoteObjectRegistry.mm @nonARC
-Shared/API/Cocoa/WKBrowsingContextHandle.mm @nonARC
-Shared/API/Cocoa/WKRemoteObject.mm @nonARC
-Shared/API/Cocoa/WKRemoteObjectCoder.mm @nonARC
-
-Shared/ApplePay/ApplePayPaymentSetupFeatures.mm @nonARC
-Shared/ApplePay/WebPaymentCoordinatorProxy.cpp
-Shared/ApplePay/cocoa/AutomaticReloadPaymentRequestCocoa.mm @nonARC
-Shared/ApplePay/cocoa/DeferredPaymentRequestCocoa.mm @nonARC
-Shared/ApplePay/cocoa/DisbursementRequestCocoa.mm @nonARC
-Shared/ApplePay/cocoa/PaymentSetupConfigurationCocoa.mm @nonARC
-Shared/ApplePay/cocoa/PaymentTokenContextCocoa.mm @nonARC
-Shared/ApplePay/cocoa/RecurringPaymentRequestCocoa.mm @nonARC
-Shared/ApplePay/cocoa/WebPaymentCoordinatorProxyCocoa.mm @nonARC
-Shared/ApplePay/ios/WebPaymentCoordinatorProxyIOS.mm @nonARC
-Shared/ApplePay/mac/WebPaymentCoordinatorProxyMac.mm @nonARC
-
-Shared/APIWebArchive.mm @nonARC
-Shared/APIWebArchiveResource.mm @nonARC
-Shared/JavaScriptEvaluationResult.mm @nonARC
-Shared/DocumentEditingContext.mm @nonARC
-Shared/VisibleContentRectUpdateInfo.cpp
-Shared/WebSQLiteDatabaseTracker.cpp
-
-Shared/cf/CookieStorageUtilsCF.mm @nonARC
-
-Shared/Authentication/cocoa/AuthenticationChallengeDispositionCocoa.mm @nonARC
-
-Shared/EntryPointUtilities/Cocoa/Daemon/PCMDaemonConnectionSet.mm @nonARC
-Shared/EntryPointUtilities/Cocoa/Daemon/PCMDaemonEntryPoint.mm @nonARC
-
-Shared/Extensions/WebExtensionRegisteredScriptsSQLiteStoreCocoa.mm
-Shared/Extensions/WebExtensionUtilities.mm
-
-Shared/Extensions/Cocoa/WebExtensionFrameIdentifierCocoa.mm @nonARC
-
-Shared/Cocoa/APIDataCocoa.mm @nonARC
-Shared/Cocoa/APIObject.mm @nonARC
-Shared/Cocoa/AccessibilityPreferences.mm @nonARC
-Shared/Cocoa/AuxiliaryProcessCocoa.mm @nonARC
-Shared/Cocoa/CodeSigning.mm @nonARC
-Shared/Cocoa/CompletionHandlerCallChecker.mm @nonARC
-Shared/Cocoa/DefaultWebBrowserChecks.mm @nonARC
-Shared/Cocoa/DigitalCredentialsPresentment.mm @nonARC
-Shared/Cocoa/DigitalCredentialsRequestValidatorBridge.mm @nonARC
-Shared/Cocoa/EnhancedSecurityLinkUtilities.mm @nonARC
-Shared/Cocoa/InteractionInformationAtPosition.mm @nonARC
-Shared/Cocoa/InteractionInformationRequest.cpp
-Shared/Cocoa/LibAccessibilitySoftLink.mm @nonARC
-Shared/Cocoa/LoadParametersCocoa.mm @nonARC
-Shared/Cocoa/PathsBlockedForSandboxExtensions.mm @nonARC
-Shared/Cocoa/RevealItem.mm @nonARC
-Shared/Cocoa/SandboxExtensionCocoa.mm @nonARC
-Shared/Cocoa/SandboxInitialiationParametersCocoa.mm @nonARC
-Shared/Cocoa/SandboxUtilities.mm @nonARC
-Shared/Cocoa/SecItemRequestData.cpp
-Shared/Cocoa/SharedCARingBuffer.cpp
-Shared/Cocoa/TCCSoftLink.mm @nonARC @no-unify // SOFT_LINK_*_FOR_SOURCE defines non-inline symbols.
-Shared/Cocoa/WebErrorsCocoa.mm @nonARC
-Shared/Cocoa/WebKit2InitializeCocoa.mm @nonARC
-Shared/Cocoa/WebMemorySamplerCocoa.mm @nonARC
-Shared/Cocoa/WKNSArray.mm @nonARC
-Shared/Cocoa/WKNSData.mm @nonARC
-Shared/Cocoa/WKNSDictionary.mm @nonARC
-Shared/Cocoa/WKNSError.mm @nonARC
-Shared/Cocoa/WKNSNumber.mm @nonARC
-Shared/Cocoa/WKNSString.mm @nonARC
-Shared/Cocoa/WKNSURL.mm @nonARC
-Shared/Cocoa/WKNSURLExtras.mm @nonARC
-Shared/Cocoa/WKNSURLRequest.mm @nonARC
-Shared/Cocoa/WKObject.mm @nonARC
-Shared/Cocoa/WebIconUtilities.mm @nonARC
-Shared/Cocoa/WebPreferencesDefaultValuesCocoa.mm @nonARC
-
-Shared/Daemon/DaemonUtilities.mm @nonARC
-
-Shared/EntryPointUtilities/Cocoa/XPCService/XPCEndpointMessages.mm @nonARC
-Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm @nonARC
-Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm @nonARC
-
-Shared/ios/AuxiliaryProcessIOS.mm @nonARC
-Shared/ios/HardwareKeyboardState.cpp
-Shared/ios/NativeWebKeyboardEventIOS.mm @nonARC
-Shared/ios/NativeWebMouseEventIOS.mm @nonARC
-Shared/ios/NativeWebTouchEventIOS.mm @nonARC
-Shared/ios/WebIOSEventFactory.mm @nonARC
-Shared/ios/WebParentalControlsURLFilter.mm @nonARC
-Shared/ios/WebPreferencesDefaultValuesIOS.mm @nonARC
-
-Shared/mac/AuxiliaryProcessMac.mm @nonARC
-Shared/mac/HangDetectionDisablerMac.mm @nonARC
-Shared/mac/NativeWebGestureEventMac.mm @nonARC
-Shared/mac/NativeWebKeyboardEventMac.mm @nonARC
-Shared/mac/NativeWebMouseEventMac.mm @nonARC
-Shared/mac/NativeWebWheelEventMac.mm @nonARC
-Shared/mac/PasteboardTypes.mm @nonARC
-Shared/mac/PrintInfoMac.mm @nonARC
-Shared/mac/ScrollingAccelerationCurveMac.mm @nonARC
-Shared/mac/WebEventFactory.mm @nonARC
-Shared/mac/WebGestureEvent.cpp
-
-Shared/RemoteLayerTree/DynamicContentScalingBifurcatedImageBuffer.mm @nonARC
-Shared/RemoteLayerTree/DynamicContentScalingImageBufferBackend.mm @nonARC
-Shared/RemoteLayerTree/RemoteLayerBackingStore.mm @nonARC
-Shared/RemoteLayerTree/RemoteLayerBackingStoreCollection.mm @nonARC
-Shared/RemoteLayerTree/RemoteLayerTreePropertyApplier.mm @nonARC
-Shared/RemoteLayerTree/RemoteLayerTreeCommitBundle.mm @nonARC
-Shared/RemoteLayerTree/RemoteLayerTreeTransaction.mm @nonARC
-Shared/RemoteLayerTree/RemoteScrollingCoordinatorTransaction.cpp
-Shared/RemoteLayerTree/RemoteScrollingUIState.cpp
-
 WebProcess/Model/WebModelPlayer.mm
-WebProcess/GPU/webrtc/SharedVideoFrame.cpp
 
 UIProcess/_WKWebViewPrintFormatter.mm @nonARC
 UIProcess/ApplicationStateTracker.mm @nonARC
+UIProcess/JavaScriptEvaluationResultUIProcess.mm @nonARC
 UIProcess/MemoryFootprintMonitor.cpp
 UIProcess/ViewGestureController.cpp
 UIProcess/ViewSnapshotStore.cpp
@@ -271,7 +94,6 @@ UIProcess/WKImagePreviewViewController.mm @nonARC
 
 UIProcess/API/APIWebsiteDataRecord.cpp
 
-UIProcess/API/C/WKContextMenuListener.cpp
 UIProcess/API/C/WKTestingSupport.cpp
 
 UIProcess/API/C/cg/WKIconDatabaseCG.cpp
@@ -280,8 +102,6 @@ UIProcess/API/C/cocoa/WKContextPrivateMac.mm @nonARC
 UIProcess/API/C/cocoa/WKFrameMac.cpp
 UIProcess/API/C/cocoa/WKNotificationPrivateMac.mm @nonARC
 UIProcess/API/C/cocoa/WKPagePrivateMac.mm @nonARC
-UIProcess/API/C/cocoa/WKProtectionSpaceNS.mm @nonARC
-UIProcess/API/C/cocoa/WKWebsiteDataStoreRefPrivateMac.mm @nonARC
 
 UIProcess/API/Cocoa/_WKActivatedElementInfo.mm @nonARC
 UIProcess/API/Cocoa/_WKAppHighlight.mm @nonARC
@@ -298,11 +118,11 @@ UIProcess/API/Cocoa/_WKCustomHeaderFields.mm @nonARC @no-unify-when(bundle<=8)
 UIProcess/API/Cocoa/_WKDataTask.mm @nonARC
 UIProcess/API/Cocoa/_WKDownload.mm @nonARC
 UIProcess/API/Cocoa/_WKElementAction.mm @nonARC
-UIProcess/API/Cocoa/_WKErrorRecoveryAttempting.mm @nonARC
 UIProcess/API/Cocoa/_WKExperimentalFeature.mm @nonARC
 UIProcess/API/Cocoa/_WKFeature.mm @nonARC
 UIProcess/API/Cocoa/_WKFrameTreeNode.mm @nonARC
 UIProcess/API/Cocoa/_WKGeolocationPosition.mm @nonARC
+UIProcess/API/Cocoa/_WKHitTestResult.mm @nonARC
 UIProcess/API/Cocoa/_WKInspector.mm @nonARC
 UIProcess/API/Cocoa/_WKInspectorConfiguration.mm @nonARC
 UIProcess/API/Cocoa/_WKInspectorDebuggableInfo.mm @nonARC
@@ -316,6 +136,7 @@ UIProcess/API/Cocoa/_WKModalContainerInfo.mm @nonARC
 UIProcess/API/Cocoa/_WKNotificationData.mm @nonARC
 UIProcess/API/Cocoa/_WKNSStringExtras.mm @nonARC
 UIProcess/API/Cocoa/_WKNSURLExtras.mm @nonARC
+UIProcess/API/Cocoa/_WKNSWindowExtras.mm @nonARC
 UIProcess/API/Cocoa/_WKPageLoadTiming.mm @nonARC
 UIProcess/API/Cocoa/_WKProcessPoolConfiguration.mm @nonARC
 UIProcess/API/Cocoa/_WKRemoteWebInspectorViewController.mm @nonARC
@@ -354,6 +175,7 @@ UIProcess/API/Cocoa/_WKWebsiteDataSize.mm @nonARC
 UIProcess/API/Cocoa/_WKWebsiteDataStoreConfiguration.mm @nonARC
 UIProcess/API/Cocoa/APIAttachmentCocoa.mm @nonARC
 UIProcess/API/Cocoa/APIContentRuleListStoreCocoa.mm @nonARC
+UIProcess/API/Cocoa/APIObjectUIProcess.mm @nonARC
 UIProcess/API/Cocoa/APIPageConfigurationCocoa.mm @nonARC
 UIProcess/API/Cocoa/LegacyBundleForClass.mm @nonARC
 UIProcess/API/Cocoa/NSAttributedString.mm @nonARC
@@ -391,7 +213,6 @@ UIProcess/API/Cocoa/WKPreviewElementInfo.mm @nonARC
 UIProcess/API/Cocoa/WKProcessPool.mm @nonARC
 UIProcess/API/Cocoa/WKScriptMessage.mm @nonARC
 UIProcess/API/Cocoa/WKScrollGeometry.mm @nonARC
-UIProcess/API/Cocoa/WKSecurityOrigin.mm @nonARC
 UIProcess/API/Cocoa/WKSnapshotConfiguration.mm @nonARC
 UIProcess/API/Cocoa/WKURLSchemeTask.mm @nonARC
 UIProcess/API/Cocoa/WKUserContentController.mm @nonARC
@@ -466,6 +287,7 @@ UIProcess/Cocoa/IconLoadingDelegate.mm @nonARC
 UIProcess/Cocoa/LegacyCustomProtocolManagerClient.mm @nonARC
 UIProcess/Cocoa/LegacyDownloadClient.mm @nonARC
 UIProcess/Cocoa/LegacySessionStateCoding.cpp
+UIProcess/Cocoa/LogStream.mm @no-unify-when(bundle<=8)
 UIProcess/Cocoa/MediaUtilities.mm @nonARC
 UIProcess/Cocoa/MediaPermissionUtilities.mm @nonARC
 UIProcess/Cocoa/NavigationState.mm @nonARC
@@ -481,6 +303,7 @@ UIProcess/Cocoa/SecurityFlagsControllerCocoa.mm @nonARC
 UIProcess/Cocoa/SessionStateCoding.mm @nonARC
 UIProcess/Cocoa/SystemPreviewControllerCocoa.mm @nonARC
 UIProcess/Cocoa/TabCapturePicker.mm
+UIProcess/Cocoa/TabCapturePickerBanner.mm
 UIProcess/Cocoa/TabCaptureWindow.mm @nonARC
 UIProcess/Cocoa/TextCheckingController.mm @nonARC
 UIProcess/Cocoa/TextExtraction/WKTextExtractionUtilities.mm @nonARC
@@ -492,11 +315,12 @@ UIProcess/Cocoa/UserMediaPermissionRequestProxyCocoa.mm @nonARC
 UIProcess/Cocoa/VideoPresentationManagerProxy.mm @nonARC
 UIProcess/Cocoa/ViewSnapshotStoreCocoa.mm @nonARC
 UIProcess/Cocoa/WebGeolocationManagerProxyCocoa.cpp
-UIProcess/Cocoa/WebKitSwiftSoftLink.mm @nonARC @no-unify // SOFT_LINK_*_FOR_SOURCE defines non-inline symbols.
+UIProcess/Cocoa/WebKitAdditionsUIProcess.mm @nonARC @no-unify // #includes opaque UI process sources.
 UIProcess/Cocoa/WebPagePreferencesLockdownModeObserver.mm @nonARC
 UIProcess/Cocoa/WebPageProxyCocoa.mm @nonARC @cost:12
 UIProcess/Cocoa/WebPasteboardProxyCocoa.mm @nonARC @cost:5
 UIProcess/Cocoa/WebPreferencesCocoa.mm @nonARC
+UIProcess/Cocoa/WebPrivacyContentRuleListController.mm @nonARC
 UIProcess/Cocoa/WebProcessCacheCocoa.mm @nonARC
 UIProcess/Cocoa/WebProcessPoolCocoa.mm @nonARC @cost:5
 UIProcess/Cocoa/WebProcessProxyCocoa.mm @nonARC
@@ -539,6 +363,7 @@ UIProcess/Extensions/Cocoa/API/WebExtensionContextAPIWebNavigationCocoa.mm
 UIProcess/Extensions/Cocoa/API/WebExtensionContextAPIWindowsCocoa.mm
 UIProcess/Extensions/Cocoa/API/WebExtensionControllerAPITestCocoa.mm
 UIProcess/Extensions/Cocoa/WebExtensionActionCocoa.mm
+UIProcess/Extensions/Cocoa/WebExtensionAdditionsUIProcess.mm @no-unify // #includes opaque web extension sources, which use ARC.
 UIProcess/Extensions/Cocoa/WebExtensionBookmarkCocoa.mm
 UIProcess/Extensions/Cocoa/WebExtensionCocoa.mm
 UIProcess/Extensions/Cocoa/WebExtensionCommandCocoa.mm
@@ -714,6 +539,7 @@ UIProcess/RemoteLayerTree/ios/ScrollingTreeOverflowScrollingNodeIOS.mm @nonARC
 UIProcess/RemoteLayerTree/ios/ScrollingTreePluginScrollingNodeIOS.mm @nonARC
 UIProcess/RemoteLayerTree/ios/ScrollingTreeScrollingNodeDelegateIOS.mm @nonARC
 
+UIProcess/RemoteLayerTree/CALayerTreeAsText.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteAnimation.cpp
 UIProcess/RemoteLayerTree/RemoteAnimationStack.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteAnimationTimeline.cpp
@@ -721,11 +547,14 @@ UIProcess/RemoteLayerTree/RemoteAnimationUtilities.cpp
 UIProcess/RemoteLayerTree/RemoteAnimationVisibility.mm
 UIProcess/RemoteLayerTree/RemoteMonotonicTimeline.cpp
 UIProcess/RemoteLayerTree/RemoteMonotonicTimelineRegistry.cpp
+UIProcess/RemoteLayerTree/RemoteLayerBackingStorePropertiesUIProcess.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteLayerTreeDrawingAreaProxy.mm @nonARC
+UIProcess/RemoteLayerTree/RemoteLayerTreeFindOverlay.mm
 UIProcess/RemoteLayerTree/RemoteLayerTreeHost.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteLayerTreeInteractionRegionLayers.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteLayerTreeMirror.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteLayerTreeNode.mm @nonARC
+UIProcess/RemoteLayerTree/RemoteLayerTreePropertyApplier.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteLayerTreeScrollingPerformanceData.mm @nonARC
 UIProcess/RemoteLayerTree/RemoteScrollingCoordinatorProxy.cpp @cost:3
 UIProcess/RemoteLayerTree/RemoteScrollingTree.cpp @cost:3
@@ -782,7 +611,6 @@ WebProcess/cocoa/UserMediaCaptureManager.cpp
 WebProcess/cocoa/VideoPresentationManager.mm @nonARC @cost:7
 WebProcess/cocoa/WebProcessCocoa.mm @nonARC @cost:4
 
-
 WebProcess/EntryPoint/Cocoa/XPCService/WebContentServiceEntryPoint.mm @nonARC
 
 WebProcess/Extensions/API/Cocoa/WebExtensionAPIActionCocoa.mm
@@ -821,10 +649,9 @@ WebProcess/Extensions/Bindings/Cocoa/JSWebExtensionWrapperCocoa.mm
 
 WebProcess/Extensions/Cocoa/_WKWebExtensionWebNavigationURLFilter.mm
 WebProcess/Extensions/Cocoa/_WKWebExtensionWebRequestFilter.mm
+WebProcess/Extensions/Cocoa/WebExtensionAdditionsWebProcess.mm @no-unify // #includes opaque web extension sources, which use ARC.
 
 WebProcess/GPU/graphics/cocoa/ImageBufferRemoteIOSurfaceBackend.cpp
-WebProcess/GPU/graphics/cocoa/ImageBufferShareableMappedIOSurfaceBackend.cpp
-WebProcess/GPU/graphics/cocoa/ImageBufferShareableMappedIOSurfaceBitmapBackend.cpp
 WebProcess/GPU/graphics/cocoa/RemoteGraphicsContextGLProxyCocoa.mm @nonARC
 WebProcess/GPU/media/RemoteAudioSourceProvider.cpp
 WebProcess/GPU/media/RemoteAudioSourceProviderManager.cpp
@@ -834,12 +661,14 @@ WebProcess/GPU/media/cocoa/MediaPlayerPrivateRemoteCocoa.mm @nonARC
 WebProcess/GPU/media/cocoa/VideoLayerRemoteCocoa.mm @nonARC
 WebProcess/GPU/media/ios/RemoteMediaSessionHelper.cpp
 WebProcess/GPU/webrtc/AudioMediaStreamTrackRendererInternalUnitManager.cpp
+WebProcess/GPU/webrtc/SharedVideoFrameWriterWebProcess.cpp
 
 WebProcess/InjectedBundle/API/c/WKBundlePageBanner.cpp
 
 WebProcess/InjectedBundle/API/c/cocoa/WKBundleMac.mm @nonARC
 WebProcess/InjectedBundle/API/c/mac/WKBundlePageBannerMac.mm @nonARC
 
+WebProcess/InjectedBundle/API/Cocoa/APIObjectWebProcess.mm @nonARC
 WebProcess/InjectedBundle/API/Cocoa/WKDOMDocument.mm @nonARC
 WebProcess/InjectedBundle/API/Cocoa/WKDOMElement.mm @nonARC
 WebProcess/InjectedBundle/API/Cocoa/WKDOMInternals.mm @nonARC
@@ -924,6 +753,7 @@ WebProcess/WebPage/mac/RemoteLayerTreeDrawingAreaMac.mm @nonARC @cost:3
 WebProcess/WebPage/mac/WebPageMac.mm @nonARC @cost:7
 WebProcess/WebPage/mac/WKAccessibilityWebPageObjectMac.mm @nonARC
 
+WebProcess/WebPage/RemoteLayerTree/FindMatchRectsCollector.cpp
 WebProcess/WebPage/RemoteLayerTree/GraphicsLayerCARemote.mm @nonARC @cost:3
 WebProcess/WebPage/RemoteLayerTree/PlatformCAAnimationRemote.mm @nonARC @cost:3
 WebProcess/WebPage/RemoteLayerTree/PlatformCALayerRemote.mm @nonARC @cost:3
@@ -931,6 +761,8 @@ WebProcess/WebPage/RemoteLayerTree/PlatformCALayerRemoteCustom.mm @nonARC @cost:
 WebProcess/WebPage/RemoteLayerTree/PlatformCALayerRemoteHost.mm @nonARC
 WebProcess/WebPage/RemoteLayerTree/PlatformCALayerRemoteModelHosting.mm @nonARC
 WebProcess/WebPage/RemoteLayerTree/PlatformCALayerRemoteTiledBacking.cpp
+WebProcess/WebPage/RemoteLayerTree/RemoteLayerBackingStore.mm @nonARC
+WebProcess/WebPage/RemoteLayerTree/RemoteLayerBackingStoreCollection.mm @nonARC
 WebProcess/WebPage/RemoteLayerTree/RemoteLayerTreeContext.mm @nonARC @cost:4
 WebProcess/WebPage/RemoteLayerTree/RemoteLayerTreeDrawingArea.mm @nonARC @no-unify-when(bundle<=8) @cost:4
 WebProcess/WebPage/RemoteLayerTree/RemoteScrollbarsController.mm @nonARC
@@ -939,23 +771,18 @@ WebProcess/WebPage/RemoteLayerTree/RemoteScrollingCoordinator.mm @nonARC @cost:3
 // Derived Sources
 AudioSessionRoutingArbitratorProxyMessageReceiver.cpp
 AuthenticationManagerMessageReceiver.cpp
-AuxiliaryProcessMessageReceiver.cpp
 DownloadProxyMessageReceiver.cpp
 DrawingAreaMessageReceiver.cpp
 DrawingAreaProxyMessageReceiver.cpp @cost:10
 DigitalCredentialsCoordinatorMessageReceiver.cpp
 EventDispatcherMessageReceiver.cpp
-GPUConnectionToWebProcessMessageReceiver.cpp @cost:6
 GPUProcessConnectionMessageReceiver.cpp
-GPUProcessMessageReceiver.cpp @cost:7
 GPUProcessProxyMessageReceiver.cpp
 LegacyCustomProtocolManagerMessageReceiver.cpp
 LegacyCustomProtocolManagerProxyMessageReceiver.cpp
 LibWebRTCCodecsMessageReceiver.cpp
-LibWebRTCCodecsProxyMessageReceiver.cpp
 LibWebRTCNetworkMessageReceiver.cpp
 LogStreamMessageReceiver.cpp
-Shared/LogStream.mm @no-unify-when(bundle<=8)
 ModelConnectionToWebProcessMessageReceiver.cpp
 MediaPlayerPrivateRemoteMessageReceiver.cpp @cost:5
 ModelProcessConnectionMessageReceiver.cpp
@@ -973,51 +800,26 @@ NetworkRTCMonitorMessageReceiver.cpp
 NetworkRTCProviderMessageReceiver.cpp @cost:3
 NetworkSocketChannelMessageReceiver.cpp
 NetworkStorageManagerMessageReceiver.cpp @cost:6
-NotificationManagerMessageHandlerMessageReceiver.cpp @cost:3
 PlaybackSessionManagerMessageReceiver.cpp @cost:3
 PlaybackSessionManagerProxyMessageReceiver.cpp @cost:3
-RemoteAudioDestinationManagerMessageReceiver.cpp
 RemoteAudioHardwareListenerMessageReceiver.cpp
 RemoteAudioSessionMessageReceiver.cpp
-RemoteAudioSessionProxyMessageReceiver.cpp
 RemoteAudioSourceProviderManagerMessageReceiver.cpp
 RemoteCaptureSampleManagerMessageReceiver.cpp
-RemoteCDMFactoryProxyMessageReceiver.cpp @cost:3
 RemoteCDMInstanceMessageReceiver.cpp
-RemoteCDMInstanceProxyMessageReceiver.cpp @cost:3
 RemoteCDMInstanceSessionMessageReceiver.cpp
-RemoteCDMInstanceSessionProxyMessageReceiver.cpp
-RemoteCDMProxyMessageReceiver.cpp
-RemoteImageBufferMessageReceiver.cpp @cost:5
 RemoteImageBufferProxyMessageReceiver.cpp
-RemoteImageBufferSetMessageReceiver.cpp @cost:5
 RemoteImageDecoderAVFManagerMessageReceiver.cpp
-RemoteImageDecoderAVFProxyMessageReceiver.cpp
 RemoteLayerTreeDrawingAreaProxyMessageReceiver.cpp
-RemoteLegacyCDMFactoryProxyMessageReceiver.cpp
-RemoteLegacyCDMProxyMessageReceiver.cpp
 RemoteLegacyCDMSessionMessageReceiver.cpp
-RemoteLegacyCDMSessionProxyMessageReceiver.cpp
-RemoteMediaEngineConfigurationFactoryProxyMessageReceiver.cpp
-RemoteMediaPlayerManagerProxyMessageReceiver.cpp
-RemoteMediaPlayerProxyMessageReceiver.cpp
-RemoteMediaResourceLoaderMessageReceiver.cpp
 RemoteMediaResourceLoaderProxyMessageReceiver.cpp
 RemoteMediaSessionCoordinatorMessageReceiver.cpp
 RemoteMediaSessionCoordinatorProxyMessageReceiver.cpp
 RemoteMediaSessionHelperMessageReceiver.cpp
-RemoteMediaSessionHelperProxyMessageReceiver.cpp
 RemoteMediaSessionManagerMessageReceiver.cpp
 RemoteMediaSessionManagerProxyMessageReceiver.cpp
-RemoteObjectRegistryMessageReceiver.cpp
-RemoteRemoteCommandListenerMessageReceiver.cpp
-RemoteRemoteCommandListenerProxyMessageReceiver.cpp
-RemoteRenderingBackendMessageReceiver.cpp @cost:7
 RemoteRenderingBackendProxyMessageReceiver.cpp
-RemoteSampleBufferDisplayLayerManagerMessageReceiver.cpp
-RemoteSampleBufferDisplayLayerMessageReceiver.cpp
 RemoteScrollingCoordinatorMessageReceiver.cpp
-RemoteSharedResourceCacheMessageReceiver.cpp @cost:5
 RemoteWebInspectorUIMessageReceiver.cpp
 RemoteWebInspectorUIProxyMessageReceiver.cpp
 SampleBufferDisplayLayerMessageReceiver.cpp
@@ -1031,7 +833,6 @@ SpeechRecognitionServerMessageReceiver.cpp @cost:10
 StorageAreaMapMessageReceiver.cpp
 TextCheckingControllerProxyMessageReceiver.cpp
 UserMediaCaptureManagerMessageReceiver.cpp @cost:3
-UserMediaCaptureManagerProxyMessageReceiver.cpp @cost:3
 VideoPresentationManagerMessageReceiver.cpp @cost:3
 VideoPresentationManagerProxyMessageReceiver.cpp @cost:3
 ViewGestureControllerMessageReceiver.cpp @cost:10
@@ -1071,7 +872,6 @@ WebPageProxyMessageReceiver.cpp @cost:33
 WebPageTestingMessageReceiver.cpp
 WebPasteboardProxyMessageReceiver.cpp @cost:15
 WebPaymentCoordinatorMessageReceiver.cpp
-WebPaymentCoordinatorProxyMessageReceiver.cpp @cost:3
 WebPhoneNumberPossessionCoordinatorProxyMessageReceiver.cpp
 WebProcessMessageReceiver.cpp @cost:9
 WebProcessPoolMessageReceiver.cpp @cost:10

@@ -590,7 +590,7 @@ NODELETE static WebKit::UnifiedOriginStorageLevel toUnifiedOriginStorageLevel(_W
 {
     Vector<WebCore::SecurityOriginData> origins(ReserveCapacityTag { }, originStrings.count);
     for (NSString *originString in originStrings) {
-        auto origin = WebCore::SecurityOriginData::fromURL(URL { String { originString } });
+        auto origin = WebCore::SecurityOriginData::fromURL(URL { String { originString }.releaseImpl() });
         if (origin.isNull() || origin.isOpaque())
             continue;
 
@@ -799,12 +799,11 @@ NODELETE static WebKit::UnifiedOriginStorageLevel toUnifiedOriginStorageLevel(_W
 
 - (BOOL)legacyTLSEnabled
 {
-    return _configuration->legacyTLSEnabled();
+    return NO;
 }
 
 - (void)setLegacyTLSEnabled:(BOOL)enable
 {
-    _configuration->setLegacyTLSEnabled(enable);
 }
 
 - (NSDictionary *)proxyConfiguration

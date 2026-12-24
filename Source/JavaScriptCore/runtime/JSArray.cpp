@@ -306,7 +306,9 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSArray* thisObject = uncheckedDowncast<JSArray>(cell);
-    thisObject->ensureWritable(vm);
+    // A frozen array rejects every write below, so it never needs a writable butterfly.
+    if (!thisObject->hasFrozenCopyOnWriteButterfly()) [[likely]]
+        thisObject->ensureWritable(vm);
 
     if (propertyName == Identifiers::lengthAtom()) {
         if (!thisObject->isLengthWritable()) {
@@ -543,6 +545,9 @@ bool JSArray::setLengthWithArrayStorage(JSGlobalObject* globalObject, unsigned n
 
 bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue value)
 {
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
+
     if (isCopyOnWrite(indexingMode()))
         convertFromCopyOnWrite(vm);
 
@@ -839,6 +844,15 @@ std::optional<bool> JSArray::fastIncludes(JSGlobalObject* globalObject, JSValue 
             return false;
         }
 
+        if (searchElement.isString()) {
+            JSString* searchString = asString(searchElement);
+            if (!searchString->isRope() && searchString->getValueImpl()->isAtom()) {
+                int32_t result = arrayIndexOfAtomString(globalObject, vm, data, length, searchString, index);
+                RETURN_IF_EXCEPTION(scope, { });
+                return result != -1;
+            }
+        }
+
         bool searchElementIsUndefined = searchElement.isUndefined();
         for (; index < length; ++index) {
             JSValue value = data[index].get();
@@ -886,7 +900,8 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
         && this->getArrayLength() == length
         && from64 == from
         && to64 == to
-        && count64 == count;
+        && count64 == count
+        && !hasFrozenCopyOnWriteButterfly();
 
     if (!canDoFastPath)
         return false;
@@ -1052,6 +1067,8 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
     IndexingType type = indexingType();
     if (type != ArrayWithInt32 && type != ArrayWithDouble && type != ArrayWithContiguous)
         return false;
+    if (hasFrozenCopyOnWriteButterfly())
+        return false;
     if (length != butterfly()->publicLength())
         return false;
 
@@ -1168,6 +1185,9 @@ JSString* JSArray::fastToString(JSGlobalObject* globalObject)
 bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startIndex, IndexingType otherType, std::span<const EncodedJSValue> values)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
 
     if (isCopyOnWrite(indexingMode()))
         convertFromCopyOnWrite(vm);
@@ -1321,6 +1341,8 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
     case CopyOnWriteArrayWithInt32:
     case CopyOnWriteArrayWithDouble:
     case CopyOnWriteArrayWithContiguous:
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
         if (newLength == butterfly->publicLength())
             return true;
         convertFromCopyOnWrite(vm);
@@ -1383,6 +1405,11 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        throwTypeError(globalObject, scope, length() ? UnableToDeletePropertyError : ReadonlyPropertyWriteError);
+        return jsUndefined();
+    }
 
     ensureWritable(vm);
 
@@ -1482,6 +1509,9 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
 
 JSValue JSArray::fastShift(VM& vm)
 {
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return { };
+
     ensureWritable(vm);
 
     Butterfly* butterfly = this->butterfly();
@@ -1552,6 +1582,9 @@ JSValue JSArray::fastShift(VM& vm)
 
 JSValue JSArray::fastUnshift(VM& vm, JSValue value)
 {
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return { };
+
     ensureWritable(vm);
 
     Butterfly* butterfly = this->butterfly();
@@ -1808,6 +1841,9 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
     VM& vm = globalObject->vm();
     RELEASE_ASSERT(count > 0);
 
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
+
     ensureWritable(vm);
 
     Butterfly* butterfly = this->butterfly();
@@ -1959,6 +1995,9 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
 
     ensureWritable(vm);
 
@@ -2500,6 +2539,8 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* 
 
     IndexingType sourceType = sourceArray->indexingType();
     switch (sourceType) {
+    case ArrayWithUndecided:
+        break;
     case ArrayWithInt32: {
         auto* sourceBuffer = sourceArray->butterfly()->contiguous().data();
         for (uint64_t i = 0; i < sourceLength; ++i) {
@@ -2630,6 +2671,8 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
 
     uint64_t resultIndex = startIndex;
     switch (sourceType) {
+    case ArrayWithUndecided:
+        break;
     case ArrayWithInt32: {
         auto* sourceBuffer = sourceArray->butterfly()->contiguous().data();
         for (uint64_t i = 0; i < sourceLength; ++i) {

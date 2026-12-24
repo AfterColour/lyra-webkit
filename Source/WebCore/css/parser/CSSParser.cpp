@@ -1601,7 +1601,7 @@ static void validateUserAgentSheetSelector(const CSSSelectorList& selectorList)
         }
         // Don't use subject position :is(foo, bar) and similar on UA sheet before we have good optimizations for them.
         // Selectors like this should be expanded manually.
-        ASSERT_WITH_MESSAGE(hasBucketedSelector || !hasLogicalCombination, "Subject position selector list in '%s' not allowed in user-agent stylesheet", makeUTF8CString(complexSelector.selectorText()));
+        ASSERT_WITH_MESSAGE(hasBucketedSelector || !hasLogicalCombination, "Subject position selector list in '%s' not allowed in user-agent stylesheet", complexSelector.selectorText());
     };
 
     for (auto& complexSelector : selectorList)
@@ -1872,7 +1872,8 @@ NODELETE static bool ruleDoesNotAllowImportant(StyleRuleType type)
         || type == StyleRuleType::PositionTry
         || type == StyleRuleType::ViewTransition
         || type == StyleRuleType::EnvironmentMap
-        || type == StyleRuleType::Function;
+        || type == StyleRuleType::Function
+        || type == StyleRuleType::FunctionDeclarations;
 }
 
 // https://drafts.csswg.org/css-syntax/#consume-declaration

@@ -48,10 +48,12 @@ struct PreparedLibrary {
     String label;
     WGSL::DeviceState deviceState;
     WGSL::Reflection::EntryPointInformation entryPointInformation; // FIXME(PERFORMANCE): This is big. Don't copy this around.
-    HashMap<String, WGSL::ConstantValue> wgslConstantValues;
+    HashMap<RefPtr<StringImpl>, WGSL::ConstantValue> wgslConstantValues;
 };
 
-std::optional<PreparedLibrary> prepareLibrary(const ShaderModule&, PipelineLayout*, const String& entryPointName, NSString *label, std::span<const WebGPU::ConstantEntry> constants, BufferBindingSizesForPipeline&, NSError **);
+enum class ApplySampleMask : bool { No, Yes };
+
+std::optional<PreparedLibrary> prepareLibrary(const ShaderModule&, PipelineLayout*, const String& entryPointName, NSString *label, std::span<const WebGPU::ConstantEntry> constants, BufferBindingSizesForPipeline&, NSError **, ApplySampleMask = ApplySampleMask::No);
 
 struct LibraryCompileRequest {
     id<MTLLibrary> cachedLibrary { nil };
@@ -70,7 +72,6 @@ struct RenderPSODescriptorSignature {
     uint16_t stencilFormat { 0 };
     uint8_t rasterSampleCount { 0 };
     uint8_t topologyAndFlags { 0 };
-    uint32_t descriptorSampleMask { 0xFFFFFFFFu };
     Vector<uint64_t> words;
 
     friend bool operator==(const RenderPSODescriptorSignature&, const RenderPSODescriptorSignature&) = default;
@@ -84,7 +85,7 @@ struct CachedRenderPipelineState {
 
 id<MTLLibrary> lookupCachedLibrary(id<MTLDevice>, const LibraryCompileRequest&);
 void cacheCompiledLibrary(id<MTLDevice>, const LibraryCompileRequest&, id<MTLLibrary>);
-id<MTLComputePipelineState> lookupCachedComputePipelineState(id<MTLLibrary>, const String& mangledName, uint32_t bindGroupCount, uint32_t validationState);
+id<MTLComputePipelineState> lookupCachedComputePipelineState(id<MTLLibrary>, StringImpl* mangledName, uint32_t bindGroupCount, uint32_t validationState);
 void cacheComputePipelineState(id<MTLLibrary>, const String& mangledName, uint32_t bindGroupCount, uint32_t validationState, id<MTLComputePipelineState>);
 std::optional<CachedRenderPipelineState> lookupCachedRenderPipelineState(id<MTLLibrary> vertexLibrary, id<MTLLibrary> fragmentLibrary, const String& vertexMangledName, const String& fragmentMangledName, const RenderPSODescriptorSignature&);
 void cacheRenderPipelineState(id<MTLLibrary> vertexLibrary, id<MTLLibrary> fragmentLibrary, const String& vertexMangledName, const String& fragmentMangledName, const RenderPSODescriptorSignature&, id<MTLFunction> vertexFunction, id<MTLFunction> fragmentFunction, id<MTLRenderPipelineState>);

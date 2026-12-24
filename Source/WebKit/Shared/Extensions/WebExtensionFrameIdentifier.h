@@ -25,15 +25,13 @@
 
 #pragma once
 
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/FrameIdentifier.h>
 #include <wtf/ObjectIdentifier.h>
 
 OBJC_CLASS WKFrameInfo;
 
 namespace WebKit {
-
-class WebFrame;
-class WebPage;
 
 struct WebExtensionFrameIdentifierType;
 using WebExtensionFrameIdentifier = ObjectIdentifier<WebExtensionFrameIdentifierType>;
@@ -73,18 +71,13 @@ inline bool isValid(std::optional<WebExtensionFrameIdentifier> identifier)
     return identifier && !isNone(identifier.value());
 }
 
-NODELETE WebCore::FrameIdentifier toWebCoreFrameIdentifier(const WebExtensionFrameIdentifier&, const WebPage&);
-
-bool matchesFrame(const WebExtensionFrameIdentifier&, const WebFrame&);
-
-NODELETE WebExtensionFrameIdentifier toWebExtensionFrameIdentifier(std::optional<WebCore::FrameIdentifier>);
-WebExtensionFrameIdentifier toWebExtensionFrameIdentifier(const WebFrame&);
+NODELETE WEBKIT_SHARED_EXPORT WebExtensionFrameIdentifier toWebExtensionFrameIdentifier(std::optional<WebCore::FrameIdentifier>);
 
 #ifdef __OBJC__
-WebExtensionFrameIdentifier toWebExtensionFrameIdentifier(WKFrameInfo *);
+WEBKIT_SHARED_EXPORT WebExtensionFrameIdentifier toWebExtensionFrameIdentifier(WKFrameInfo *);
 #endif
 
-std::optional<WebExtensionFrameIdentifier> toWebExtensionFrameIdentifier(double identifier);
+WEBKIT_SHARED_EXPORT std::optional<WebExtensionFrameIdentifier> toWebExtensionFrameIdentifier(double identifier);
 
 inline double toWebAPI(const WebExtensionFrameIdentifier& identifier)
 {

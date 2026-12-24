@@ -570,7 +570,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterYear, (JSGlobalObje
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarYear(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(plainDateTime->year()));
@@ -589,7 +589,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterMonth, (JSGlobalObj
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarMonth(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(plainDateTime->month()));
@@ -608,8 +608,8 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterMonthCode, (JSGloba
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarMonthCode(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
-        return JSValue::encode(jsNontrivialString(vm, *result));
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
+        return JSValue::encode(jsNontrivialString(vm, WTF::move(*result)));
     }
     return JSValue::encode(jsNontrivialString(vm, plainDateTime->monthCode()));
 }
@@ -627,7 +627,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterDay, (JSGlobalObjec
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarDay(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(plainDateTime->day()));
@@ -736,7 +736,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterDayOfYear, (JSGloba
 
     auto result = TemporalCore::calendarDayOfYear(plainDateTime->calendarID(), plainDateTime->plainDate());
     if (!result) [[unlikely]]
-        return throwVMRangeError(globalObject, scope, String(result.error().message));
+        return throwVMRangeError(globalObject, scope, result.error().message.get());
     return JSValue::encode(jsNumber(*result));
 }
 
@@ -782,7 +782,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterDaysInMonth, (JSGlo
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarDaysInMonth(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(ISO8601::daysInMonth(plainDateTime->year(), plainDateTime->month())));
@@ -801,7 +801,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterDaysInYear, (JSGlob
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarDaysInYear(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(isLeapYear(plainDateTime->year()) ? 366 : 365));
@@ -820,7 +820,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterMonthsInYear, (JSGl
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarMonthsInYear(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(12)); // ISO8601 calendar always returns 12.
@@ -839,7 +839,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterInLeapYear, (JSGlob
     if (!TemporalCore::calendarIsISO(plainDateTime->calendarID())) {
         auto result = TemporalCore::calendarInLeapYear(plainDateTime->calendarID(), plainDateTime->plainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsBoolean(*result));
     }
     return JSValue::encode(jsBoolean(isLeapYear(plainDateTime->year())));
@@ -934,10 +934,10 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterEra, (JSGlobalObjec
     // Step 3: Return CalendarISOToDate(calendar, isoDate).[[Era]].
     auto result = TemporalCore::calendarEra(plainDateTime->calendarID(), plainDateTime->plainDate());
     if (!result) [[unlikely]]
-        return throwVMRangeError(globalObject, scope, result.error().message);
+        return throwVMRangeError(globalObject, scope, result.error().message.get());
     if (!*result)
         return JSValue::encode(jsUndefined());
-    return JSValue::encode(jsString(vm, **result));
+    return JSValue::encode(jsString(vm, WTF::move(*result)));
 }
 
 // https://tc39.es/proposal-temporal/#sec-get-temporal.plaindatetime.prototype.erayear
@@ -953,7 +953,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainDateTimePrototypeGetterEraYear, (JSGlobalO
     // Steps 3-5: Return CalendarISOToDate(calendar, isoDate).[[EraYear]], or undefined.
     auto result = TemporalCore::calendarEraYear(plainDateTime->calendarID(), plainDateTime->plainDate());
     if (!result) [[unlikely]]
-        return throwVMRangeError(globalObject, scope, result.error().message);
+        return throwVMRangeError(globalObject, scope, result.error().message.get());
     if (!*result)
         return JSValue::encode(jsUndefined());
     return JSValue::encode(jsNumber(**result));

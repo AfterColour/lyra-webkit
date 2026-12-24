@@ -48,6 +48,8 @@
 #import <algorithm>
 #import <notify.h>
 #import <ranges>
+#import <time.h>
+#import <wtf/CryptographicallyRandomNumber.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/WeakPtr.h>
@@ -257,11 +259,11 @@ Ref<Device> Device::create(id<MTLDevice> device, String&& deviceLabel, HardwareC
 static uint32_t computeMaxCountForDevice(id<MTLDevice> device)
 {
 #if HAVE(METAL_FAMILY_9)
-    if ([device supportsFamily:MTLGPUFamilyApple9])
+    if (supportsFamily(device, MTLGPUFamilyApple9))
         return 3 * GB;
 #endif
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    if ([device supportsFamily:MTLGPUFamilyMac2])
+    if (supportsFamily(device, MTLGPUFamilyMac2))
         return 3 * GB;
 ALLOW_DEPRECATED_DECLARATIONS_END
     return 2 * GB;
@@ -270,22 +272,29 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 static uint32_t computeAppleGPUFamily(id<MTLDevice> device)
 {
 #if HAVE(METAL_FAMILY_9)
-    if ([device supportsFamily:MTLGPUFamilyApple9])
+    if (supportsFamily(device, MTLGPUFamilyApple9))
         return 9;
 #endif
 #if HAVE(METAL_FAMILY_8)
-    if ([device supportsFamily:MTLGPUFamilyApple8])
+    if (supportsFamily(device, MTLGPUFamilyApple8))
         return 8;
 #endif
-    if ([device supportsFamily:MTLGPUFamilyApple7])
+    if (supportsFamily(device, MTLGPUFamilyApple7))
         return 7;
-    if ([device supportsFamily:MTLGPUFamilyApple6])
+    if (supportsFamily(device, MTLGPUFamilyApple6))
         return 6;
-    if ([device supportsFamily:MTLGPUFamilyApple5])
+    if (supportsFamily(device, MTLGPUFamilyApple5))
         return 5;
-    if ([device supportsFamily:MTLGPUFamilyApple4])
+    if (supportsFamily(device, MTLGPUFamilyApple4))
         return 4;
     return 0xFF;
+}
+
+static Ref<BufferMemoryTracker> bufferMemoryTrackerForAdapter(const Adapter& adapter)
+{
+    if (RefPtr instance = adapter.weakInstance())
+        return instance->bufferMemoryTracker();
+    return BufferMemoryTracker::create();
 }
 
 Device::Device(id<MTLDevice> device, id<MTLCommandQueue> defaultQueue, HardwareCapabilities&& capabilities, Adapter& adapter)
@@ -295,6 +304,7 @@ Device::Device(id<MTLDevice> device, id<MTLCommandQueue> defaultQueue, HardwareC
     , m_capabilities(WTF::move(capabilities))
     , m_adapter(adapter)
     , m_instance(adapter.weakInstance())
+    , m_bufferMemoryTracker(bufferMemoryTrackerForAdapter(adapter))
     , m_appleGPUFamily(computeAppleGPUFamily(device))
     , m_maxVerticesPerDrawCall(computeMaxCountForDevice(device))
 {
@@ -367,6 +377,7 @@ Device::Device(Adapter& adapter)
     : m_defaultQueue(Queue::createInvalid(adapter, *this))
     , m_adapter(adapter)
     , m_instance(adapter.weakInstance())
+    , m_bufferMemoryTracker(bufferMemoryTrackerForAdapter(adapter))
 {
     if (!m_adapter->isValid())
         makeInvalid();
@@ -781,10 +792,15 @@ id<MTLBuffer> Device::newBufferWithBytes(const void* pointer, size_t length, MTL
 
 id<MTLBuffer> Device::newBufferWithBytesNoCopy(void* pointer, size_t length, MTLResourceOptions options, bool skipAttribution) const
 {
+#if PLATFORM(IOS_FAMILY_SIMULATOR) && CPU(ARM64)
+    // MTLSimDevice requires page-aligned Mach VM memory for newBufferWithBytesNoCopy.
+    return newBufferWithBytes(pointer, length, options, skipAttribution);
+#else
     id<MTLBuffer> buffer = [m_device newBufferWithBytesNoCopy:pointer length:length options:options deallocator:nil];
     if (!skipAttribution)
         setOwnerWithIdentity(buffer);
     return buffer;
+#endif
 }
 
 id<MTLTexture> Device::newTextureWithDescriptor(MTLTextureDescriptor *textureDescriptor, IOSurfaceRef ioSurface, NSUInteger plane) const
@@ -913,6 +929,22 @@ id<MTLComputePipelineState> Device::dispatchCallPipelineState(id<MTLFunction> fu
     return m_dispatchCallPipelineState;
 }
 
+static MTLRenderPipelineDescriptor* vertexOnlyRenderPipelineDescriptor(id<MTLFunction> vertexFunction, NSUInteger rasterSampleCount)
+{
+    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = [MTLRenderPipelineDescriptor new];
+    mtlRenderPipelineDescriptor.vertexFunction = vertexFunction;
+    mtlRenderPipelineDescriptor.rasterizationEnabled = false;
+    mtlRenderPipelineDescriptor.rasterSampleCount = rasterSampleCount;
+    mtlRenderPipelineDescriptor.fragmentFunction = nil;
+    mtlRenderPipelineDescriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+#if PLATFORM(IOS_FAMILY_SIMULATOR) && CPU(ARM64)
+    // MTLSimDevice advertises Apple2 (supportsRenderPassWithoutRenderTarget = NO), so Metal
+    // validation requires at least one attachment pixelFormat even with rasterizationEnabled = NO.
+    mtlRenderPipelineDescriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+#endif
+    return mtlRenderPipelineDescriptor;
+}
+
 id<MTLRenderPipelineState> Device::indexBufferClampPipeline(MTLIndexType indexType, NSUInteger rasterSampleCount)
 {
     if (!m_device)
@@ -976,12 +1008,7 @@ id<MTLRenderPipelineState> Device::indexBufferClampPipeline(MTLIndexType indexTy
     });
 
     RELEASE_ASSERT(function && functionUshort);
-    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = [MTLRenderPipelineDescriptor new];
-    mtlRenderPipelineDescriptor.vertexFunction = isUint16 ? functionUshort : function;
-    mtlRenderPipelineDescriptor.rasterizationEnabled = false;
-    mtlRenderPipelineDescriptor.rasterSampleCount = rasterSampleCount;
-    mtlRenderPipelineDescriptor.fragmentFunction = nil;
-    mtlRenderPipelineDescriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = vertexOnlyRenderPipelineDescriptor(isUint16 ? functionUshort : function, rasterSampleCount);
 
     if (isUint16) {
         if (rasterSampleCount > 1)
@@ -1052,12 +1079,7 @@ id<MTLRenderPipelineState> Device::indexedIndirectBufferClampPipeline(NSUInteger
     }();
 
     RELEASE_ASSERT(function);
-    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = [MTLRenderPipelineDescriptor new];
-    mtlRenderPipelineDescriptor.vertexFunction = function;
-    mtlRenderPipelineDescriptor.rasterizationEnabled = false;
-    mtlRenderPipelineDescriptor.rasterSampleCount = rasterSampleCount;
-    mtlRenderPipelineDescriptor.fragmentFunction = nil;
-    mtlRenderPipelineDescriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = vertexOnlyRenderPipelineDescriptor(function, rasterSampleCount);
 
     NSError *error = nil;
     if (rasterSampleCount > 1)
@@ -1116,12 +1138,7 @@ id<MTLRenderPipelineState> Device::indirectBufferClampPipeline(NSUInteger raster
     });
 
     RELEASE_ASSERT(function);
-    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = [MTLRenderPipelineDescriptor new];
-    mtlRenderPipelineDescriptor.vertexFunction = function;
-    mtlRenderPipelineDescriptor.rasterizationEnabled = false;
-    mtlRenderPipelineDescriptor.rasterSampleCount = rasterSampleCount;
-    mtlRenderPipelineDescriptor.fragmentFunction = nil;
-    mtlRenderPipelineDescriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = vertexOnlyRenderPipelineDescriptor(function, rasterSampleCount);
 
     if (rasterSampleCount > 1)
         result = m_indirectBufferClampPSOMS = [m_device newRenderPipelineStateWithDescriptor:mtlRenderPipelineDescriptor error:&error];
@@ -1150,12 +1167,7 @@ id<MTLRenderPipelineState> Device::icbIndirectEncodePipeline(bool isIndexed, MTL
         return result;
 
     NSError *error = nil;
-    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = [MTLRenderPipelineDescriptor new];
-    mtlRenderPipelineDescriptor.vertexFunction = icbIndirectEncodeFunction(isIndexed, indexType);
-    mtlRenderPipelineDescriptor.rasterizationEnabled = false;
-    mtlRenderPipelineDescriptor.rasterSampleCount = rasterSampleCount;
-    mtlRenderPipelineDescriptor.fragmentFunction = nil;
-    mtlRenderPipelineDescriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = vertexOnlyRenderPipelineDescriptor(icbIndirectEncodeFunction(isIndexed, indexType), rasterSampleCount);
 
     if (!isIndexed) {
         if (rasterSampleCount > 1)
@@ -1274,12 +1286,7 @@ id<MTLRenderPipelineState> Device::icbCommandClampPipeline(MTLIndexType indexTyp
         return result;
 
     NSError *error = nil;
-    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = [MTLRenderPipelineDescriptor new];
-    mtlRenderPipelineDescriptor.vertexFunction = icbCommandClampFunction(indexType);
-    mtlRenderPipelineDescriptor.rasterizationEnabled = false;
-    mtlRenderPipelineDescriptor.rasterSampleCount = rasterSampleCount;
-    mtlRenderPipelineDescriptor.fragmentFunction = nil;
-    mtlRenderPipelineDescriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+    MTLRenderPipelineDescriptor* mtlRenderPipelineDescriptor = vertexOnlyRenderPipelineDescriptor(icbCommandClampFunction(indexType), rasterSampleCount);
 
     if (isUint16) {
         if (rasterSampleCount > 1)
@@ -1423,6 +1430,83 @@ uint32_t Device::vertexBufferIndexForBindGroup(uint32_t groupIndex) const
 id<MTLSharedEvent> Device::resolveTimestampsSharedEvent()
 {
     return [m_device newSharedEvent];
+}
+
+Device::TimestampCoarseningParameters Device::ensureTimestampCoarseningParameters() const
+{
+    if (!m_timestampCoarseningParameters) {
+        uint64_t origin = 0;
+#if !PLATFORM(WATCHOS)
+        if (m_capabilities.baseCapabilities.timestampCounterSet && [m_device respondsToSelector:@selector(sampleTimestamps:gpuTimestamp:)]) {
+            MTLTimestamp cpuTimestamp = 0;
+            MTLTimestamp gpuTimestamp = 0;
+            [m_device sampleTimestamps:&cpuTimestamp gpuTimestamp:&gpuTimestamp];
+            origin = gpuTimestamp;
+        }
+#endif
+        if (!origin)
+            origin = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+
+        constexpr uint64_t maxRandomBaseQuanta = 1'000'000;
+        uint64_t randomPhase = cryptographicallyRandomNumber<uint64_t>() % timestampQuantizationNanoseconds;
+        uint64_t randomBase = (1 + (cryptographicallyRandomNumber<uint64_t>() % maxRandomBaseQuanta)) * timestampQuantizationNanoseconds;
+        m_timestampCoarseningParameters = TimestampCoarseningParameters {
+            .origin = origin,
+            .randomPhase = randomPhase,
+            .randomBase = randomBase,
+        };
+    }
+    return *m_timestampCoarseningParameters;
+}
+
+id<MTLComputePipelineState> Device::coarsenTimestampsPipelineState() const
+{
+    if (m_coarsenTimestampsPipelineState || m_coarsenTimestampsPipelineCreationFailed)
+        return m_coarsenTimestampsPipelineState;
+
+    if (!m_device)
+        return nil;
+
+    NSError *error = nil;
+    /* NOLINT */ id<MTLLibrary> library = [m_device newLibraryWithSource:@R"(#include <metal_stdlib>
+using namespace metal;
+struct WebKitCoarsenTimestampsArgs {
+    ulong origin;
+    ulong randomPhase;
+    ulong randomBase;
+    ulong quantization;
+    uint count;
+    uint padding;
+};
+[[kernel]] void csCoarsenTimestamps(device ulong* timestamps [[buffer(0)]], constant WebKitCoarsenTimestampsArgs& args [[buffer(1)]], uint threadIndex [[thread_position_in_grid]])
+{
+    if (threadIndex >= args.count)
+        return;
+    ulong raw = timestamps[threadIndex];
+    if (raw == 0ul || raw == ~0ul) {
+        timestamps[threadIndex] = 0ul;
+        return;
+    }
+    ulong elapsed = raw >= args.origin ? raw - args.origin : 0ul;
+    ulong shifted = elapsed <= (~0ul - args.randomPhase) ? elapsed + args.randomPhase : ~0ul;
+    ulong quantized = (shifted / args.quantization) * args.quantization;
+    timestamps[threadIndex] = quantized <= (~0ul - args.randomBase) ? args.randomBase + quantized : quantized;
+})" /* NOLINT */ options:nil error:&error];
+    if (error) {
+        m_coarsenTimestampsPipelineCreationFailed = true;
+        WTFLogAlways("WebGPU: coarsen-timestamps library creation failed (%@)", error); // NOLINT
+        return nil;
+    }
+
+    id<MTLFunction> function = [library newFunctionWithName:@"csCoarsenTimestamps"];
+    if (function)
+        m_coarsenTimestampsPipelineState = [m_device newComputePipelineStateWithFunction:function error:&error];
+    if (!m_coarsenTimestampsPipelineState) {
+        m_coarsenTimestampsPipelineCreationFailed = true;
+        WTFLogAlways("WebGPU: coarsen-timestamps compute pipeline creation failed (%@)", error); // NOLINT
+    }
+
+    return m_coarsenTimestampsPipelineState;
 }
 
 void Device::trackTimestampsBuffer(id<MTLCommandBuffer> commandBuffer, id<MTLCounterSampleBuffer> counterSampleBuffer)

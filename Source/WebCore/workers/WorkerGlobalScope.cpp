@@ -39,7 +39,6 @@
 #include "CryptoKeyData.h"
 #include "DOMTimer.h"
 #include "Document.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FontCustomPlatformData.h"
 #include "FontFaceSet.h"
@@ -65,6 +64,7 @@
 #include "ServiceWorkerClientData.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "SocketProvider.h"
+#include "TaskSource.h"
 #include "TrustedType.h"
 #include "URLKeepingBlobAlive.h"
 #include "ViolationReportType.h"
@@ -86,6 +86,7 @@
 #include <JavaScriptCore/ScriptArguments.h>
 #include <JavaScriptCore/ScriptCallStack.h>
 #include <JavaScriptCore/VMManager.h>
+#include <wtf/Borrow.h>
 #include <wtf/Lock.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WorkQueue.h>
@@ -149,6 +150,7 @@ WorkerGlobalScope::WorkerGlobalScope(WorkerThreadType type, const WorkerParamete
     setContentSecurityPolicy(makeUnique<ContentSecurityPolicy>(URL { m_url }, *this));
     setCrossOriginEmbedderPolicy(params.crossOriginEmbedderPolicy);
     setDocumentIsolationPolicy(params.documentIsolationPolicy);
+    setIPAddressSpace(params.ipAddressSpace);
 }
 
 WorkerGlobalScope::~WorkerGlobalScope()
@@ -221,7 +223,7 @@ URL WorkerGlobalScope::parseURL(const String& url) const
     if (url.isNull())
         return URL();
     // Always use UTF-8 in Workers.
-    return URL(m_url, url);
+    return URL(m_url, url.impl());
 }
 
 String WorkerGlobalScope::userAgent(const URL&) const
@@ -432,7 +434,7 @@ ExceptionOr<void> WorkerGlobalScope::importScripts(const FixedVector<Variant<Ref
         return Exception { ExceptionCode::TypeError, "importScripts cannot be used if worker type is \"module\""_s };
 
     Vector<URLKeepingBlobAlive> completedURLs(ReserveCapacityTag { }, urls.size());
-    for (auto& entry : urlStrings) {
+    for (auto& entry : borrow(urlStrings)) {
         URL url = parseURL(entry);
         if (!url.isValid())
             return Exception { ExceptionCode::SyntaxError };
@@ -449,7 +451,7 @@ ExceptionOr<void> WorkerGlobalScope::importScripts(const FixedVector<Variant<Ref
             cachePolicy = FetchOptions::Cache::NoCache;
     }
 
-    for (auto& url : completedURLs) {
+    for (auto& url : borrow(completedURLs)) {
         // FIXME: Convert this to check the isolated world's Content Security Policy once webkit.org/b/104520 is solved.
         bool shouldBypassMainWorldContentSecurityPolicy = this->shouldBypassMainWorldContentSecurityPolicy();
         // FIXME: Provide a source location for the blocked script URL load request.
@@ -523,9 +525,9 @@ void WorkerGlobalScope::addMessage(MessageSource source, MessageLevel level, con
 
     std::unique_ptr<Inspector::ConsoleMessage> message;
     if (callStack)
-        message = makeUnique<Inspector::ConsoleMessage>(source, MessageType::Log, level, messageText, callStack.releaseNonNull(), requestIdentifier);
+        message = makeUnique<Inspector::ConsoleMessage>(source, MessageType::Log, level, messageText.impl(), callStack.releaseNonNull(), requestIdentifier);
     else
-        message = makeUnique<Inspector::ConsoleMessage>(source, MessageType::Log, level, messageText, sourceURL, lineNumber, columnNumber, state, requestIdentifier);
+        message = makeUnique<Inspector::ConsoleMessage>(source, MessageType::Log, level, messageText.impl(), sourceURL.impl(), lineNumber, columnNumber, state, requestIdentifier);
 
     InspectorInstrumentation::addMessageToConsole(*this, WTF::move(message));
 }
@@ -539,7 +541,7 @@ std::optional<Vector<uint8_t>> WorkerGlobalScope::serializeAndWrapCryptoKey(Cryp
 
     BinarySemaphore semaphore;
     std::optional<Vector<uint8_t>> wrappedKey;
-    workerLoaderProxy->postTaskToLoader([&semaphore, &wrappedKey, keyData = crossThreadCopy(WTF::move(keyData))](auto& context) mutable  {
+    workerLoaderProxy->postTaskToLoader([&semaphore, &wrappedKey, keyData = WTF::move(keyData)](auto& context) mutable  {
         wrappedKey = context.serializeAndWrapCryptoKey(WTF::move(keyData));
         semaphore.signal();
     });
@@ -751,9 +753,9 @@ void WorkerGlobalScope::clearDecodedScriptData()
 
 bool WorkerGlobalScope::crossOriginIsolated() const
 {
-    if (documentIsolationPolicy().value != DocumentIsolationPolicyValue::None || crossOriginEmbedderPolicy().value == CrossOriginEmbedderPolicyValue::Credentialless)
+    if (documentIsolationPolicy().value != DocumentIsolationPolicyValue::None || isCompatibleWithCrossOriginIsolation(crossOriginEmbedderPolicy().value))
         return m_canBeCrossOriginIsolated == CanBeCrossOriginIsolated::Yes;
-    return crossOriginEmbedderPolicy().value == CrossOriginEmbedderPolicyValue::RequireCORP;
+    return false;
 }
 
 void WorkerGlobalScope::updateSourceProviderBuffers(const ScriptBuffer& mainScript, const HashMap<URL, ScriptBuffer>& importedScripts)
@@ -786,7 +788,7 @@ void WorkerGlobalScope::updateServiceWorkerClientData()
 
 void WorkerGlobalScope::enqueueSecurityPolicyViolationEvent(SecurityPolicyViolationEventInit&& eventInit)
 {
-    protect(eventLoop())->queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, event = SecurityPolicyViolationEvent::create(eventNames().securitypolicyviolationEvent, WTF::move(eventInit), Event::IsTrusted::Yes)] {
+    queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, event = SecurityPolicyViolationEvent::create(eventNames().securitypolicyviolationEvent, WTF::move(eventInit), Event::IsTrusted::Yes)] {
         protectedThis->dispatchEvent(event);
     });
 }

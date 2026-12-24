@@ -337,6 +337,8 @@ void SearchInputType::attributeChanged(const QualifiedName& name)
             if (RefPtr input = element())
                 updateResultButtonPseudoType(*resultsButton, input->maxResults());
         }
+        if (RefPtr input = element())
+            input->invalidateRendererState();
     }
     BaseTextInputType::attributeChanged(name);
 }
@@ -440,24 +442,6 @@ bool SearchInputType::sizeShouldIncludeDecoration(int, int& preferredSize) const
     if (auto parsedSize = parseHTMLNonNegativeInteger(element->attributeWithoutSynchronization(sizeAttr)))
         return static_cast<int>(parsedSize.value()) == preferredSize;
     return false;
-}
-
-float SearchInputType::decorationWidth(float) const
-{
-    float width = 0;
-    if (auto* resultsButton = m_resultsButton.get(); resultsButton && resultsButton->renderStyle()) {
-        // FIXME: Document what invariant holds to allow only using fixed logical widths?
-        auto* renderStyle = resultsButton->renderStyle();
-        if (auto fixedLogicalWidth = renderStyle->logicalWidth().tryFixed())
-            width += fixedLogicalWidth->resolveZoom(renderStyle->usedZoomForLength());
-    }
-    if (auto* cancelButton = m_cancelButton.get(); cancelButton && cancelButton->renderStyle()) {
-        // FIXME: Document what invariant holds to allow only using fixed logical widths?
-        auto* renderStyle = cancelButton->renderStyle();
-        if (auto fixedLogicalWidth = renderStyle->logicalWidth().tryFixed())
-            width += fixedLogicalWidth->resolveZoom(renderStyle->usedZoomForLength());
-    }
-    return width;
 }
 
 void SearchInputType::setValue(const String& sanitizedValue, bool valueChanged, TextFieldEventBehavior eventBehavior, TextControlSetValueSelection selection)

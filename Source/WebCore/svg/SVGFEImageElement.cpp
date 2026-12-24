@@ -35,7 +35,6 @@
 #include "LegacyRenderSVGResourceFEImage.h"
 #include "NativeImage.h"
 #include "RenderElementStyleInlines.h"
-#include "RenderImageResource.h"
 #include "RenderLayer.h"
 #include "RenderLayerInlines.h"
 #include "RenderLayerModelObject.h"
@@ -50,6 +49,7 @@
 #include "SVGTransformComputation.h"
 #include "SVGVisitedRendererTracking.h"
 #include "Settings.h"
+#include "StyleCachedImage.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -81,17 +81,23 @@ SVGFEImageElement::~SVGFEImageElement()
 
 bool SVGFEImageElement::renderingTaintsOrigin() const
 {
-    if (!m_cachedImage)
+    RefPtr cachedImage = m_cachedImage;
+    if (!cachedImage)
         return false;
-    RefPtr image = protect(m_cachedImage)->image();
-    return image && image->renderingTaintsOrigin();
+    return cachedImage->renderingTaintsOrigin();
+}
+
+bool SVGFEImageElement::isOriginClean(SecurityOrigin& origin) const
+{
+    RefPtr cachedImage = m_cachedImage;
+    return !cachedImage || cachedImage->isOriginClean(&origin);
 }
 
 void SVGFEImageElement::clearResourceReferences()
 {
     if (RefPtr cachedImage = std::exchange(m_cachedImage, nullptr))
         cachedImage->removeClient(*this);
-    updateImageResource();
+    updateRendererImage();
 
     removeElementReference();
 }
@@ -100,6 +106,7 @@ void SVGFEImageElement::requestImageResource()
 {
     ResourceLoaderOptions options = CachedResourceLoader::defaultCachedResourceOptions();
     options.contentSecurityPolicyImposition = isInUserAgentShadowTree() ? ContentSecurityPolicyImposition::SkipPolicyCheck : ContentSecurityPolicyImposition::DoPolicyCheck;
+    options.sameOriginDataURLFlag = SameOriginDataURLFlag::Set;
 
     CachedResourceRequest request(ResourceRequest(protect(document())->encodingParseURL(href())), options);
     request.setInitiator(*this);
@@ -107,7 +114,7 @@ void SVGFEImageElement::requestImageResource()
 
     if (RefPtr cachedImage = m_cachedImage)
         cachedImage->addClient(*this);
-    updateImageResource();
+    updateRendererImage();
 }
 
 String SVGFEImageElement::imageSourceURL() const
@@ -123,25 +130,33 @@ RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(UniqueRef<Styl
     return createRenderer<LegacyRenderSVGResourceFEImage>(*this, WTF::move(style));
 }
 
-RenderImageResource* SVGFEImageElement::imageResource() const
+RefPtr<Style::Image> SVGFEImageElement::rendererStyleImage() const
 {
-    if (is<RenderSVGResourceFEImage>(renderer()))
-        return &downcast<RenderSVGResourceFEImage>(*renderer()).imageResource();
-    if (is<LegacyRenderSVGResourceFEImage>(renderer()))
-        return &downcast<LegacyRenderSVGResourceFEImage>(*renderer()).imageResource();
+    if (CheckedPtr renderer = dynamicDowncast<RenderSVGResourceFEImage>(this->renderer()))
+        return renderer->styleImage();
+    if (CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFEImage>(this->renderer()))
+        return renderer->styleImage();
     return nullptr;
 }
 
-void SVGFEImageElement::updateImageResource()
+void SVGFEImageElement::updateRendererImage()
 {
-    if (CheckedPtr imageResource = this->imageResource())
-        imageResource->setCachedImage(protect(m_cachedImage));
+    if (RefPtr cachedImage = m_cachedImage) {
+        if (!m_styleImage || m_styleImage->cachedImage() != cachedImage)
+            m_styleImage = Style::CachedImage::create(*cachedImage, protect(document())->encodingParseURL(imageSourceURL()), { Style::SVGReferencingMode::AnimatedImageDocument });
+    } else
+        m_styleImage = nullptr;
+
+    if (CheckedPtr renderer = dynamicDowncast<RenderSVGResourceFEImage>(this->renderer()))
+        renderer->setImage(RefPtr { m_styleImage });
+    else if (CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFEImage>(this->renderer()))
+        renderer->setImage(RefPtr { m_styleImage });
 }
 
 void SVGFEImageElement::didAttachRenderers()
 {
     SVGFilterPrimitiveStandardAttributes::didAttachRenderers();
-    updateImageResource();
+    updateRendererImage();
 }
 
 void SVGFEImageElement::buildPendingResource()
@@ -293,9 +308,8 @@ std::tuple<RefPtr<ImageBuffer>, FloatRect> SVGFEImageElement::imageBufferForEffe
         recursionScope.emplace(recursionTracking, *layerRenderer);
     }
 
-    auto imageRect = renderer->repaintRectInLocalCoordinates();
-
-    RefPtr imageBuffer = destinationContext.createScaledImageBuffer(imageRect, scale);
+    auto scaledImageRect = GraphicsContext::scaledImageBufferRect(renderer->repaintRectInLocalCoordinates(), scale);
+    RefPtr imageBuffer = destinationContext.createImageBufferForScaledRect(scaledImageRect, scale);
     if (!imageBuffer)
         return { };
 
@@ -305,6 +319,9 @@ std::tuple<RefPtr<ImageBuffer>, FloatRect> SVGFEImageElement::imageBufferForEffe
     else
         SVGRenderingContext::renderSubtreeToContext(context, *renderer, AffineTransform());
 
+    // The image buffer covers whole device pixels, so return the bounds of these pixels.
+    FloatRect imageRect = scaledImageRect;
+    imageRect.scale(1 / scale.width(), 1 / scale.height());
     return { WTF::move(imageBuffer), imageRect };
 }
 
@@ -320,8 +337,7 @@ RefPtr<FilterEffect> SVGFEImageElement::imageEffect(const GraphicsContext& desti
 
     // An <feImage> without a renderer, such as one in a display: none subtree, has no image to show.
     CheckedPtr renderer = this->renderer();
-    CheckedPtr imageResource = this->imageResource();
-    RefPtr styleImage = imageResource ? imageResource->styleImage() : nullptr;
+    RefPtr styleImage = rendererStyleImage();
     if (!styleImage || !styleImage->canDraw(*renderer))
         return emptyEffect();
 
@@ -353,7 +369,7 @@ RefPtr<FilterEffect> SVGFEImageElement::imageEffect(const GraphicsContext& desti
 
     FloatRect imageRect { visiblePixels };
     imageRect.scale(1 / placement.filterScale.width(), 1 / placement.filterScale.height());
-    return FEImage::create({ nativeImage.releaseNonNull() }, imageRect);
+    return FEImage::create({ nativeImage.releaseNonNull(), renderingTaintsOrigin() }, imageRect);
 }
 
 RefPtr<FilterEffect> SVGFEImageElement::createFilterEffect(const FilterEffectVector&, const GraphicsContext& destinationContext) const

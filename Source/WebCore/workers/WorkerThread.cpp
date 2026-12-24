@@ -60,40 +60,6 @@ void WorkerThread::setGlobalScopeCreatedCallbackForTesting(GlobalScopeCreatedCal
     globalScopeCreatedCallbackForTesting = callback;
 }
 
-WorkerParameters WorkerParameters::isolatedCopy() const
-{
-    return {
-        scriptURL.isolatedCopy(),
-        ownerURL.isolatedCopy(),
-        name.isolatedCopy(),
-        inspectorIdentifier.isolatedCopy(),
-        inspectorBootstrapScript.isolatedCopy(),
-        userAgent.isolatedCopy(),
-        navigatorPlatform.isolatedCopy(),
-        isOnline,
-        contentSecurityPolicyResponseHeaders.isolatedCopy(),
-        shouldBypassMainWorldContentSecurityPolicy,
-        crossOriginEmbedderPolicy.isolatedCopy(),
-        timeOrigin,
-        referrerPolicy,
-        workerType,
-        credentials,
-        settingsValues.isolatedCopy(),
-        workerThreadMode,
-        sessionID,
-        crossThreadCopy(serviceWorkerData),
-        clientIdentifier,
-        advancedPrivacyProtections,
-        noiseInjectionHashSalt,
-        agentClusterID.isolatedCopy(),
-        networkLoadPolicy.isolatedCopy(),
-        isSecureContext,
-        hasUnpartitionedStorageAccess,
-        canBeCrossOriginIsolated,
-        documentIsolationPolicy.isolatedCopy()
-    };
-}
-
 struct WorkerThreadStartupData {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(WorkerThreadStartupData);
     WTF_MAKE_NONCOPYABLE(WorkerThreadStartupData);
@@ -108,16 +74,16 @@ public:
 };
 
 WorkerThreadStartupData::WorkerThreadStartupData(const WorkerParameters& other, const ScriptBuffer& sourceCode, WorkerThreadStartMode startMode, const SecurityOrigin& topOrigin)
-    : params(other.isolatedCopy())
+    : params(other)
     , origin(SecurityOrigin::create(other.scriptURL)->isolatedCopy())
-    , sourceCode(sourceCode.isolatedCopy())
+    , sourceCode(sourceCode)
     , startMode(startMode)
     , topOrigin(topOrigin.isolatedCopy())
 {
 }
 
 WorkerThread::WorkerThread(const WorkerParameters& params, const ScriptBuffer& sourceCode, WorkerLoaderProxy& workerLoaderProxy, WorkerDebuggerProxy& workerDebuggerProxy, WorkerReportingProxy& workerReportingProxy, WorkerBadgeProxy& badgeProxy, WorkerThreadStartMode startMode, const SecurityOrigin& topOrigin, IDBClient::IDBConnectionProxy* connectionProxy, SocketProvider* socketProvider, JSC::RuntimeFlags runtimeFlags)
-    : WorkerOrWorkletThread(params.inspectorIdentifier.isolatedCopy(), params.workerThreadMode)
+    : WorkerOrWorkletThread(params.inspectorIdentifier, params.workerThreadMode)
     , m_workerLoaderProxy(&workerLoaderProxy)
     , m_workerDebuggerProxy(&workerDebuggerProxy)
     , m_workerReportingProxy(&workerReportingProxy)

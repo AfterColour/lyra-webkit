@@ -30,6 +30,7 @@
 #if ENABLE(WEBASSEMBLY_OMGJIT)
 
 #include "AirCode.h"
+#include "AirGenerationContext.h"
 #include "AllowMacroScratchRegisterUsageIf.h"
 #include "B3AbstractHeapRepository.h"
 #include "B3BasicBlockInlines.h"
@@ -210,6 +211,7 @@ public:
     using WasmConstRefValue = Const64Value;
 
     static constexpr bool shouldFuseBranchCompare = false;
+    static constexpr bool allowsInPlaceStackUpdate = false;
     NODELETE static constexpr bool tierSupportsSIMD() { return true; }
     static constexpr bool validateFunctionBodySize = true;
 
@@ -300,7 +302,7 @@ public:
 
         NODELETE BlockType blockType() const { return controlBlockType; }
 
-        NODELETE const BlockSignature& signature() const { return m_signature; }
+        NODELETE const BlockSignature& signature() const LIFETIME_BOUND { return m_signature; }
 
         bool hasNonVoidresult() const { return m_signature.returnCount() > 0; }
 
@@ -429,7 +431,7 @@ public:
 
     static_assert(std::is_same_v<ResultList, FunctionParser<OMGIRGenerator>::ResultList>);
 
-    typedef String ErrorType;
+    typedef RefPtr<StringImpl> ErrorType;
     typedef std::unexpected<ErrorType> UnexpectedResult;
     typedef std::expected<std::unique_ptr<InternalFunction>, ErrorType> Result;
     typedef std::expected<void, ErrorType> PartialResult;
@@ -442,7 +444,7 @@ public:
     [[nodiscard]] NEVER_INLINE UnexpectedResult fail(Args... args) const
     {
         using namespace FailureHelper; // See ADL comment in WasmParser.h.
-        return UnexpectedResult(makeString("WebAssembly.Module failed compiling: "_s, makeString(args)...));
+        return UnexpectedResult(makeString("WebAssembly.Module failed compiling: "_s, makeString(args)...).releaseImpl());
     }
 #define WASM_COMPILE_FAIL_IF(condition, ...) do { \
         if (condition) [[unlikely]]                  \
@@ -473,7 +475,7 @@ public:
         return cell;
     }
 
-    NODELETE Value* pointerOfWasmRef(Value* ref)
+    NODELETE Value* pointerOfWasmRef(Value* ref LIFETIME_BOUND)
     {
         return ref;
     }
@@ -889,6 +891,7 @@ public:
 
     void dump(const ControlStack&, const Stack* expressionStack);
     NODELETE void setParser(FunctionParser<OMGIRGenerator>* parser) { m_parser = parser; };
+    NODELETE bool needsPerOpcodeHooks() const { return false; }
     ALWAYS_INLINE void willParseOpcode() { }
     ALWAYS_INLINE void willParseExtendedOpcode() { }
     ALWAYS_INLINE void didParseOpcode() { }
@@ -1397,7 +1400,7 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         }
     }
 
-    lazyInitialize(m_prologueGenerator, createSharedTask<B3::Air::PrologueGeneratorFunction>([=, this](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext& context) {
+    lazyInitialize(m_prologueGenerator, createSharedTask<B3::Air::PrologueGeneratorFunction>([=, this](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext& generationContext) {
         RELEASE_ASSERT(m_callee);
         AllowMacroScratchRegisterUsage allowScratch(jit);
 
@@ -1408,48 +1411,38 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
             });
         }
 
-        code.emitDefaultPrologue(jit, context);
+        jit.emitFunctionPrologue();
+
         GPRReg scratchGPR = wasmCallingConvention().prologueScratchGPRs[0];
         jit.move(CCallHelpers::TrustedImmPtr(CalleeBits::boxNativeCallee(m_callee)), scratchGPR);
         static_assert(CallFrameSlot::codeBlock + 1 == CallFrameSlot::callee);
         jit.storePairPtr(GPRInfo::wasmContextInstancePointer, scratchGPR, GPRInfo::callFrameRegister, CCallHelpers::TrustedImm32(CallFrameSlot::codeBlock * sizeof(Register)));
-    }));
-    {
-        B3::PatchpointValue* stackOverflowCheck = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, Void, Origin());
-        stackOverflowCheck->appendSomeRegister(instanceValue());
-        stackOverflowCheck->appendSomeRegister(framePointer());
-        stackOverflowCheck->clobber(RegisterSet::macroClobberedGPRs());
-        stackOverflowCheck->numGPScratchRegisters = 0;
-        stackOverflowCheck->setGenerator([=, this] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
-            ASSERT(m_proc.frameSize() == params.proc().frameSize());
-            int32_t checkSize = 0;
-            bool needsOverflowCheck = false;
-            computeStackCheckSize(needsOverflowCheck, checkSize);
-            ASSERT(checkSize || !needsOverflowCheck);
 
-            // This allows leaf functions to not do stack checks if their frame size is within
-            // certain limits since their caller would have already done the check.
-            if (needsOverflowCheck) {
-                AllowMacroScratchRegisterUsage allowScratch(jit);
-                GPRReg contextInstance = params[0].gpr();
-                GPRReg fp = params[1].gpr();
-                if (m_compilationMode == CompilationMode::OMGForOSREntryMode)
-                    jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp).linkThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(crashDueToOMGStackOverflowGenerator).code()), &jit);
-                else {
-                    auto failure = jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp);
-                    params.addLatePath(
-                        [=](CCallHelpers& jit) {
-                            failure.link(jit);
-                            int32_t stackSpace = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(RegisterSet::calleeSaveRegisters().numberOfSetRegisters() * sizeof(Register));
-                            ASSERT(static_cast<unsigned>(stackSpace) < Options::softReservedZoneSize());
-                            jit.addPtr(CCallHelpers::TrustedImm32(-stackSpace), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
-                            jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(ExceptionType::StackOverflow)), GPRInfo::argumentGPR1);
-                            jit.nearCallThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(throwExceptionFromOMGThunkGenerator).code()));
-                        });
-                }
-            }
-        });
-    }
+        ASSERT(m_proc.frameSize() == code.frameSize());
+        int32_t checkSize = 0;
+        bool needsOverflowCheck = false;
+        computeStackCheckSize(needsOverflowCheck, checkSize);
+        ASSERT(checkSize || !needsOverflowCheck);
+
+        // This allows leaf functions to not do stack checks if their frame size is within
+        // certain limits since their caller would have already done the check.
+        if (needsOverflowCheck) {
+            // As in FTL, check before writing anything below FP.
+            auto failure = jit.checkWasmStackOverflow(GPRInfo::wasmContextInstancePointer, CCallHelpers::TrustedImm32(checkSize), GPRInfo::callFrameRegister);
+            auto thunkGenerator = m_compilationMode == CompilationMode::OMGForOSREntryMode ? crashDueToOMGStackOverflowGenerator : throwStackOverflowFromWasmPrologueThunkGenerator;
+            CodeLocationLabel<JITThunkPtrTag> thunk(Thunks::singleton().stub(thunkGenerator).code());
+            // Wasm calls are performance sensitive. Jump to the stack overflow thunk in a late
+            // path, so that the failure jump as part the call is always a near jump.
+            generationContext.addLatePath(Origin(), [=](CCallHelpers& jit) {
+                failure.link(&jit);
+                jit.jumpThunk(thunk);
+            });
+        }
+
+        if (code.frameSize())
+            jit.subPtr(CCallHelpers::TrustedImm32(code.frameSize()), MacroAssembler::stackPointerRegister);
+        jit.emitSave(code.calleeSaveRegisterAtOffsetList());
+    }));
 
     if (m_compilationMode == CompilationMode::OMGForOSREntryMode)
         m_currentBlock = m_proc.addBlock();
@@ -6441,6 +6434,7 @@ InliningNode* OMGIRGenerator::canInline(FunctionSpaceIndex functionIndexSpace, u
     if (result->depth() > 1 && !StackCheck(Thread::currentSingleton().stack(), StackBounds::DefaultReservedZone * 2).isSafeToRecurse())
         return nullptr;
 
+    ASSERT(!result->callee().isLazy());
     return result;
 }
 
@@ -7086,16 +7080,11 @@ auto OMGIRGenerator::origin() -> Origin
 
 static bool shouldDumpIRFor(uint32_t functionIndex)
 {
-    static LazyNeverDestroyed<FunctionAllowlist> dumpAllowlist;
-    static std::once_flag initializeAllowlistFlag;
-    std::call_once(initializeAllowlistFlag, [] {
-        const char8_t* functionAllowlistFile = Options::wasmOMGFunctionsToDump();
-        dumpAllowlist.construct(functionAllowlistFile);
-    });
+    static NeverDestroyed<FunctionAllowlist> dumpAllowlist(Options::wasmOMGFunctionsToDump());
     return dumpAllowlist->shouldDumpWasmFunction(functionIndex);
 }
 
-std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(CompilationContext& compilationContext, IPIntCallee& profiledCallee, OptimizingJITCallee& callee, const FunctionData& function, const RTT& signature, Vector<UnlinkedWasmToWasmCall>& unlinkedWasmToWasmCalls, Module& module, CalleeGroup& calleeGroup, const ModuleInformation& info, MemoryMode mode, CompilationMode compilationMode, FunctionCodeIndex functionIndex, uint32_t loopIndexForOSREntry)
+std::expected<std::unique_ptr<InternalFunction>, RefPtr<StringImpl>> parseAndCompileOMG(CompilationContext& compilationContext, IPIntCallee& profiledCallee, OptimizingJITCallee& callee, const FunctionData& function, const RTT& signature, Vector<UnlinkedWasmToWasmCall>& unlinkedWasmToWasmCalls, Module& module, CalleeGroup& calleeGroup, const ModuleInformation& info, MemoryMode mode, CompilationMode compilationMode, FunctionCodeIndex functionIndex, uint32_t loopIndexForOSREntry)
 {
     CompilerTimingScope totalScope("B3"_s, "Total OMG compilation"_s);
 
@@ -7108,7 +7097,7 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
         ionGraphFunction = JSON::Object::create();
         auto passes = JSON::Array::create();
         ionGraphPasses = passes.get();
-        ionGraphFunction->setString("name"_s, callee.nameWithHash());
+        ionGraphFunction->setString("name"_s, callee.nameWithHash().get());
         ionGraphFunction->setString("tier"_s, "OMG"_s);
         ionGraphFunction->setBoolean("osr"_s, compilationMode == CompilationMode::OMGForOSREntryMode);
         ionGraphFunction->setArray("passes"_s, WTF::move(passes));

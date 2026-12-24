@@ -52,17 +52,17 @@ class IndexAccessExpression;
 class ShaderModule : public AST::DiagnosticContainer {
     WTF_MAKE_TZONE_ALLOCATED(ShaderModule);
 public:
-    explicit ShaderModule(const String& source)
+    explicit ShaderModule(StringImpl* source)
         : ShaderModule(source, { })
     { }
     
-    ShaderModule(const String& source, const Configuration& configuration)
+    ShaderModule(StringImpl* source, const Configuration& configuration)
         : m_source(source)
         , m_configuration(configuration)
     {
     }
 
-    const String& source() const LIFETIME_BOUND { return m_source; }
+    StringImpl* source() const LIFETIME_BOUND { return m_source.get(); }
     const Configuration& configuration() const LIFETIME_BOUND { return m_configuration; }
     AST::Declaration::List& declarations() LIFETIME_BOUND { return m_declarations; }
     const AST::Declaration::List& declarations() const LIFETIME_BOUND { return m_declarations; }
@@ -195,6 +195,17 @@ public:
         auto it = m_boundBufferViewsForIndexAccess.find(access);
         return it == m_boundBufferViewsForIndexAccess.end() ? nullptr : &it->value;
     }
+    void moveBoundBufferViewForIndexAccess(const AST::IndexAccessExpression* from, const AST::IndexAccessExpression* to)
+    {
+        if (from == to)
+            return;
+        auto it = m_boundBufferViewsForIndexAccess.find(from);
+        if (it == m_boundBufferViewsForIndexAccess.end())
+            return;
+        auto binding = WTF::move(it->value);
+        m_boundBufferViewsForIndexAccess.remove(it);
+        m_boundBufferViewsForIndexAccess.set(to, WTF::move(binding));
+    }
 
     void addBoundBufferViewForCall(const AST::CallExpression* call, BufferViewBoundsBinding&& binding)
     {
@@ -205,6 +216,17 @@ public:
         auto it = m_boundBufferViewsForCall.find(call);
         return it == m_boundBufferViewsForCall.end() ? nullptr : &it->value;
     }
+    void moveBoundBufferViewsForCall(const AST::CallExpression* from, const AST::CallExpression* to)
+    {
+        if (from == to)
+            return;
+        auto it = m_boundBufferViewsForCall.find(from);
+        if (it == m_boundBufferViewsForCall.end())
+            return;
+        auto bindings = WTF::move(it->value);
+        m_boundBufferViewsForCall.remove(it);
+        m_boundBufferViewsForCall.set(to, WTF::move(bindings));
+    }
 
     void setBufferViewBoundsSizeExpr(const AST::Expression* sizeExpr, const AST::CallExpression* bufferViewCall)
     {
@@ -213,6 +235,17 @@ public:
     const AST::CallExpression* bufferViewForBoundsSizeExpr(const AST::Expression* sizeExpr) const
     {
         return m_bufferViewBoundsSizeExprs.get(sizeExpr);
+    }
+    void moveBufferViewBoundsSizeExpr(const AST::Expression* from, const AST::Expression* to)
+    {
+        if (from == to)
+            return;
+        auto it = m_bufferViewBoundsSizeExprs.find(from);
+        if (it == m_bufferViewBoundsSizeExprs.end())
+            return;
+        auto* bufferViewCall = it->value;
+        m_bufferViewBoundsSizeExprs.remove(it);
+        m_bufferViewBoundsSizeExprs.set(to, bufferViewCall);
     }
 
     struct BufferViewCheck {
@@ -384,7 +417,7 @@ public:
     {
         auto& vector = const_cast<Vector<T, size>&>(constVector);
         if (m_activeCompilationScopes) {
-            auto entry = vector[position];
+            auto entry = copy(vector[position]);
             m_replacements.append([&vector, position, entry] mutable {
                 vector.insert(position, entry);
             });
@@ -436,9 +469,9 @@ public:
     {
         m_pipelineOverrideIds.add(idValue);
     }
-    bool hasFeature(const String& featureName) const { return m_configuration.supportedFeatures.contains(featureName); }
+    bool hasFeature(StringImpl* featureName) const { return m_configuration.supportedFeatures.contains(featureName); }
 
-    using OverrideValidator = Function<std::optional<Error>(const HashMap<String, ConstantValue>&)>;
+    using OverrideValidator = Function<std::optional<Error>(const HashMap<RefPtr<StringImpl>, ConstantValue>&)>;
 
     template<typename Validator>
     void addOverrideValidation(Validator&& validator)
@@ -456,19 +489,19 @@ public:
         m_overrideValidations.shrink(size);
     }
 
-    std::optional<Error> validateOverrides(const PrepareResult&, HashMap<String, ConstantValue>&);
+    std::optional<Error> validateOverrides(const PrepareResult&, HashMap<RefPtr<StringImpl>, ConstantValue>&);
 
-    const OverloadedDeclaration* lookupOverload(const String&) const;
+    const OverloadedDeclaration* lookupOverload(StringImpl*) const;
     const Vector<OverloadCandidate>& overloadCandidates(const OverloadedDeclaration&) const;
 
     void addOverride(AST::Variable& variable) { m_overrides.append(&variable); }
-    bool containsOverride(const String& key) const;
+    bool containsOverride(StringImpl* key) const;
 
-    Result<ConstantValue> ensureOverrideValue(const AST::Expression&, const HashMap<String, ConstantValue>&) const;
+    Result<ConstantValue> ensureOverrideValue(const AST::Expression&, const HashMap<RefPtr<StringImpl>, ConstantValue>&) const;
     size_t memoryFootprint() const;
 
 private:
-    String m_source;
+    RefPtr<StringImpl> m_source;
     bool m_usesExternalTextures { false };
     bool m_usesPackArray { false };
     bool m_usesUnpackArray { false };

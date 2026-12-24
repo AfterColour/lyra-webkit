@@ -492,7 +492,7 @@ static std::wstring wideString(const String& string)
 String resolveAndCreateReadWriteDirectoryForSandboxExtension(StringView path)
 {
     String directory = path.toString();
-    if (directory.isEmpty() || !FileSystem::makeAllDirectories(directory))
+    if (directory.isEmpty() || !FileSystem::makeAllDirectories(directory.impl()))
         return directory;
     if (shouldSandbox(ProcessLauncher::ProcessType::Network) && !openFolderToNetworkProcess(wideString(directory).c_str()))
         LOG_ERROR("Cannot open %s to the network process (error %lu)", directory.utf8().data(), ::GetLastError());

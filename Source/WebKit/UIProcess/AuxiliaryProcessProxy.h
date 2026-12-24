@@ -200,6 +200,8 @@ public:
     // move handles into or out of it and cannot open it itself.
     WTF::Win32Handle processHandleForMovingHandles() const;
 #endif
+    // Use in termination reports, since `terminate()` clears `processID()`.
+    ProcessID lastProcessID() const { return processID() ?: m_terminatedProcessID; }
 
     bool canSendMessage() const { return state() != State::Terminated;}
     bool sendMessage(UniqueRef<IPC::Encoder>&&, OptionSet<IPC::SendOption>, std::optional<IPC::Connection::AsyncReplyHandler> = std::nullopt, ShouldStartProcessThrottlerActivity = ShouldStartProcessThrottlerActivity::Yes);
@@ -213,6 +215,7 @@ public:
     WebCore::ProcessIdentifier coreProcessIdentifier() const { return m_processIdentifier; }
 
     void setProcessSuppressionEnabled(bool);
+    void setSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure);
     bool platformIsBeingDebugged() const;
 
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
@@ -245,7 +248,7 @@ public:
     LaunchGrant* launchGrant() const;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     ExtensionCapabilityGrantMap& extensionCapabilityGrants() LIFETIME_BOUND { return m_extensionCapabilityGrants; }
 #endif
 
@@ -375,6 +378,7 @@ private:
     bool m_alwaysRunsAtBackgroundPriority { false };
     bool m_didBeginResponsivenessChecks { false };
     bool m_isSuspended { false };
+    ProcessID m_terminatedProcessID { 0 };
     const WebCore::ProcessIdentifier m_processIdentifier { WebCore::Process::generateIdentifier() };
     std::optional<UseLazyStop> m_delayedResponsivenessCheck;
     MonotonicTime m_processStart;
@@ -387,7 +391,7 @@ private:
     bool m_isJetsamBoostEnabled { true };
 #endif
 #endif
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     ExtensionCapabilityGrantMap m_extensionCapabilityGrants;
 #endif
     String m_environmentIdentifier;

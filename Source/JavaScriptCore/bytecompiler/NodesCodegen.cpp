@@ -169,7 +169,7 @@ RefPtr<RegisterID> RegExpNode::emitBytecode(BytecodeGenerator& generator, Regist
 
     auto flags = Yarr::parseFlags(StringView { m_flags });
     ASSERT(flags);
-    RegExp* regExp = RegExp::create(generator.vm(), String { m_pattern }, flags.value());
+    RegExp* regExp = RegExp::create(generator.vm(), protect(m_pattern), flags.value());
     if (regExp->isValid()) {
         regExp->setIsComingFromLiteral();
         return generator.emitNewRegExp(generator.finalDestination(dst), regExp);
@@ -612,9 +612,9 @@ ArgumentListNode* ArrayNode::toArgumentList(ParserArena& parserArena, int startP
     ArgumentListNode* tail = nullptr;
     auto append = [&](ExpressionNode* value) {
         if (tail)
-            tail = new (parserArena) ArgumentListNode(location, tail, value);
+            tail = parserArena.makeNode<ArgumentListNode>(location, tail, value);
         else
-            head = tail = new (parserArena) ArgumentListNode(location, value);
+            head = tail = parserArena.makeNode<ArgumentListNode>(location, value);
     };
     if (m_constantElements) {
         m_constantElements->forEach([&](JSValue value, SourceCodeRepresentation representation) {
@@ -1519,11 +1519,15 @@ RefPtr<RegisterID> FunctionCallResolveNode::emitBytecode(BytecodeGenerator& gene
         expectedFunction = NoExpectedFunction;
     } else {
         generator.emitExpressionInfo(newDivot, divotStart(), newDivot);
-        generator.move(
-            callArguments.thisRegister(),
-            generator.emitResolveScope(callArguments.thisRegister(), var));
-        generator.emitGetFromScope(func.get(), callArguments.thisRegister(), var, ThrowIfNotFound);
+        RefPtr<RegisterID> scope = generator.emitResolveScope(callArguments.thisRegister(), var);
+        generator.emitGetFromScope(func.get(), scope.get(), var, ThrowIfNotFound);
         generator.emitTDZCheckIfNecessary(var, func.get(), nullptr);
+        if (var.isResolved() || !generator.mayBeInsideWithScope())
+            generator.emitLoad(callArguments.thisRegister(), jsUndefined());
+        else {
+            ASSERT(scope == callArguments.thisRegister());
+            generator.emitToThis(callArguments.thisRegister(), ECMAMode::strict());
+        }
     }
 
     RefPtr<RegisterID> returnValue = generator.finalDestination(dst, func.get());
@@ -3524,6 +3528,7 @@ RefPtr<RegisterID> InNode::emitBytecode(BytecodeGenerator& generator, RegisterID
 {
     if (m_expr1->isPrivateIdentifier()) {
         RefPtr<RegisterID> base = generator.emitNode(m_expr2);
+        generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
 
         auto* uid = static_cast<PrivateIdentifierNode*>(m_expr1)->ident();
         auto privateTraits = generator.getPrivateTraits(uid);
@@ -4108,12 +4113,12 @@ RefPtr<RegisterID> ReadModifyDotNode::emitBytecode(BytecodeGenerator& generator,
     RefPtr<RegisterID> thisValue;
     RefPtr<RegisterID> value = emitGetPropertyValue(generator, generator.tempDestination(dst), base.get(), thisValue);
 
-    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, generator.finalDestination(dst, value.get()), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
+    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, value.get(), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
 
     generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
-    RefPtr<RegisterID> ret = emitPutProperty(generator, base.get(), updatedValue.get(), thisValue);
+    emitPutProperty(generator, base.get(), updatedValue.get(), thisValue);
     generator.emitProfileType(updatedValue.get(), divotStart(), divotEnd());
-    return ret;
+    return generator.move(dst, updatedValue.get());
 }
 
 // ------------------------------ ShortCircuitReadModifyDotNode -----------------------------------
@@ -4212,7 +4217,7 @@ RefPtr<RegisterID> ReadModifyBracketNode::emitBytecode(BytecodeGenerator& genera
         value = generator.emitGetByVal(generator.tempDestination(dst), base.get(), thisValue.get(), property.get());
     } else
         value = generator.emitGetByVal(generator.tempDestination(dst), base.get(), property.get());
-    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, generator.finalDestination(dst, value.get()), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
+    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, value.get(), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
 
     generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
     if (m_base->isSuperNode())
@@ -4221,7 +4226,7 @@ RefPtr<RegisterID> ReadModifyBracketNode::emitBytecode(BytecodeGenerator& genera
         generator.emitPutByVal(base.get(), property.get(), updatedValue.get());
     generator.emitProfileType(updatedValue.get(), divotStart(), divotEnd());
 
-    return updatedValue;
+    return generator.move(dst, updatedValue.get());
 }
 
 // ------------------------------ ShortCircuitReadModifyBracketNode -----------------------------------
@@ -5167,11 +5172,6 @@ void TryNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
     if (!m_catchBlock && m_finallyBlock)
         finallyTryData = tryData;
 
-    unsigned localScopeCountBeforeTryBlock = generator.localScopeCount();
-    auto scopeRegisterMayBeClobbered = [&]() {
-        return generator.localScopeCount() > localScopeCountBeforeTryBlock;
-    };
-
     if (tryCatchDst == generator.ignoredResult())
         generator.emitNodeInIgnoreResultPosition(m_tryBlock);
     else
@@ -5189,12 +5189,9 @@ void TryNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 
     if (m_catchBlock) {
         // Uncaught exception path: the catch block.
-        generator.emitLabel(*catchLabel);
         RefPtr<RegisterID> thrownValueRegister = generator.newTemporary();
         RegisterID* completionTypeRegister = m_finallyBlock ? finallyContext->completionTypeRegister() : nullptr;
-        generator.emitOutOfLineCatchHandler(thrownValueRegister.get(), completionTypeRegister, tryData);
-        if (scopeRegisterMayBeClobbered())
-            generator.restoreScopeRegister();
+        generator.emitCatchHandlerEntry(*catchLabel, thrownValueRegister.get(), completionTypeRegister, tryData);
 
         if (m_finallyBlock) {
             // If the catch block throws an exception and we have a finally block, then the finally
@@ -5235,13 +5232,7 @@ void TryNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
     if (m_finallyBlock) {
         generator.popFinallyControlFlowScope();
 
-        // Entry to the finally block for CompletionType::Throw to be generated later.
-        generator.emitOutOfLineFinallyHandler(finallyContext->completionValueRegister(), finallyContext->completionTypeRegister(), finallyTryData);
-
-        // Entry to the finally block for CompletionTypes other than Throw.
-        generator.emitLabel(*finallyLabel);
-        if (scopeRegisterMayBeClobbered())
-            generator.restoreScopeRegister();
+        generator.emitFinallyHandlerEntry(finallyContext.value(), finallyTryData);
 
         int finallyStartOffset = m_catchBlock ? m_catchBlock->endOffset() + 1 : m_tryBlock->endOffset() + 1;
         
@@ -5451,8 +5442,7 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
             generator.popTry(tryData, tryEndLabel.get());
 
             // Catch handler. Runtime populates completionValueRegister with the thrown value.
-            generator.emitLabel(catchLabel.get());
-            generator.emitOutOfLineCatchHandler(finallyContext.completionValueRegister(), nullptr, tryData);
+            generator.emitCatchHandlerEntry(catchLabel.get(), finallyContext.completionValueRegister(), nullptr, tryData);
             generator.emitLoad(finallyContext.completionTypeRegister(), CompletionType::Throw);
 
             generator.popFinallyControlFlowScope();
@@ -5572,9 +5562,8 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
         generator.popTry(tryData, tryEndLabel.get());
 
         {
-            generator.emitLabel(catchLabel.get());
             RefPtr<RegisterID> thrownValue = generator.newTemporary();
-            generator.emitOutOfLineCatchHandler(thrownValue.get(), nullptr, tryData);
+            generator.emitCatchHandlerEntry(catchLabel.get(), thrownValue.get(), nullptr, tryData);
 
             RefPtr<RegisterID> rejectPromise = generator.moveLinkTimeConstant(nullptr, LinkTimeConstant::rejectPromiseWithFirstResolvingFunctionCallCheck);
             CallArguments rejectArgs(generator, nullptr, 2);

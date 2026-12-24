@@ -26,11 +26,9 @@
 #import "config.h"
 #import "XPCEndpointMessages.h"
 
-#import "GPUConnectionToWebProcess.h"
-#import "GPUProcess.h"
+#import "AuxiliaryProcess.h"
 #import "LaunchServicesDatabaseManager.h"
 #import "LaunchServicesDatabaseXPCConstants.h"
-#import "VideoReceiverEndpointManager.h"
 #import "VideoReceiverEndpointMessage.h"
 #import "XPCEndpoint.h"
 #import <wtf/RunLoop.h>
@@ -50,18 +48,13 @@ static void handleLaunchServiceDatabaseMessage(xpc_object_t message)
 }
 #endif
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
 static void handleVideoReceiverEndpointMessage(xpc_object_t message)
 {
     RELEASE_ASSERT(isMainRunLoop());
     RELEASE_ASSERT(isInGPUProcess());
 
-    auto endpointMessage = VideoReceiverEndpointMessage::decode(message);
-    if (!endpointMessage.processIdentifier())
-        return;
-
-    if (RefPtr webProcessConnection = GPUProcess::singleton().webProcessConnection(*endpointMessage.processIdentifier()))
-        webProcessConnection->videoReceiverEndpointManager().handleVideoReceiverEndpointMessage(endpointMessage);
+    AuxiliaryProcess::singleton().handleXPCEndpointMessage(message, VideoReceiverEndpointMessage::messageName());
 }
 
 static void handleVideoReceiverSwapEndpointsMessage(xpc_object_t message)
@@ -69,12 +62,7 @@ static void handleVideoReceiverSwapEndpointsMessage(xpc_object_t message)
     RELEASE_ASSERT(isMainRunLoop());
     RELEASE_ASSERT(isInGPUProcess());
 
-    auto endpointMessage = VideoReceiverSwapEndpointsMessage::decode(message);
-    if (!endpointMessage.processIdentifier())
-        return;
-
-    if (RefPtr webProcessConnection = GPUProcess::singleton().webProcessConnection(*endpointMessage.processIdentifier()))
-        webProcessConnection->videoReceiverEndpointManager().handleVideoReceiverSwapEndpointsMessage(endpointMessage);
+    AuxiliaryProcess::singleton().handleXPCEndpointMessage(message, VideoReceiverSwapEndpointsMessage::messageName());
 }
 #endif
 
@@ -90,7 +78,7 @@ void handleXPCEndpointMessage(xpc_object_t message, const String& messageName)
     }
 #endif
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (messageName == VideoReceiverEndpointMessage::messageName()) {
         RunLoop::mainSingleton().dispatch([message = OSObjectPtr(message)] {
             handleVideoReceiverEndpointMessage(message.get());

@@ -29,6 +29,7 @@
 #if ENABLE(GPU_PROCESS) && ENABLE(WEBGL)
 
 #include "GPUConnectionToWebProcess.h"
+#include "ImageBufferShareableBitmapBackend.h"
 #include "Logging.h"
 #include "RemoteGraphicsContextGLInitializationState.h"
 #include "RemoteGraphicsContextGLMessages.h"
@@ -36,6 +37,7 @@
 #include "RemoteSharedResourceCache.h"
 #include "StreamConnectionWorkQueue.h"
 #include <WebCore/GraphicsContext.h>
+#include <WebCore/ImageBuffer.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/NotImplemented.h>
 #include <WebCore/TypedArrayPixelBuffer.h>
@@ -76,21 +78,20 @@ IPC::StreamConnectionWorkQueue& remoteGraphicsContextGLStreamWorkQueueSingleton(
 }
 
 #if !PLATFORM(COCOA) && !USE(GRAPHICS_LAYER_WC) && !USE(GBM)
-Ref<RemoteGraphicsContextGL> RemoteGraphicsContextGL::create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, GraphicsContextGLAttributes&& attributes, RemoteGraphicsContextGLIdentifier graphicsContextGLIdentifier, RemoteRenderingBackend& renderingBackend, Ref<IPC::StreamServerConnection>&& streamConnection)
+Ref<RemoteGraphicsContextGL> RemoteGraphicsContextGL::create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, GraphicsContextGLAttributes&& attributes, RemoteGraphicsContextGLIdentifier graphicsContextGLIdentifier, Ref<IPC::StreamServerConnection>&& streamConnection)
 {
     ASSERT_NOT_REACHED();
-    auto instance = adoptRef(*new RemoteGraphicsContextGL(gpuConnectionToWebProcess, graphicsContextGLIdentifier, renderingBackend, WTF::move(streamConnection)));
+    Ref instance = adoptRef(*new RemoteGraphicsContextGL(gpuConnectionToWebProcess, graphicsContextGLIdentifier, WTF::move(streamConnection)));
     instance->initialize(WTF::move(attributes));
     return instance;
 }
 #endif
 
-RemoteGraphicsContextGL::RemoteGraphicsContextGL(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGraphicsContextGLIdentifier identifier, RemoteRenderingBackend& renderingBackend, Ref<IPC::StreamServerConnection>&& streamConnection)
+RemoteGraphicsContextGL::RemoteGraphicsContextGL(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGraphicsContextGLIdentifier identifier, Ref<IPC::StreamServerConnection>&& streamConnection)
     : m_gpuConnectionToWebProcess(gpuConnectionToWebProcess)
     , m_workQueue(remoteGraphicsContextGLStreamWorkQueueSingleton())
     , m_connection(WTF::move(streamConnection))
     , m_identifier(identifier)
-    , m_renderingBackend(renderingBackend)
     , m_sharedResourceCache(gpuConnectionToWebProcess.sharedResourceCache())
 #if ENABLE(VIDEO)
     , m_videoFrameObjectHeap(gpuConnectionToWebProcess.videoFrameObjectHeap())
@@ -269,20 +270,31 @@ void RemoteGraphicsContextGL::ensureExtensionEnabled(GCGLExtension extension)
 void RemoteGraphicsContextGL::copyNativeImage(WebCore::GraphicsContextGL::SurfaceBuffer buffer, RemoteNativeImageReference nativeImageReference)
 {
     assertIsCurrent(workQueue());
-    RefPtr image = protect(m_context)->copyNativeImage(buffer);
+    Ref context = *m_context;
+    RefPtr image = context->copyNativeImage(buffer);
+    if (!image) {
+        ImageBufferCreationContext creationContext;
+        creationContext.resourceOwner = m_sharedResourceCache->resourceOwner();
+        bool hasAlpha = context->contextAttributes().alpha;
+        RefPtr imageBuffer = ImageBuffer::create<ImageBufferShareableBitmapBackend>(context->getInternalFramebufferSize().expandedTo({ 1, 1 }), 1, context->drawingBufferColorSpace(), { hasAlpha ? PixelFormat::BGRA8 : PixelFormat::BGRX8 }, RenderingPurpose::Unspecified, creationContext);
+        if (imageBuffer && !hasAlpha)
+            imageBuffer->context().fillRect({ { }, imageBuffer->logicalSize() }, Color::black);
+        image = ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer));
+    }
     // FIXME: Handle OOM.
     MESSAGE_CHECK(image);
     bool success = m_sharedResourceCache->addNativeImage(nativeImageReference, image.releaseNonNull());
     MESSAGE_CHECK(success);
 }
 
-#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
-void RemoteGraphicsContextGL::surfaceBufferToVideoFrame(WebCore::GraphicsContextGL::SurfaceBuffer buffer, WebKit::RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<WebKit::RemoteVideoFrameProxy::Properties>&&)>&& completionHandler)
+// FIXME: Enable this with GStreamer when GStreamer ports run media in the GPU process.
+#if (ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)) && !USE(GSTREAMER)
+void RemoteGraphicsContextGL::surfaceBufferToVideoFrame(WebCore::GraphicsContextGL::SurfaceBuffer buffer, WebKit::RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<WebKit::RemoteVideoFrameProxyProperties>&&)>&& completionHandler)
 {
     assertIsCurrent(workQueue());
-    std::optional<WebKit::RemoteVideoFrameProxy::Properties> result;
+    std::optional<WebKit::RemoteVideoFrameProxyProperties> result;
     if (RefPtr videoFrame = protect(m_context)->surfaceBufferToVideoFrame(buffer)) {
-        result = RemoteVideoFrameProxy::properties(*videoFrame);
+        result = remoteVideoFrameProxyProperties(*videoFrame);
         m_videoFrameObjectHeap->add(reference, videoFrame.releaseNonNull());
     }
     completionHandler(WTF::move(result));

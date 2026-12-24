@@ -27,8 +27,29 @@
 
 #import "RemoteLayerTreeViews.h"
 #import <WebCore/Color.h>
+#import <wtf/Forward.h>
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+#import <WebCore/NodeIdentifier.h>
+
+namespace WebCore {
+struct PortalInteractionLayer;
+}
+
+namespace WebKit {
+using LayerHostingContextID = uint32_t;
+}
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+@interface WKPortalInteractionLayersView : UIView
+@property (nonatomic, readonly) BOOL hasInteractionLayers;
+- (void)setInteractionLayers:(const Vector<WebCore::PortalInteractionLayer>&)interactionLayers;
+- (void)setInteractionRegionContextsDidChangeHandler:(nullable void (^)(const Vector<std::pair<WebCore::NodeIdentifier, WebKit::LayerHostingContextID>>&))handler;
+@end
+#endif
 
 @interface WKPageHostedPortalView : WKCompositingView
 
@@ -36,6 +57,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL shouldDisablePortal;
 - (void)applyBackgroundColor:(std::optional<WebCore::Color>)backgroundColor;
 - (void)setPortalCrossing:(BOOL)enabled;
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+- (void)remoteModelViewGeometryDidChange;
+- (void)setInteractionLayers:(const Vector<WebCore::PortalInteractionLayer>&)interactionLayers;
+- (void)setInteractionRegionContextsDidChangeHandler:(void (^)(const Vector<std::pair<WebCore::NodeIdentifier, WebKit::LayerHostingContextID>>&))handler;
+#endif
 
 @end
 

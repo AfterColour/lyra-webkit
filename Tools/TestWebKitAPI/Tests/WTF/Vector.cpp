@@ -28,6 +28,7 @@
 #include "Helpers/Counters.h"
 #include "MoveOnly.h"
 #include <ranges>
+#include <string>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
@@ -231,7 +232,7 @@ TEST(WTF_Vector, IsolatedCopy)
     auto* data1 = vector1[0].impl();
     auto* data2 = vector1[1].impl();
 
-    auto vector2 = crossThreadCopy(vector1);
+    auto vector2 = crossThreadCopyIfNeeded(vector1);
 
     EXPECT_TRUE("s1"_s == vector2[0]);
     EXPECT_TRUE("s2"_s == vector2[1]);
@@ -240,7 +241,7 @@ TEST(WTF_Vector, IsolatedCopy)
     EXPECT_TRUE(data1 == vector2[0].impl());
     EXPECT_TRUE(data2 == vector2[1].impl());
 
-    auto vector3 = crossThreadCopy(WTF::move(vector1));
+    auto vector3 = crossThreadCopyIfNeeded(WTF::move(vector1));
     SUPPRESS_USE_AFTER_MOVE EXPECT_EQ(0U, vector1.size());
 
     EXPECT_TRUE("s1"_s == vector3[0]);
@@ -1360,6 +1361,77 @@ TEST(WTF_Vector, MapFromHashMap)
     EXPECT_TRUE(map.get("k2"_s).isNull());
     EXPECT_TRUE(map.get("k3"_s).isNull());
 
+}
+
+TEST(WTF_Vector, MapFromConstSource)
+{
+    const Vector<int> vector { 1, 2, 3 };
+    auto pointers = WTF::map(vector, [](auto& item) {
+        return &item;
+    });
+    static_assert(std::same_as<decltype(pointers), Vector<const int*>>);
+    EXPECT_EQ(3U, pointers.size());
+    EXPECT_EQ(&vector[0], pointers[0]);
+    EXPECT_EQ(&vector[1], pointers[1]);
+    EXPECT_EQ(&vector[2], pointers[2]);
+
+    HashMap<int, int> map { { 1, 10 }, { 2, 20 } };
+    auto keyPointers = WTF::map(std::as_const(map).keys(), [](auto&& key) {
+        return &key;
+    });
+    static_assert(std::same_as<decltype(keyPointers), Vector<const int*>>);
+    EXPECT_EQ(2U, keyPointers.size());
+
+    auto valuePointers = WTF::map(map.values(), [](auto&& value) {
+        return &value;
+    });
+    static_assert(std::same_as<decltype(valuePointers), Vector<int*>>);
+    for (auto* value : valuePointers)
+        *value += 1;
+    EXPECT_EQ(11, map.get(1));
+    EXPECT_EQ(21, map.get(2));
+}
+
+TEST(WTF_Vector, CompactMapFromConstSource)
+{
+    const Vector<int> vector { 1, 2, 3, 4 };
+    auto evenPointers = WTF::compactMap(vector, [](auto& item) {
+        return item % 2 ? std::nullopt : std::optional { &item };
+    });
+    static_assert(std::same_as<decltype(evenPointers), Vector<const int*>>);
+    EXPECT_EQ(2U, evenPointers.size());
+    EXPECT_EQ(&vector[1], evenPointers[0]);
+    EXPECT_EQ(&vector[3], evenPointers[1]);
+
+    HashMap<int, int> map { { 1, 10 }, { 2, 21 } };
+    auto evenValues = WTF::compactMap(std::as_const(map).values(), [](auto& value) {
+        return value % 2 ? std::nullopt : std::optional { value };
+    });
+    EXPECT_EQ(Vector<int>({ 10 }), evenValues);
+}
+
+TEST(WTF_Vector, FlatMapFromConstSource)
+{
+    const Vector<Vector<int>> vector {
+        { 1, 2 },
+        { 3 },
+    };
+    auto pointers = WTF::flatMap(vector, [](auto& inner) {
+        return WTF::map(inner, [](auto& item) {
+            return &item;
+        });
+    });
+    static_assert(std::same_as<decltype(pointers), Vector<const int*>>);
+    EXPECT_EQ(3U, pointers.size());
+    EXPECT_EQ(&vector[0][0], pointers[0]);
+    EXPECT_EQ(&vector[0][1], pointers[1]);
+    EXPECT_EQ(&vector[1][0], pointers[2]);
+
+    HashMap<int, Vector<int>> map { { 1, { 1, 2 } } };
+    auto flattened = WTF::flatMap(std::as_const(map).values(), [](auto& inner) {
+        return inner;
+    });
+    EXPECT_EQ(Vector<int>({ 1, 2 }), flattened);
 }
 
 std::optional<int> evenMultipliedByFive(int input)
@@ -2722,6 +2794,43 @@ TEST(WTF_Vector, InsertFillAliasingElementBeforePosition)
     EXPECT_EQ("a"_s, v[2]);
     EXPECT_EQ("a"_s, v[3]);
     EXPECT_EQ("c"_s, v[4]);
+}
+
+TEST(WTF_Vector, InsertAliasingElementAfterPosition)
+{
+    Vector<String> v = { "a"_s, "b"_s, "c"_s };
+    v.reserveCapacity(10);
+    v.insert(0, v[2]);
+    EXPECT_EQ(4U, v.size());
+    EXPECT_EQ("c"_s, v[0]);
+    EXPECT_EQ("a"_s, v[1]);
+    EXPECT_EQ("b"_s, v[2]);
+    EXPECT_EQ("c"_s, v[3]);
+}
+
+TEST(WTF_Vector, InsertAliasingElementAfterPositionWithReallocation)
+{
+    Vector<String> v = { "a"_s, "b"_s, "c"_s };
+    v.shrinkToFit();
+    ASSERT_EQ(v.size(), v.capacity());
+    v.insert(0, v.last());
+    EXPECT_EQ(4U, v.size());
+    EXPECT_EQ("c"_s, v[0]);
+    EXPECT_EQ("a"_s, v[1]);
+    EXPECT_EQ("b"_s, v[2]);
+    EXPECT_EQ("c"_s, v[3]);
+}
+
+TEST(WTF_Vector, InsertAliasingElementAtPosition)
+{
+    Vector<std::string> v = { "a", "b", "c" };
+    v.reserveCapacity(10);
+    v.insert(1, v[1]);
+    EXPECT_EQ(4U, v.size());
+    EXPECT_EQ("a", v[0]);
+    EXPECT_EQ("b", v[1]);
+    EXPECT_EQ("b", v[2]);
+    EXPECT_EQ("c", v[3]);
 }
 
 TEST(WTF_Vector, AppendVectorCopyTrivial)

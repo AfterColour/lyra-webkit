@@ -68,13 +68,13 @@ struct SelectorMatchingState;
 struct UnadjustedStyle;
 
 struct ResolutionContext {
-    const Style::ComputedStyle* parentStyle;
+    CheckedPtr<const Style::ComputedStyle> parentStyle;
     // For highlight pseudo-elements: the corresponding highlight pseudo-element style of the
     // originating element's parent. https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
-    const Style::ComputedStyle* parentHighlightStyle { nullptr };
-    const Style::ComputedStyle* parentBoxStyle { nullptr };
+    CheckedPtr<const Style::ComputedStyle> parentHighlightStyle { };
+    CheckedPtr<const Style::ComputedStyle> parentBoxStyle { };
     // This needs to be provided during style resolution when up-to-date document element style is not available via DOM.
-    const Style::ComputedStyle* documentElementStyle { nullptr };
+    CheckedPtr<const Style::ComputedStyle> documentElementStyle { };
     SelectorMatchingState* selectorMatchingState { nullptr };
     CheckedPtr<TreeResolutionState> treeResolutionState { };
 
@@ -133,9 +133,6 @@ public:
     };
     Vector<MatchedStyleRule> styleRulesForElement(const Element*, unsigned rulesToInclude = AllButEmptyCSSRules);
     Vector<MatchedStyleRule> pseudoStyleRulesForElement(const Element*, const std::optional<Style::PseudoElementRequest>&, unsigned rulesToInclude = AllButEmptyCSSRules);
-
-    bool hasSelectorForId(const AtomString&) const;
-    bool hasSelectorForAttribute(const Element&, const AtomString&) const;
 
     NODELETE bool hasViewportDependentMediaQueries() const;
     std::optional<DynamicMediaQueryEvaluationChanges> evaluateDynamicMediaQueries();

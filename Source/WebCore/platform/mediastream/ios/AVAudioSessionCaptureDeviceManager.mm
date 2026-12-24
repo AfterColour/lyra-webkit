@@ -215,11 +215,11 @@ bool AVAudioSessionCaptureDeviceManager::setPreferredAudioSessionDeviceIDs()
         }
     }
     {
-        RELEASE_LOG_INFO(WebRTC, "AVAudioSessionCaptureDeviceManager setting preferred input to '%{public}s'", makeUTF8CString(m_preferredMicrophoneID));
+        RELEASE_LOG_INFO(WebRTC, "AVAudioSessionCaptureDeviceManager setting preferred input to '%{public}s'", m_preferredMicrophoneID);
 
         NSError *error = nil;
         if (![[PAL::getAVAudioSessionClassSingleton() sharedInstance] setPreferredInput:preferredInputPort error:&error]) {
-            RELEASE_LOG_ERROR(WebRTC, "AVAudioSessionCaptureDeviceManager failed to set preferred input to '%{public}s' with error: %@", makeUTF8CString(m_preferredMicrophoneID), error.localizedDescription);
+            RELEASE_LOG_ERROR(WebRTC, "AVAudioSessionCaptureDeviceManager failed to set preferred input to '%{public}s' with error: %@", m_preferredMicrophoneID, error.localizedDescription);
             return false;
         }
     }
@@ -250,14 +250,14 @@ void AVAudioSessionCaptureDeviceManager::refreshAudioCaptureDevices()
     m_dispatchQueue->dispatchSync([&] {
         newAudioDevices = retrieveAudioSessionCaptureDevices();
     });
-    setAudioCaptureDevices(crossThreadCopy(WTF::move(newAudioDevices)));
+    setAudioCaptureDevices(WTF::move(newAudioDevices));
 }
 
 void AVAudioSessionCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void()>&& completion)
 {
     m_dispatchQueue->dispatch([this, completion = WTF::move(completion)] () mutable {
         auto newAudioDevices = retrieveAudioSessionCaptureDevices();
-        callOnWebThreadOrDispatchAsyncOnMainThread(makeBlockPtr([this, completion = WTF::move(completion), newAudioDevices = crossThreadCopy(WTF::move(newAudioDevices))] () mutable {
+        callOnWebThreadOrDispatchAsyncOnMainThread(makeBlockPtr([this, completion = WTF::move(completion), newAudioDevices = WTF::move(newAudioDevices)] mutable {
             setAudioCaptureDevices(WTF::move(newAudioDevices));
             completion();
         }).get());
@@ -270,7 +270,7 @@ Vector<AVAudioSessionCaptureDevice> AVAudioSessionCaptureDeviceManager::retrieve
     if (currentInput) {
         if (currentInput != m_lastDefaultMicrophone.get()) {
             auto device = AVAudioSessionCaptureDevice::createInput(currentInput, currentInput);
-            callOnWebThreadOrDispatchAsyncOnMainThread(makeBlockPtr([device = crossThreadCopy(WTF::move(device))] () mutable {
+            callOnWebThreadOrDispatchAsyncOnMainThread(makeBlockPtr([device = WTF::move(device)] mutable {
                 CoreAudioCaptureUnit::forEach([&device](auto& unit) {
                     unit.handleNewCurrentMicrophoneDevice(device);
                 });

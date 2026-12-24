@@ -148,17 +148,6 @@ static bool testingModeEnabled = false;
 
 void TextChecker::setTestingMode(bool enabled)
 {
-    if (enabled && !testingModeEnabled) {
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::ContinuousSpellCheckingEnabled) forKey:WebContinuousSpellCheckingEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::GrammarCheckingEnabled) forKey:WebGrammarCheckingEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::AutomaticSpellingCorrectionEnabled) forKey:WebAutomaticSpellingCorrectionEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::AutomaticQuoteSubstitutionEnabled) forKey:WebAutomaticQuoteSubstitutionEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::AutomaticDashSubstitutionEnabled) forKey:WebAutomaticDashSubstitutionEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::AutomaticLinkDetectionEnabled) forKey:WebAutomaticLinkDetectionEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::AutomaticTextReplacementEnabled) forKey:WebAutomaticTextReplacementEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:state().contains(TextCheckerState::SmartListsEnabled) forKey:WebSmartListsEnabled];
-        [[NSUserDefaults standardUserDefaults] setBool:isSmartInsertDeleteEnabled() forKey:WebSmartInsertDeleteEnabled];
-    }
     testingModeEnabled = enabled;
 }
 
@@ -583,13 +572,14 @@ static Vector<TextCheckingResult> convertExtendedCheckingResults(NSArray<NSTextC
     return results;
 }
 
-void TextChecker::requestExtendedCheckingOfString(Ref<TextCheckerCompletion>&& textCheckerCompletion, int32_t insertionPoint)
+void TextChecker::requestExtendedCheckingOfString(Ref<TextCheckerCompletion>&& textCheckerCompletionMoveIn, int32_t insertionPoint)
 {
+    Ref textCheckerCompletion = WTF::move(textCheckerCompletionMoveIn);
     RetainPtr textString = textCheckerCompletion->textCheckingRequestData().text().createNSString();
     NSRange range = NSMakeRange(0, textCheckerCompletion->textCheckingRequestData().text().length());
     [[NSSpellChecker sharedSpellChecker] requestGrammarCheckingOfString:textString.get() range:range language:nil options:@{ NSTextCheckingInsertionPointKey : @(insertionPoint), @"ProofreadingReview": @1 } completionHandler:makeBlockPtr([textCompletion = WTF::move(textCheckerCompletion)](NSInteger sequenceNumber, NSArray<NSTextCheckingResult *> *incomingResults) mutable {
         auto results = convertExtendedCheckingResults(incomingResults);
-        callOnMainRunLoop([textCompletion = WTF::move(textCompletion), results = crossThreadCopy(WTF::move(results))] {
+        callOnMainRunLoop([textCompletion = WTF::move(textCompletion), results = WTF::move(results)] {
             textCompletion->didFinishCheckingText(results);
         });
     }).get()];

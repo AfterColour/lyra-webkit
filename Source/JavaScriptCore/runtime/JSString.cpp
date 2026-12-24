@@ -29,6 +29,7 @@
 #include "StringObject.h"
 #include "StrongInlines.h"
 #include "StructureCreateInlines.h"
+#include <wtf/NeverDestroyed.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -152,39 +153,39 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobal
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    auto convertToAtomString = [this](const String& string) -> GCOwnedDataScope<AtomStringImpl*> {
-        ASSERT(!string.impl() || string.impl()->isAtom());
-        return { this, static_cast<AtomStringImpl*>(string.impl()) };
+    auto convertToAtomString = [this](StringImpl* string) -> GCOwnedDataScope<AtomStringImpl*> {
+        ASSERT(!string || string->isAtom());
+        return { this, static_cast<AtomStringImpl*>(string) };
     };
 
     if (length() > maxLengthForOnStackResolve) {
         scope.release();
         constexpr bool reportAllocation = true;
         return convertToAtomString(resolveRopeWithFunction<reportAllocation>(globalObject, [&] (Ref<StringImpl>&& newImpl) {
-            return AtomStringImpl::add(newImpl.ptr());
+            return AtomStringImpl::add(Ref { WTF::move(newImpl) }.ptr());
         }));
     }
 
-    AtomString atomString;
+    RefPtr<AtomStringImpl> atomString;
     uint8_t* stackLimit = std::bit_cast<uint8_t*>(vm.softStackLimit());
     if (!isSubstring()) {
         if (is8Bit()) {
             std::array<Latin1Character, maxLengthForOnStackResolve> buffer;
             resolveRopeInternalNoSubstring(std::span { buffer }.first(length()), stackLimit);
-            atomString = std::span<const Latin1Character> { buffer }.first(length());
+            atomString = AtomStringImpl::add(std::span<const Latin1Character> { buffer }.first(length()));
         } else {
             std::array<char16_t, maxLengthForOnStackResolve> buffer;
             resolveRopeInternalNoSubstring(std::span { buffer }.first(length()), stackLimit);
-            atomString = std::span<const char16_t> { buffer }.first(length());
+            atomString = AtomStringImpl::add(std::span<const char16_t> { buffer }.first(length()));
         }
     } else
-        atomString = StringView { substringBase()->valueInternal() }.substring(substringOffset(), length()).toAtomString();
+        atomString = StringView { substringBase()->valueInternal() }.substring(substringOffset(), length()).toAtomString().releaseImpl();
 
-    size_t sizeToReport = atomString.impl()->hasOneRef() ? atomString.impl()->cost() : 0;
-    convertToNonRope(String { atomString.releaseImpl() });
+    size_t sizeToReport = atomString->hasOneRef() ? atomString->cost() : 0;
+    convertToNonRope(RefPtr<StringImpl> { WTF::move(atomString) });
     // If we resolved a string that didn't previously exist, notify the heap that we've grown.
     vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
-    return { this, static_cast<AtomStringImpl*>(valueInternal().impl()) };
+    return { this, static_cast<AtomStringImpl*>(valueInternal().get()) };
 }
 
 GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(JSGlobalObject* globalObject) const
@@ -195,7 +196,8 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(
     if (length() > maxLengthForOnStackResolve) {
         RefPtr<AtomStringImpl> existingAtomString;
         constexpr bool reportAllocation = true;
-        resolveRopeWithFunction<reportAllocation>(globalObject, [&] (Ref<StringImpl>&& newImpl) -> Ref<StringImpl> {
+        resolveRopeWithFunction<reportAllocation>(globalObject, [&](Ref<StringImpl>&& newImplMoveIn) -> Ref<StringImpl> {
+            Ref newImpl = WTF::move(newImplMoveIn);
             existingAtomString = AtomStringImpl::lookUp(newImpl.ptr());
             if (existingAtomString)
                 return Ref { *existingAtomString };
@@ -221,12 +223,18 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(
         existingAtomString = StringView { substringBase()->valueInternal() }.substring(substringOffset(), length()).toExistingAtomString().releaseImpl();
 
     if (existingAtomString)
-        convertToNonRope(*existingAtomString);
+        convertToNonRope(existingAtomString.get());
     return { this, existingAtomString.get() };
 }
 
+static const RefPtr<StringImpl>& nullStringImpl()
+{
+    static NeverDestroyed<const RefPtr<StringImpl>> null;
+    return null.get();
+}
+
 template<bool reportAllocation, typename Function>
-const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
+const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
 {
     ASSERT(isRope());
 
@@ -236,8 +244,8 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
 
     if (isSubstring()) {
         ASSERT(!substringBase()->isRope());
-        auto newImpl = substringBase()->valueInternal().substringSharingImpl(substringOffset(), length());
-        convertToNonRope(function(newImpl.releaseImpl().releaseNonNull()));
+        auto newImpl = substringSharingImpl(substringBase()->valueInternal(), substringOffset(), length());
+        convertToNonRope(function(WTF::move(newImpl).releaseNonNull()));
         return valueInternal();
     }
     
@@ -246,7 +254,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         auto newImpl = StringImpl::tryCreateUninitialized(length(), buffer);
         if (!newImpl) {
             outOfMemory(nullOrGlobalObjectForOOM);
-            return nullString();
+            return nullStringImpl();
         }
 
         size_t sizeToReport = newImpl->cost();
@@ -262,7 +270,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
     auto newImpl = StringImpl::tryCreateUninitialized(length(), buffer);
     if (!newImpl) {
         outOfMemory(nullOrGlobalObjectForOOM);
-        return nullString();
+        return nullStringImpl();
     }
     
     size_t sizeToReport = newImpl->cost();
@@ -274,7 +282,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
     return valueInternal();
 }
 
-const String& JSRopeString::resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const
+const RefPtr<StringImpl>& JSRopeString::resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const
 {
     constexpr bool reportAllocation = true;
     return resolveRopeWithFunction<reportAllocation>(nullOrGlobalObjectForOOM, [] (Ref<StringImpl>&& newImpl) {
@@ -282,7 +290,7 @@ const String& JSRopeString::resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM
     });
 }
 
-const String& JSRopeString::resolveRopeWithoutGC() const
+const RefPtr<StringImpl>& JSRopeString::resolveRopeWithoutGC() const
 {
     constexpr bool reportAllocation = false;
     return resolveRopeWithFunction<reportAllocation>(nullptr, [] (Ref<StringImpl>&& newImpl) {
@@ -342,7 +350,7 @@ bool JSString::getStringPropertyDescriptor(JSGlobalObject* globalObject, Propert
     return false;
 }
 
-GCOwnedDataScope<const String&> JSString::tryGetValueWithoutGC() const
+GCOwnedDataScope<const RefPtr<StringImpl>&> JSString::tryGetValueWithoutGC() const
 {
     if (isRope()) {
         // Pass nullptr for the JSGlobalObject so that resolveRope does not throw in the event of an OOM error.

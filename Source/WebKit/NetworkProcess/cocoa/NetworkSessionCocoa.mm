@@ -531,7 +531,8 @@ static void updateIgnoreStrictTransportSecuritySetting(RetainPtr<NSURLRequest>& 
         return;
     }
 
-    networkDataTask->needsCompressionDictionary(span(sha256), [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::SharedBuffer>&& buffer) {
+    networkDataTask->needsCompressionDictionary(span(sha256), [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::SharedBuffer>&& bufferMoveIn) {
+        const RefPtr buffer = WTF::move(bufferMoveIn);
         completionHandler(buffer ? buffer->createNSData().get() : nil);
     });
 }
@@ -580,8 +581,10 @@ static NegotiatedLegacyTLS checkForLegacyTLS(NSURLSessionTaskTransactionMetrics 
 {
     auto tlsVersion = (tls_protocol_version_t)metrics.negotiatedTLSProtocolVersion.unsignedShortValue;
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    if (tlsVersion == tls_protocol_version_TLSv10 || tlsVersion == tls_protocol_version_TLSv11)
+    if (tlsVersion == tls_protocol_version_TLSv10 || tlsVersion == tls_protocol_version_TLSv11) {
+        ASSERT_NOT_REACHED();
         return NegotiatedLegacyTLS::Yes;
+    }
 ALLOW_DEPRECATED_DECLARATIONS_END
 
     switch (metrics.negotiatedTLSCipherSuite.unsignedShortValue) {
@@ -630,15 +633,21 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         sessionCocoa->setClientAuditToken(challenge);
 
         negotiatedLegacyTLS = checkForLegacyTLS(task._incompleteTaskMetrics.transactionMetrics.lastObject);
-        if (negotiatedLegacyTLS == NegotiatedLegacyTLS::Yes && task._preconnect)
+#if ENABLE(TLS_1_2_DEFAULT_MINIMUM)
+        ASSERT(negotiatedLegacyTLS == NegotiatedLegacyTLS::No);
+#endif
+        if (negotiatedLegacyTLS == NegotiatedLegacyTLS::Yes) {
+            if (task._preconnect)
+                return completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
             return completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+        }
 
         // Handle server trust evaluation at platform-level if requested, for performance reasons and to use ATS defaults.
         if (sessionCocoa->fastServerTrustEvaluationEnabled() && negotiatedLegacyTLS == NegotiatedLegacyTLS::No) {
             auto networkDataTask = [self existingTask:task];
             if (networkDataTask) {
                 RetainPtr<NSURLProtectionSpace> protectionSpace = challenge.protectionSpace;
-                networkDataTask->didNegotiateModernTLS(URL { makeString(String(protectionSpace.get().protocol), "://"_s, String(protectionSpace.get().host), ':', protectionSpace.get().port) });
+                networkDataTask->didNegotiateModernTLS(URL { makeString(String(protectionSpace.get().protocol), "://"_s, String(protectionSpace.get().host), ':', protectionSpace.get().port).releaseImpl() });
             }
             auto decisionHandler = makeBlockPtr([weakSelf = WeakObjCPtr<WKNetworkSessionDelegate>(self), sessionCocoa = WeakPtr { sessionCocoa.get() }, completionHandler = makeBlockPtr(completionHandler), taskIdentifier, networkDataTask = RefPtr { networkDataTask }, negotiatedLegacyTLS](NSURLAuthenticationChallenge *challenge, OSStatus trustResult) mutable {
                 auto strongSelf = weakSelf.get();
@@ -829,6 +838,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
         networkLoadMetrics.multipath = m.get().multipath;
         networkLoadMetrics.isReusedConnection = m.get().isReusedConnection;
         networkLoadMetrics.privacyStance = toPrivacyStance(m.get()._privacyStance);
+        networkDataTask->setFinalDirectConnectionIPAddress(m.get());
 
         if (networkDataTask->shouldCaptureExtraNetworkLoadMetrics()) {
             auto additionalMetrics = WebCore::AdditionalNetworkLoadMetricsForWebInspector::create();
@@ -919,6 +929,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
         }
 
         negotiatedLegacyTLS = checkForLegacyTLS(metrics.get());
+        ASSERT(negotiatedLegacyTLS == NegotiatedLegacyTLS::No);
 
         // Avoid MIME type sniffing if the response comes back as 304 Not Modified.
         RetainPtr httpResponse = dynamic_objc_cast<NSHTTPURLResponse>(response);
@@ -941,7 +952,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
         resourceResponse.setProxyName(WTF::move(proxyName));
         networkDataTask->didReceiveResponse(WTF::move(resourceResponse), negotiatedLegacyTLS, privateRelayed, [completionHandler = makeBlockPtr(completionHandler), taskIdentifier](WebCore::PolicyAction policyAction) {
 #if !LOG_DISABLED
-            LOG(NetworkSession, "%zu didReceiveResponse completionHandler (%s)", taskIdentifier, toString(policyAction).characters());
+            LOG(NetworkSession, "%zu didReceiveResponse completionHandler (%s)", taskIdentifier, toString(policyAction));
 #else
             UNUSED_PARAM(taskIdentifier);
 #endif
@@ -1000,7 +1011,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
     CheckedRef downloadManager = protect(WebKit::NetworkProcess::singleton())->downloadManager();
     Ref download = WebKit::Download::create(downloadManager, downloadID, downloadTask, *sessionCocoa, networkDataTask->suggestedFilename(), networkDataTask->advancedPrivacyProtections());
     networkDataTask->transferSandboxExtensionToDownload(download);
-    ASSERT(FileSystem::fileExists(networkDataTask->pendingDownloadLocation()));
+    ASSERT(FileSystem::fileExists(networkDataTask->pendingDownloadLocation().impl()));
     download->didCreateDestination(networkDataTask->pendingDownloadLocation());
     downloadManager->dataTaskBecameDownloadTask(downloadID, WTF::move(download));
 
@@ -1157,7 +1168,6 @@ NetworkSessionCocoa::NetworkSessionCocoa(const NetworkSessionCreationParameters&
     , m_fastServerTrustEvaluationEnabled(parameters.fastServerTrustEvaluationEnabled)
     , m_dataConnectionServiceType(parameters.dataConnectionServiceType)
     , m_preventsSystemHTTPProxyAuthentication(parameters.preventsSystemHTTPProxyAuthentication)
-    , m_isLegacyTLSAllowed(parameters.isLegacyTLSAllowed)
 {
     ASSERT(hasProcessPrivilege(ProcessPrivilege::CanAccessRawCookies));
 
@@ -1177,7 +1187,7 @@ NetworkSessionCocoa::NetworkSessionCocoa(const NetworkSessionCreationParameters&
 
 #if HAVE(CFNETWORK_SEPARATE_CREDENTIAL_STORAGE)
     if (parameters.dataStoreIdentifier && !m_sessionID.isEphemeral())
-        configuration.get().URLCredentialStorage = adoptNS([[NSURLCredentialStorage alloc] _initWithIdentifier:parameters.dataStoreIdentifier->toString().createNSString().get() private:NO]).get();
+        configuration.get().URLCredentialStorage = adoptNS([[NSURLCredentialStorage alloc] _initWithIdentifier:createNSString(parameters.dataStoreIdentifier->toString()).get() private:NO]).get();
 #endif
 
 // FIXME: rdar://152673570 Stop using `_usesNWLoader` as it is deprecated
@@ -1259,13 +1269,8 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     cookieStorage.get()._overrideSessionCookieAcceptPolicy = YES;
 
-#if ENABLE(TLS_1_2_DEFAULT_MINIMUM)
-    if (m_isLegacyTLSAllowed) {
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-        configuration.get().TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv10;
-ALLOW_DEPRECATED_DECLARATIONS_END
-    } else
-        configuration.get().TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv12;
+#if !ENABLE(TLS_1_2_DEFAULT_MINIMUM)
+    configuration.get().TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv12;
 #endif
 
     // Before the sessions exist, so that they get created with the proxies, rather than replaced.
@@ -1351,11 +1356,8 @@ SessionWrapper& SessionSet::initializeEphemeralStatelessSessionIfNeeded(Navigati
     configuration.get().allowsCellularAccess = existingConfiguration.get().allowsCellularAccess;
     configuration.get().connectionProxyDictionary = existingConfiguration.get().connectionProxyDictionary;
 
-#if ENABLE(TLS_1_2_DEFAULT_MINIMUM)
-    if (session.isLegacyTLSAllowed())
-        configuration.get().TLSMinimumSupportedProtocolVersion = existingConfiguration.get().TLSMinimumSupportedProtocolVersion;
-    else
-        configuration.get().TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv12;
+#if !ENABLE(TLS_1_2_DEFAULT_MINIMUM)
+    configuration.get().TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv12;
 #endif
 
     configuration.get()._shouldSkipPreferredClientCertificateLookup = YES;
@@ -1498,7 +1500,7 @@ CheckedRef<SessionWrapper> SessionSet::isolatedSession(WebCore::StoredCredential
     if (isolatedSessions.size() > maxNumberOfIsolatedSessions) {
         WebCore::RegistrableDomain keyToRemove;
         auto oldestTimestamp = WallTime::now();
-        for (auto& key : isolatedSessions.keys()) {
+        for (auto& key : borrow(isolatedSessions).keys()) {
             auto timestamp = isolatedSessions.get(key)->lastUsed;
             if (timestamp < oldestTimestamp) {
                 oldestTimestamp = timestamp;
@@ -1518,7 +1520,7 @@ bool NetworkSessionCocoa::hasIsolatedSession(const WebCore::RegistrableDomain& d
 {
     if (m_defaultSessionSet->isolatedSessions.contains(domain))
         return true;
-    for (auto& sessionSet : m_perPageSessionSets.values()) {
+    for (auto& sessionSet : borrow(m_perPageSessionSets).values()) {
         if (sessionSet->isolatedSessions.contains(domain))
             return true;
     }
@@ -1529,7 +1531,7 @@ bool NetworkSessionCocoa::hasIsolatedSession(const WebCore::RegistrableDomain& d
 void NetworkSessionCocoa::clearIsolatedSessions()
 {
     m_defaultSessionSet->isolatedSessions.clear();
-    for (auto& sessionSet : m_perPageSessionSets.values())
+    for (auto& sessionSet : borrow(m_perPageSessionSets).values())
         sessionSet->isolatedSessions.clear();
 }
 
@@ -1542,7 +1544,7 @@ void NetworkSessionCocoa::invalidateAndCancelSessionSet(SessionSet& sessionSet)
     [sessionSet.sessionWithoutCredentialStorage->delegate sessionInvalidated];
     [sessionSet.ephemeralStatelessSession->delegate sessionInvalidated];
 
-    for (auto& session : sessionSet.isolatedSessions.values()) {
+    for (auto& session : borrow(sessionSet.isolatedSessions).values()) {
         [session->sessionWithCredentialStorage->session invalidateAndCancel];
         [session->sessionWithCredentialStorage->delegate sessionInvalidated];
         [session->sessionWithoutCredentialStorage->session invalidateAndCancel];
@@ -1563,7 +1565,7 @@ void NetworkSessionCocoa::invalidateAndCancel()
     NetworkSession::invalidateAndCancel();
 
     invalidateAndCancelSessionSet(m_defaultSessionSet.get());
-    for (auto& sessionSet : m_perPageSessionSets.values())
+    for (Ref sessionSet : borrow(m_perPageSessionSets).values())
         invalidateAndCancelSessionSet(sessionSet.get());
 
     for (auto& sessionWrapper : borrow(m_replacedSessionWrappers)) {
@@ -1778,8 +1780,8 @@ void NetworkSessionCocoa::addWebSocketTask(WebSocketTask& task)
     CheckedPtr sessionWrapper = task.sessionWrapper();
     RELEASE_ASSERT(sessionWrapper);
     auto& webSocketDataTaskMap = sessionWrapper->webSocketDataTaskMap;
-    auto addResult = webSocketDataTaskMap.add(task.identifier(), &task);
-    RELEASE_ASSERT(addResult.isNewEntry);
+    bool isNewEntry = webSocketDataTaskMap.add(task.identifier(), &task).isNewEntry;
+    RELEASE_ASSERT(isNewEntry);
     RELEASE_LOG(NetworkSession, "NetworkSessionCocoa::addWebSocketTask, web socket count is %u", webSocketDataTaskMap.size());
 }
 
@@ -1805,14 +1807,15 @@ void NetworkSessionCocoa::addWebPageNetworkParameters(WebPageProxyIdentifier pag
         return;
     }
 
-    auto addResult2 = m_perPageSessionSets.add(pageID, SessionSet::create());
-    ASSERT(addResult2.isNewEntry);
+    Ref sessionSet = SessionSet::create();
+    bool isNewEntry = m_perPageSessionSets.add(pageID, sessionSet.copyRef()).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
     RetainPtr<NSURLSessionConfiguration> configuration = adoptNS([m_defaultSessionSet->sessionWithCredentialStorage->session.get().configuration copy]);
 #if USE(APPLE_INTERNAL_SDK)
     configuration.get()._attributedBundleIdentifier = parameters.attributedBundleIdentifier().createNSString().get();
 #endif
-    initializeNSURLSessionsInSet(protect(addResult2.iterator->value), configuration.get());
-    addResult1.iterator->value = addResult2.iterator->value.get();
+    initializeNSURLSessionsInSet(sessionSet, configuration.get());
+    addResult1.iterator->value = sessionSet.get();
 
     m_attributedBundleIdentifierFromPageIdentifiers.add(pageID, parameters.attributedBundleIdentifier());
 }
@@ -1910,8 +1913,8 @@ void NetworkSessionCocoa::dataTaskWithRequest(WebPageProxyIdentifier pageID, Web
 #if HAVE(NSURLSESSION_TASK_DELEGATE)
     task.get().delegate = delegate.get();
 #endif
-    auto addResult = m_dataTasksForAPI.add(identifier, task.get());
-    RELEASE_ASSERT(addResult.isNewEntry);
+    bool isNewEntry = m_dataTasksForAPI.add(identifier, task.get()).isNewEntry;
+    RELEASE_ASSERT(isNewEntry);
     [task resume];
     completionHandler(identifier);
 }
@@ -1945,7 +1948,7 @@ void NetworkSessionCocoa::removeWebPageNetworkParameters(WebPageProxyIdentifier 
 size_t NetworkSessionCocoa::countNonDefaultSessionSets() const
 {
     HashSet<Ref<SessionSet>> uniqueSets;
-    for (auto& set : m_perPageSessionSets.values())
+    for (auto& set : borrow(m_perPageSessionSets).values())
         uniqueSets.add(set);
     return uniqueSets.size();
 }
@@ -2035,10 +2038,10 @@ void NetworkSessionCocoa::forEachSessionWrapper(NOESCAPE const Function<void(Uni
     HashSet<Ref<SessionSet>> sessionSets;
     sessionSets.add(m_defaultSessionSet);
 
-    for (auto& set : m_perPageSessionSets.values())
+    for (auto& set : borrow(m_perPageSessionSets).values())
         sessionSets.add(set);
 
-    for (auto& weakSet : m_perParametersSessionSets.values()) {
+    for (auto& weakSet : borrow(m_perParametersSessionSets).values()) {
         if (RefPtr set = weakSet)
             sessionSets.add(set.releaseNonNull());
     }
@@ -2052,7 +2055,7 @@ void NetworkSessionCocoa::forEachSessionWrapper(NOESCAPE const Function<void(Uni
             function(sessionSet->appBoundSession->sessionWithoutCredentialStorage);
         }
 
-        for (auto& isolatedSession : sessionSet->isolatedSessions.values()) {
+        for (auto& isolatedSession : borrow(sessionSet->isolatedSessions).values()) {
             if (isolatedSession) {
                 function(isolatedSession->sessionWithCredentialStorage);
                 function(isolatedSession->sessionWithoutCredentialStorage);
@@ -2198,7 +2201,7 @@ void NetworkSessionCocoa::removeNetworkWebsiteData(std::optional<WallTime> modif
         return;
     }
 
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
     // FIXME: The following `isParentProcessAFullWebBrowser` check is inaccurate in Safari on macOS.
     if (!isParentProcessAFullWebBrowser(protect(NetworkProcess::singleton()).get()) && !isActingOnBehalfOfAFullWebBrowser(bundleID))
         return completionHandler();

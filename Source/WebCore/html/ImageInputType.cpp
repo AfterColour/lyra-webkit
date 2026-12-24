@@ -35,6 +35,7 @@
 #include "ImageInputTypeSizing.h"
 #include "InputTypeNames.h"
 #include "MouseEvent.h"
+#include "NodeRenderStyle.h"
 #include "RenderBoxInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderImage.h"
@@ -118,10 +119,8 @@ RenderPtr<RenderElement> ImageInputType::createInputRenderer(UniqueRef<Style::Co
 void ImageInputType::attributeChanged(const QualifiedName& name)
 {
     if (name == altAttr) {
-        if (RefPtr element = this->element()) {
-            if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(element->renderer()))
-                renderImage->updateAltText();
-        }
+        if (RefPtr element = this->element())
+            element->invalidateRendererState();
     } else if (name == srcAttr) {
         if (RefPtr element = this->element()) {
             if (element->renderer())
@@ -146,12 +145,11 @@ void ImageInputType::attach()
     if (imageLoader->hasPendingBeforeLoadEvent())
         return;
 
-    CheckedRef imageResource = renderer->imageResource();
-    imageResource->setCachedImage(protect(imageLoader->image()));
+    renderer->setImage(imageLoader->styleImage());
 
     // If we have no image at all because we have no src attribute, set
     // image height and width for the alt text instead.
-    if (!imageLoader->image() && !imageResource->cachedImage())
+    if (!imageLoader->image() && !renderer->cachedImage())
         renderer->setImageSizeForAltText();
 }
 
@@ -168,6 +166,12 @@ bool ImageInputType::canBeSuccessfulSubmitButton()
 bool ImageInputType::shouldRespectHeightAndWidthAttributes()
 {
     return true;
+}
+
+static NaturalDimensions imageNaturalDimensions(const HTMLInputElement& element, const Image& image)
+{
+    Ref document = element.document();
+    return image.naturalDimensions(ImageRenditionOptions::forStyle(document, protect(element.renderStyle()), document->encodingParseURL(element.imageSourceURL())));
 }
 
 unsigned ImageInputType::height() const
@@ -189,7 +193,7 @@ unsigned ImageInputType::height() const
     RefPtr imageLoader = element->imageLoader();
     if (imageLoader && imageLoader->image()) {
         if (RefPtr image = protect(imageLoader->image())->image())
-            return LayoutUnit(ImageInputTypeSizing { }.resolve(image->naturalDimensions()).size().height()).toUnsigned();
+            return LayoutUnit(ImageInputTypeSizing { }.resolve(imageNaturalDimensions(element, *image)).size().height()).toUnsigned();
     }
 
     return 0;
@@ -214,7 +218,7 @@ unsigned ImageInputType::width() const
     RefPtr imageLoader = element->imageLoader();
     if (imageLoader && imageLoader->image()) {
         if (RefPtr image = protect(imageLoader->image())->image())
-            return LayoutUnit(ImageInputTypeSizing { }.resolve(image->naturalDimensions()).size().width()).toUnsigned();
+            return LayoutUnit(ImageInputTypeSizing { }.resolve(imageNaturalDimensions(element, *image)).size().width()).toUnsigned();
     }
 
     return 0;

@@ -36,7 +36,6 @@ NetworkProcess/Downloads/cocoa/WKDownloadProgress.mm @nonARC
 
 NetworkProcess/cocoa/DeviceManagementSoftLink.mm @nonARC @no-unify // SOFT_LINK_*_FOR_SOURCE defines non-inline symbols.
 NetworkProcess/cocoa/LaunchServicesDatabaseObserver.mm @nonARC
-NetworkProcess/cocoa/NetworkSoftLink.mm @nonARC @no-unify // SOFT_LINK_*_FOR_SOURCE defines non-inline symbols.
 NetworkProcess/cocoa/SecuritySoftLink.mm @nonARC @no-unify // SOFT_LINK_*_FOR_SOURCE defines non-inline symbols.
 NetworkProcess/cocoa/WebSocketTaskCocoa.mm @nonARC
 
@@ -46,8 +45,6 @@ NetworkProcess/webrtc/NetworkRTCUtilitiesCocoa.mm @nonARC
 
 Platform/IPC/cocoa/SharedFileHandleCocoa.cpp
 
-Platform/cocoa/_WKWebViewTextInputNotifications.mm @nonARC
-
 Shared/API/Cocoa/WKMain.mm @nonARC
 
 Shared/AdditionalFonts.mm @nonARC
@@ -55,6 +52,8 @@ Shared/AdditionalFonts.mm @nonARC
 Shared/Cocoa/AnnotatedMachSendRight.mm @nonARC
 Shared/Cocoa/BackgroundFetchStateCocoa.mm @nonARC
 Shared/Cocoa/LaunchLogHook.mm @nonARC
+Shared/Cocoa/LaunchServicesDatabaseManager.mm @nonARC
+Shared/Cocoa/NetworkSoftLink.mm @nonARC @no-unify // SOFT_LINK_*_FOR_SOURCE defines non-inline symbols.
 Shared/Cocoa/WKProcessExtension.mm @nonARC
 Shared/Cocoa/XPCEndpoint.mm @nonARC
 Shared/Cocoa/XPCEndpointClient.mm @nonARC
@@ -116,6 +115,7 @@ UIProcess/WebAuthentication/fido/CtapHidDriver.cpp
 
 UIProcess/mac/_WKCaptionStyleMenuControllerAVKitMac.mm @nonARC
 UIProcess/mac/_WKCaptionStyleMenuControllerMac.mm @nonARC
+UIProcess/mac/_WKWebViewTextInputNotifications.mm @nonARC
 
 WebProcess/InjectedBundle/API/c/cocoa/WKBundlePageMac.mm @nonARC
 
@@ -127,7 +127,6 @@ WebProcess/Network/WebMockContentFilterManager.cpp
 WebProcess/WebPage/Cocoa/PositionInformationForWebPage.mm @nonARC
 
 WebProcess/cocoa/AudioSessionRoutingArbitrator.cpp
-WebProcess/cocoa/LaunchServicesDatabaseManager.mm @nonARC
 WebProcess/cocoa/TextTrackRepresentationCocoa.mm @nonARC
 
 webpushd/ApplePushServiceConnection.mm @nonARC
@@ -148,6 +147,7 @@ AutomationBackendDispatchers.cpp
 AutomationFrontendDispatchers.cpp
 AutomationProtocolObjects.cpp
 MessageArgumentDescriptions.cpp
+MessageArgumentJSValues.cpp
 SecurityFlags.cpp
 SharedPreferencesForWebProcess.cpp
 WebDriverBidiBackendDispatchers.cpp

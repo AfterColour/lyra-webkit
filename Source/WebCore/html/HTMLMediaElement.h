@@ -411,9 +411,9 @@ public:
     ExceptionOr<Ref<TextTrack>> addTextTrack(const AtomString& kind, const AtomString& label, const AtomString& language);
     ExceptionOr<void> removeTextTrack(TextTrack&);
 
-    AudioTrackList& ensureAudioTracks();
-    TextTrackList& ensureTextTracks();
-    VideoTrackList& ensureVideoTracks();
+    AudioTrackList& ensureAudioTracks() LIFETIME_BOUND;
+    TextTrackList& ensureTextTracks() LIFETIME_BOUND;
+    VideoTrackList& ensureVideoTracks() LIFETIME_BOUND;
     AudioTrackList* audioTracks() const LIFETIME_BOUND { return m_audioTracks.get(); }
     TextTrackList* textTracks() const LIFETIME_BOUND { return m_textTracks.get(); }
     VideoTrackList* videoTracks() const LIFETIME_BOUND { return m_videoTracks.get(); }
@@ -663,7 +663,7 @@ public:
     void isVisibleInViewportChanged();
     void updateRateChangeRestrictions();
 
-    NODELETE WEBCORE_EXPORT const MediaResourceLoader* lastMediaResourceLoaderForTesting() const;
+    WEBCORE_EXPORT RefPtr<const MediaResourceLoader> lastMediaResourceLoaderForTesting() const;
 
 #if ENABLE(MEDIA_STREAM)
     void mediaStreamCaptureStarted();
@@ -1067,7 +1067,7 @@ private:
 
     // These "internal" functions do not check user gesture restrictions.
     void playInternal();
-    void pauseInternal(bool dispatchPauseEvent = true);
+    void pauseInternal();
     void completePlayInternal();
 
     void playIfPermitted(MediaElementSession::ForAutoplay);
@@ -1155,6 +1155,7 @@ private:
     bool isNowPlayingEligible() const final;
     std::optional<NowPlayingInfo> nowPlayingInfo() const final;
     WeakPtr<PlatformMediaSessionInterface> selectBestMediaSession(const Vector<WeakPtr<PlatformMediaSessionInterface>>&, PlatformMediaSession::PlaybackControlsPurpose) final;
+    NowPlayingSelectionState nowPlayingSelectionState(const Vector<WeakPtr<PlatformMediaSessionInterface>>&) final;
 
     void visibilityAdjustmentStateDidChange() final;
     void pageMutedStateDidChange() override;
@@ -1501,7 +1502,7 @@ private:
 
     std::unique_ptr<SleepDisabler> m_sleepDisabler;
 
-    WeakPtr<const MediaResourceLoader> m_lastMediaResourceLoaderForTesting;
+    ThreadSafeWeakPtr<const MediaResourceLoader> m_lastMediaResourceLoaderForTesting;
 
     std::optional<DynamicRangeMode> m_overrideDynamicRangeMode;
     PlatformDynamicRangeLimit m_platformDynamicRangeLimit { PlatformDynamicRangeLimit::initialValueForVideos() };
@@ -1630,11 +1631,11 @@ inline HTMLMediaElement* MediaElementSession::element() const
 namespace WTF {
 
 template<> struct LogArgument<WebCore::HTMLMediaElement::AutoplayEventPlaybackState> {
-    static String toString(WebCore::HTMLMediaElement::AutoplayEventPlaybackState reason) { return convertEnumerationToString(reason); }
+    static RefPtr<StringImpl> toString(WebCore::HTMLMediaElement::AutoplayEventPlaybackState reason) { return convertEnumerationToString(reason).releaseImpl(); }
 };
 
 template<> struct LogArgument<WebCore::HTMLMediaElement::SpeechSynthesisState> {
-    static String toString(WebCore::HTMLMediaElement::SpeechSynthesisState state) { return convertEnumerationToString(state); }
+    static RefPtr<StringImpl> toString(WebCore::HTMLMediaElement::SpeechSynthesisState state) { return convertEnumerationToString(state).releaseImpl(); }
 };
 
 } // namespace WTF

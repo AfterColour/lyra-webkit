@@ -42,6 +42,7 @@ from webkitpy.layout_tests.models.test_run_results import TestRunResults
 from webkitpy.layout_tests.models import test_expectations
 from webkitpy.layout_tests.models import test_failures
 from webkitpy.layout_tests.models import test_results
+from webkitpy.layout_tests.servers import server_lock
 
 
 _log = logging.getLogger(__name__)
@@ -119,6 +120,8 @@ class LayoutTestRunner(object):
         self._did_start_http_server = False
         self._did_start_websocket_server = False
         self._did_start_wpt_server = False
+        self._http_server_lock = server_lock.ServerLock(self._port, server_lock.ServerLock.HTTP, report=self.printer.write_update)
+        self._wpt_server_lock = server_lock.ServerLock(self._port, server_lock.ServerLock.WPT, report=self.printer.write_update)
 
         if ((self._needs_http and self._options.http) or self._needs_web_platform_test_server) and self._port.get_option("start_http_servers_if_needed"):
             self.start_servers()
@@ -288,6 +291,22 @@ class LayoutTestRunner(object):
         return {"root": "."}
 
     def start_servers(self):
+        try:
+            self._lock_and_start_servers()
+        except BaseException:
+            # Called from __init__ before atexit.register(), so nothing else would stop what was already started or release the locks.
+            try:
+                self.stop_servers()
+            except Exception:
+                _log.exception('Failed to clean up after the servers failed to start')
+            raise
+
+    def _lock_and_start_servers(self):
+        # Always in this order, as run-webkit-httpd does, so two processes cannot each hold one lock and wait for the other.
+        if self._needs_http or self._needs_websockets:
+            self._http_server_lock.acquire()
+        if self._needs_web_platform_test_server:
+            self._wpt_server_lock.acquire()
         if self._needs_http and not self._did_start_http_server and not self._port.is_http_server_running():
             self.printer.write_update('Starting HTTP server ...')
             self._port.start_http_server(self._additional_dirs_for_http_server())
@@ -300,20 +319,37 @@ class LayoutTestRunner(object):
             self.printer.write_update('Starting Web Platform Test server ...')
             self._port.start_web_platform_test_server()
             self._did_start_wpt_server = True
+        # Only a group this run started stays locked; reusing a running server (e.g. from run-webkit-httpd) must not make other runs wait.
+        if not (self._did_start_http_server or self._did_start_websocket_server):
+            self._http_server_lock.release()
+        if not self._did_start_wpt_server:
+            self._wpt_server_lock.release()
 
     def stop_servers(self):
-        if self._did_start_http_server:
-            self.printer.write_update('Stopping HTTP server ...')
-            self._port.stop_http_server()
-            self._did_start_http_server = False
-        if self._did_start_websocket_server:
-            self.printer.write_update('Stopping WebSocket server ...')
-            self._port.stop_websocket_server()
-            self._did_start_websocket_server = False
-        if self._did_start_wpt_server:
-            self.printer.write_update('Stopping Web Platform Test server ...')
-            self._port.stop_web_platform_test_server()
-            self._did_start_wpt_server = False
+        errors = []
+        try:
+            # Flags are cleared first so that the atexit call after a failed stop does not stop a server again without the locks.
+            if self._did_start_http_server:
+                self._did_start_http_server = False
+                self._stop_server('Stopping HTTP server ...', self._port.stop_http_server, errors)
+            if self._did_start_websocket_server:
+                self._did_start_websocket_server = False
+                self._stop_server('Stopping WebSocket server ...', self._port.stop_websocket_server, errors)
+            if self._did_start_wpt_server:
+                self._did_start_wpt_server = False
+                self._stop_server('Stopping Web Platform Test server ...', self._port.stop_web_platform_test_server, errors)
+        finally:
+            self._wpt_server_lock.release()
+            self._http_server_lock.release()
+        if errors:
+            raise errors[0]
+
+    def _stop_server(self, message, stop, errors):
+        self.printer.write_update(message)
+        try:
+            stop()
+        except Exception as e:
+            errors.append(e)
 
 
 class Worker(object):
@@ -336,6 +372,7 @@ class Worker(object):
         self._num_tests = 0
         self._batch_count = 0
         self._driver = None
+        self._killed_driver_post_test_results = []
         self._batch_size = self._port.get_option('batch_size') or 0
 
     def run_tests(self, shard):
@@ -385,15 +422,16 @@ class Worker(object):
         self._clean_up_after_test(test_input, result)
 
     def _do_post_tests_work(self, driver):
-        additional_results = []
-        if not driver:
-            return additional_results
-
-        post_test_output = driver.do_post_tests_work()
-        if post_test_output:
-            for test_name, doc_list in iteritems(post_test_output.world_leaks_dict):
-                additional_results.append(test_results.TestResult(test_name, [test_failures.FailureDocumentLeak(doc_list)]))
+        additional_results, self._killed_driver_post_test_results = self._killed_driver_post_test_results, []
+        if driver:
+            additional_results += self._post_test_results(driver.do_post_tests_work())
         return additional_results
+
+    @staticmethod
+    def _post_test_results(post_test_output):
+        if not post_test_output:
+            return []
+        return [test_results.TestResult(test_name, [test_failures.FailureDocumentLeak(doc_list)]) for test_name, doc_list in iteritems(post_test_output.world_leaks_dict)]
 
     def stop(self):
         _log.debug('cleaning up')
@@ -422,6 +460,7 @@ class Worker(object):
         self._driver = None
         if driver:
             _log.debug('killing driver')
+            self._killed_driver_post_test_results += self._post_test_results(driver.take_saved_post_test_output())
             driver.stop()
 
     def _run_test_with_or_without_timeout(self, test_input, timeout, stop_when_done):

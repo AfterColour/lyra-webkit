@@ -148,6 +148,10 @@ set(PROTOCOL_GENERATOR_SCRIPTS_DIR "${JAVASCRIPTCORE_DIR}/inspector/scripts")
 
 list(APPEND WebKit_UNIFIED_SOURCE_LIST_FILES
     "Sources.txt"
+
+    "GPUProcess/Sources.txt"
+
+    "Shared/Sources.txt"
 )
 
 if (WebKit_USE_PLATFORM_SUBTARGET)
@@ -207,6 +211,7 @@ set(WebKit_CPP_BINDINGS_IN_FILES
 )
 
 set(WebKit_MESSAGES_IN_FILES
+    GPUProcess/GPUConnectionToModelProcess
     GPUProcess/GPUConnectionToWebProcess
     GPUProcess/GPUProcess
     GPUProcess/RemoteSharedResourceCache
@@ -388,7 +393,6 @@ set(WebKit_MESSAGES_IN_FILES
     WebProcess/GPU/media/RemoteCDMInstance
     WebProcess/GPU/media/RemoteCDMInstanceSession
     WebProcess/GPU/media/RemoteLegacyCDMSession
-    WebProcess/GPU/media/RemoteRemoteCommandListener
 
     WebProcess/GPU/webrtc/LibWebRTCCodecs
     WebProcess/GPU/webrtc/RemoteVideoFrameObjectHeapProxyProcessor
@@ -451,29 +455,14 @@ set(WebKit_MESSAGES_IN_FILES
 )
 
 set(WebKit_SERIALIZATION_IN_FILES
-    GPUProcess/GPUProcessCreationParameters.serialization.in
-    GPUProcess/GPUProcessPreferences.serialization.in
-    GPUProcess/GPUProcessSessionParameters.serialization.in
-
-    GPUProcess/graphics/PathSegment.serialization.in
-    GPUProcess/graphics/RemoteGraphicsContextGLInitializationState.serialization.in
-
-    GPUProcess/graphics/WebGPU/RemoteGPURequestAdapterResponse.serialization.in
-
-    GPUProcess/media/AudioTrackPrivateRemoteConfiguration.serialization.in
     GPUProcess/media/InitializationSegmentInfo.serialization.in
     GPUProcess/media/MediaDescriptionInfo.serialization.in
-    GPUProcess/media/RemoteMediaPlayerProxyConfiguration.serialization.in
-    GPUProcess/media/TextTrackPrivateRemoteConfiguration.serialization.in
-    GPUProcess/media/TrackPrivateRemoteConfiguration.serialization.in
-    GPUProcess/media/VideoTrackPrivateRemoteConfiguration.serialization.in
 
     ModelProcess/ModelProcessCreationParameters.serialization.in
 
     NetworkProcess/NetworkActivityTracker.serialization.in
     NetworkProcess/NetworkProcessCreationParameters.serialization.in
     NetworkProcess/NetworkResourceLoadParameters.serialization.in
-    NetworkProcess/NetworkSessionCreationParameters.serialization.in
     NetworkProcess/PreconnectRequest.serialization.in
 
     NetworkProcess/Classifier/ITPThirdPartyData.serialization.in
@@ -497,6 +486,7 @@ set(WebKit_SERIALIZATION_IN_FILES
     Platform/IPC/TransferString.serialization.in
 
     Shared/AccessibilityPreferences.serialization.in
+    Shared/AudioTrackPrivateRemoteConfiguration.serialization.in
     Shared/AuxiliaryProcessCreationParameters.serialization.in
     Shared/BackgroundFetchChange.serialization.in
     Shared/BackgroundFetchState.serialization.in
@@ -520,8 +510,12 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/FrameTreeCreationParameters.serialization.in
     Shared/FrameTreeNodeData.serialization.in
     Shared/FullScreenMediaDetails.serialization.in
+    Shared/GPUProcessConnectionInfo.serialization.in
     Shared/GPUProcessConnectionParameters.serialization.in
+    Shared/GPUProcessCreationParameters.serialization.in
     Shared/GPUProcessMediaCodecCapabilities.serialization.in
+    Shared/GPUProcessPreferences.serialization.in
+    Shared/GPUProcessSessionParameters.serialization.in
     Shared/GoToBackForwardItemParameters.serialization.in
     Shared/IPCTester.serialization.in
     Shared/ImageOptions.serialization.in
@@ -533,13 +527,17 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/JavaScriptEvaluationResult.serialization.in
     Shared/LayerTreeContext.serialization.in
     Shared/LoadParameters.serialization.in
+    Shared/LoginDetectionMethod.serialization.in
+    Shared/MediaOverridesForTesting.serialization.in
     Shared/MediaPlaybackState.serialization.in
+    Shared/MediaTimeUpdateData.serialization.in
     Shared/Model.serialization.in
     Shared/ModelProcessConnectionParameters.serialization.in
     Shared/MonotonicObjectIdentifier.serialization.in
     Shared/NavigationActionData.serialization.in
     Shared/NavigationResponseProcessSwap.serialization.in
     Shared/NetworkProcessConnectionParameters.serialization.in
+    Shared/NetworkSessionCreationParameters.serialization.in
     Shared/NodeHitTestResult.serialization.in
     Shared/PDFAccessibilityDisplayModeState.serialization.in
     Shared/PDFDisplayMode.serialization.in
@@ -548,9 +546,18 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/PolicyDecision.serialization.in
     Shared/PrintInfo.serialization.in
     Shared/ProcessQualified.serialization.in
+    Shared/ProfiledScriptSource.serialization.in
     Shared/ProvisionalFrameCreationParameters.serialization.in
     Shared/RTCNetwork.serialization.in
     Shared/RTCPacketOptions.serialization.in
+    Shared/RemoteAudioSessionConfiguration.serialization.in
+    Shared/RemoteAudioVideoRendererState.serialization.in
+    Shared/RemoteCDMConfiguration.serialization.in
+    Shared/RemoteCDMInstanceConfiguration.serialization.in
+    Shared/RemoteMediaPlayerConfiguration.serialization.in
+    Shared/RemoteMediaPlayerProxyConfiguration.serialization.in
+    Shared/RemoteMediaPlayerState.serialization.in
+    Shared/RemoteVideoFrameProxyProperties.serialization.in
     Shared/RemoteWebTouchEvent.serialization.in
     Shared/RemoteWorkerInitializationData.serialization.in
     Shared/RemoteWorkerType.serialization.in
@@ -566,16 +573,20 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/ServiceWorkerTimingInfo.serialization.in
     Shared/SessionState.serialization.in
     Shared/ShareableSpatialImage.serialization.in
+    Shared/SharedVideoFrame.serialization.in
     Shared/SyntheticEditingCommandType.serialization.in
     Shared/TextFlags.serialization.in
     Shared/TextManipulationParameters.serialization.in
     Shared/TextRecognitionResult.serialization.in
     Shared/TextRecognitionUpdateResult.serialization.in
+    Shared/TextTrackPrivateRemoteConfiguration.serialization.in
+    Shared/TrackPrivateRemoteConfiguration.serialization.in
     Shared/URLSchemeTaskParameters.serialization.in
     Shared/UndoOrRedo.serialization.in
     Shared/UpdateInfo.serialization.in
     Shared/UserContentControllerParameters.serialization.in
     Shared/UserData.serialization.in
+    Shared/VideoTrackPrivateRemoteConfiguration.serialization.in
     Shared/VisibleContentRectUpdateInfo.serialization.in
     Shared/VolumetricSceneContentContext.serialization.in
     Shared/WTFArgumentCoders.serialization.in
@@ -632,6 +643,7 @@ set(WebKit_SERIALIZATION_IN_FILES
 
     Shared/Authentication/AuthenticationChallengeDisposition.serialization.in
 
+    Shared/Automation/BidiPreloadScripts.serialization.in
     Shared/Automation/BidiScriptResultOwnership.serialization.in
 
     Shared/Databases/IndexedDB/WebIDBResult.serialization.in
@@ -662,6 +674,7 @@ set(WebKit_SERIALIZATION_IN_FILES
 
     Shared/Gamepad/GamepadData.serialization.in
 
+    Shared/WebGPU/RemoteGPURequestAdapterResponse.serialization.in
     Shared/WebGPU/WebGPUBindGroupDescriptor.serialization.in
     Shared/WebGPU/WebGPUBindGroupEntry.serialization.in
     Shared/WebGPU/WebGPUBindGroupLayoutDescriptor.serialization.in
@@ -734,27 +747,14 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/XR/PlatformXR.serialization.in
     Shared/XR/XRSystem.serialization.in
 
+    Shared/graphics/BufferIdentifierSet.serialization.in
     Shared/graphics/DisplayListData.serialization.in
+    Shared/graphics/PathSegment.serialization.in
+    Shared/graphics/PrepareBackingStoreBuffersData.serialization.in
+    Shared/graphics/RemoteGraphicsContextGLInitializationState.serialization.in
     Shared/graphics/RemoteImageBufferSetConfiguration.serialization.in
 
     UIProcess/Extensions/WebExtension.serialization.in
-
-    WebProcess/GPU/GPUProcessConnectionInfo.serialization.in
-
-    WebProcess/GPU/graphics/BufferIdentifierSet.serialization.in
-    WebProcess/GPU/graphics/PrepareBackingStoreBuffersData.serialization.in
-
-    WebProcess/GPU/media/MediaOverridesForTesting.serialization.in
-    WebProcess/GPU/media/MediaTimeUpdateData.serialization.in
-    WebProcess/GPU/media/RemoteAudioSessionConfiguration.serialization.in
-    WebProcess/GPU/media/RemoteAudioVideoRendererState.serialization.in
-    WebProcess/GPU/media/RemoteCDMConfiguration.serialization.in
-    WebProcess/GPU/media/RemoteCDMInstanceConfiguration.serialization.in
-    WebProcess/GPU/media/RemoteMediaPlayerConfiguration.serialization.in
-    WebProcess/GPU/media/RemoteMediaPlayerState.serialization.in
-    WebProcess/GPU/media/RemoteVideoFrameProxyProperties.serialization.in
-
-    WebProcess/GPU/webrtc/SharedVideoFrame.serialization.in
 
     WebProcess/Media/RemoteMediaSessionState.serialization.in
 
@@ -1035,6 +1035,14 @@ if (SWIFT_REQUIRED)
     # One batch per core repeats that work for each core and competes with the
     # C++ compiles for memory, so use fewer, larger batches.
     webkit_target_add_swift_options(WebKit "-driver-batch-count 4")
+
+    if (NOT APPLE)
+        # WTF's Swift module, which shadows the wtf Clang module. PlatformCocoa.cmake adds it on Apple platforms.
+        webkit_target_add_swift_options(WebKit "-I$<TARGET_PROPERTY:WTF,BINARY_DIR>")
+        # On Apple platforms JavaScriptCore's Swift waits for WTF's module. Elsewhere JavaScriptCore has no Swift and
+        # WebKit doesn't link WTF directly, so nothing else makes WebKit's Swift wait for it.
+        WEBKIT_ORDER_SWIFT_COMPILE_AFTER(WebKit WTF)
+    endif ()
 endif ()
 
 if (WebKit_PUBLIC_FRAMEWORK_HEADERS)
@@ -1096,15 +1104,27 @@ macro(GENERATE_MESSAGE_SOURCES _output_source _inputs)
     endforeach ()
     list(APPEND _outputs
         MessageArgumentDescriptions.cpp
+        MessageArgumentJSValues.cpp
         MessageNames.cpp
         MessageNames.h
+        MessageNamesGPU.cpp
+        MessageNamesLookup.cpp
+        MessageNamesModel.cpp
+        MessageNamesNetworking.cpp
     )
 
     list(APPEND ${_output_source}
         ${WebKit_DERIVED_SOURCES_DIR}/MessageArgumentDescriptions.cpp
+        ${WebKit_DERIVED_SOURCES_DIR}/MessageArgumentJSValues.cpp
     )
     if (NOT WebKit_USE_PLATFORM_SUBTARGET)
-        list(APPEND ${_output_source} ${WebKit_DERIVED_SOURCES_DIR}/MessageNames.cpp)
+        list(APPEND ${_output_source}
+            ${WebKit_DERIVED_SOURCES_DIR}/MessageNames.cpp
+            ${WebKit_DERIVED_SOURCES_DIR}/MessageNamesGPU.cpp
+            ${WebKit_DERIVED_SOURCES_DIR}/MessageNamesLookup.cpp
+            ${WebKit_DERIVED_SOURCES_DIR}/MessageNamesModel.cpp
+            ${WebKit_DERIVED_SOURCES_DIR}/MessageNamesNetworking.cpp
+        )
     endif ()
 
     unset(_absolute_outputs)
@@ -1405,6 +1425,7 @@ set(WebKit_WEBDRIVER_BIDI_PROTOCOL_GENERATOR_INPUTS
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiScript.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiSession.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiStorage.json
+    ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiWebExtension.json
 )
 
 set(_platform_defines_file_arg)
@@ -1445,19 +1466,6 @@ list(APPEND WebKit_SOURCES
     ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiBackendDispatchers.cpp
     ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiFrontendDispatchers.cpp
     ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiProtocolObjects.cpp
-)
-
-add_custom_command(
-    OUTPUT ${WebKit_DERIVED_SOURCES_DIR}/WebAutomationSessionProxyScriptSource.h ${WebKit_DERIVED_SOURCES_DIR}/WebAutomationSessionProxy.min.js
-    MAIN_DEPENDENCY ${WEBKIT_DIR}/WebProcess/Automation/WebAutomationSessionProxy.js
-    DEPENDS ${JavaScriptCore_SCRIPTS_DIR}/xxd.pl ${JavaScriptCore_SCRIPTS_DIR}/jsmin.py
-    COMMAND ${CMAKE_COMMAND} -E echo "//# sourceURL=__InjectedScript_WebAutomationSessionProxy.js" > ${WebKit_DERIVED_SOURCES_DIR}/WebAutomationSessionProxy.min.js
-    COMMAND ${PYTHON_EXECUTABLE} ${JavaScriptCore_SCRIPTS_DIR}/jsmin.py < ${WEBKIT_DIR}/WebProcess/Automation/WebAutomationSessionProxy.js >> ${WebKit_DERIVED_SOURCES_DIR}/WebAutomationSessionProxy.min.js
-    COMMAND ${PERL_EXECUTABLE} ${JavaScriptCore_SCRIPTS_DIR}/xxd.pl WebAutomationSessionProxyScriptSource ${WebKit_DERIVED_SOURCES_DIR}/WebAutomationSessionProxy.min.js ${WebKit_DERIVED_SOURCES_DIR}/WebAutomationSessionProxyScriptSource.h
-    VERBATIM)
-
-list(APPEND WebKit_HEADERS
-    ${WebKit_DERIVED_SOURCES_DIR}/WebAutomationSessionProxyScriptSource.h
 )
 
 # Log messages
@@ -1579,7 +1587,6 @@ if (SWIFT_REQUIRED)
         ${WEBKIT_DIR}/Shared/IPCTesterReceiver.swift
         ${WEBKIT_DIR}/Shared/RunJavaScriptResult.swift
         ${WEBKIT_DIR}/Shared/WTFExpected+Extras.swift
-        ${WEBKIT_DIR}/UIProcess/StdlibExtras.swift
         ${WebKit_DERIVED_SOURCES_DIR}/IPCTesterReceiverMessageReceiver.swift
     )
 endif ()
@@ -1636,7 +1643,7 @@ endif ()
 if (SWIFT_REQUIRED)
     if (WEBKIT_PLATFORM_MAC)
         WEBKIT_ADD_SWIFT_PREWARM(WebKit SwiftPrewarmMac.swift
-            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${_swift_tba_resp}")
+            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${CMAKE_CURRENT_BINARY_DIR}/WebKit.swift-tba-availability-macros.resp")
         # _WebKit_SwiftUI has no C++ interop either, so it shares WebKitSwift's modules.
         WEBKIT_ADD_SWIFT_PREWARM(WebKitSwift SwiftPrewarmObjCMac.swift
             RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp")
@@ -1647,9 +1654,9 @@ if (SWIFT_REQUIRED)
         WEBKIT_ORDER_SWIFT_COMPILE_AFTER(SwiftPrewarmObjCMac PAL)
     elseif (WEBKIT_SDK_IS_IOS_FAMILY AND NOT WEBKIT_SDK_IS_MACCATALYST)
         WEBKIT_ADD_SWIFT_PREWARM(WebKit SwiftPrewarmIOS.swift
-            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${_swift_tba_resp}")
+            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${CMAKE_CURRENT_BINARY_DIR}/WebKit.swift-tba-availability-macros.resp")
         WEBKIT_ADD_SWIFT_PREWARM(WebKitSwift SwiftPrewarmObjCIOS.swift
-            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${_swift_tba_resp}")
+            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${CMAKE_CURRENT_BINARY_DIR}/WebKitSwift.swift-tba-availability-macros.resp")
         add_dependencies(_WebKit_SwiftUI SwiftPrewarmObjCIOS)
         WEBKIT_ORDER_SWIFT_COMPILE_AFTER(SwiftPrewarmObjCIOS PAL)
     endif ()

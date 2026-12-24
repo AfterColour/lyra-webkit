@@ -26,6 +26,8 @@
 #include "config.h"
 #include "FontSelectionAlgorithm.h"
 
+#include <wtf/Borrow.h>
+
 namespace WebCore {
 
 FontSelectionAlgorithm::FontSelectionAlgorithm(FontSelectionRequest request, Vector<Capabilities>&& capabilities, std::optional<Capabilities> bounds)
@@ -100,22 +102,22 @@ auto FontSelectionAlgorithm::styleDistance(Capabilities capabilities) const -> D
     }
 
     if (requestSlope >= FontSelectionValue()) {
-        if (slope.maximum >= FontSelectionValue() && slope.maximum < requestSlope)
+        if (slope.maximum > FontSelectionValue() && slope.maximum < requestSlope)
             return { requestSlope - slope.maximum, slope.maximum };
         if (slope.minimum > requestSlope)
             return { slope.minimum, slope.minimum };
-        ASSERT(slope.maximum < FontSelectionValue());
-        auto threshold = std::max(requestSlope, m_capabilitiesBounds.slope.maximum);
+        ASSERT(slope.maximum <= FontSelectionValue());
+        auto threshold = std::max(requestSlope, m_capabilitiesBounds.slope.maximum) + FontSelectionValue(1);
         return { threshold - slope.maximum, slope.maximum };
     }
 
     if (requestSlope > -italicThreshold()) {
-        if (slope.minimum > requestSlope && slope.minimum <= FontSelectionValue())
+        if (slope.minimum > requestSlope && slope.minimum < FontSelectionValue())
             return { slope.minimum - requestSlope, slope.minimum };
         if (slope.maximum < requestSlope)
             return { -slope.maximum, slope.maximum };
-        ASSERT(slope.minimum > FontSelectionValue());
-        auto threshold = std::min(requestSlope, m_capabilitiesBounds.slope.minimum);
+        ASSERT(slope.minimum >= FontSelectionValue());
+        auto threshold = std::min(requestSlope, m_capabilitiesBounds.slope.minimum) - FontSelectionValue(1);
         return { slope.minimum - threshold, slope.minimum };
     }
 
@@ -182,9 +184,9 @@ const Vector<bool>& FontSelectionAlgorithm::ensureEliminatedCapabilities()
 {
     if (!m_eliminatedCapabilities) {
         Vector<bool, 256> eliminated(FillWith { }, m_capabilities.size(), false);
-        filterCapability(eliminated.mutableSpan(), &FontSelectionAlgorithm::widthDistance, &Capabilities::width);
-        filterCapability(eliminated.mutableSpan(), &FontSelectionAlgorithm::styleDistance, &Capabilities::slope);
-        filterCapability(eliminated.mutableSpan(), &FontSelectionAlgorithm::weightDistance, &Capabilities::weight);
+        filterCapability(borrow(eliminated)->mutableSpan(), &FontSelectionAlgorithm::widthDistance, &Capabilities::width);
+        filterCapability(borrow(eliminated)->mutableSpan(), &FontSelectionAlgorithm::styleDistance, &Capabilities::slope);
+        filterCapability(borrow(eliminated)->mutableSpan(), &FontSelectionAlgorithm::weightDistance, &Capabilities::weight);
         m_eliminatedCapabilities = WTF::move(eliminated);
     }
     return *m_eliminatedCapabilities;

@@ -38,7 +38,6 @@
 #include "ElementChildIteratorInlines.h"
 #include "ElementRareData.h"
 #include "EventHandler.h"
-#include "EventLoop.h"
 #include "FloatRect.h"
 #include "FloatSize.h"
 #include "FrameDestructionObserverInlines.h"
@@ -58,6 +57,7 @@
 #include "SharedBuffer.h"
 #include "SimpleRange.h"
 #include "StyleZoomPrimitivesInlines.h"
+#include "TaskSource.h"
 #include "Text.h"
 #include "TextIterator.h"
 #include "TextRecognitionResult.h"
@@ -81,13 +81,13 @@ namespace WebCore::ImageOverlay {
 
 static const AtomString& imageOverlayElementIdentifier()
 {
-    static MainThreadNeverDestroyed<const AtomString> identifier("image-overlay"_s);
+    static NeverDestroyed<const AtomString> identifier("image-overlay"_s);
     return identifier;
 }
 
 static const AtomString& imageOverlayDataDetectorClass()
 {
-    static MainThreadNeverDestroyed<const AtomString> className("image-overlay-data-detector-result"_s);
+    static NeverDestroyed<const AtomString> className("image-overlay-data-detector-result"_s);
     return className;
 }
 
@@ -95,19 +95,19 @@ static const AtomString& imageOverlayDataDetectorClass()
 
 static const AtomString& imageOverlayLineClass()
 {
-    static MainThreadNeverDestroyed<const AtomString> className("image-overlay-line"_s);
+    static NeverDestroyed<const AtomString> className("image-overlay-line"_s);
     return className;
 }
 
 static const AtomString& imageOverlayTextClass()
 {
-    static MainThreadNeverDestroyed<const AtomString> className("image-overlay-text"_s);
+    static NeverDestroyed<const AtomString> className("image-overlay-text"_s);
     return className;
 }
 
 static const AtomString& imageOverlayBlockClass()
 {
-    static MainThreadNeverDestroyed<const AtomString> className("image-overlay-block"_s);
+    static NeverDestroyed<const AtomString> className("image-overlay-block"_s);
     return className;
 }
 
@@ -202,7 +202,7 @@ void removeOverlaySoonIfNeeded(HTMLElement& element)
     if (!hasOverlay(element))
         return;
 
-    protect(protect(element.document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { element }] {
+    protect(element.document())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { element }] {
         RefPtr element = weakElement.get();
         if (!element)
             return;

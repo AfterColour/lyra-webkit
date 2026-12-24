@@ -52,6 +52,8 @@
 - __lookupSetter__
 - add
 - additionalJettisonReason
+- allKeyed
+- allSettledKeyed
 - alphabet
 - anonymous
 - arguments
@@ -600,7 +602,6 @@
 - generatorFieldNext
 - generatorFieldThis
 - GeneratorResumeModeNormal
-- GeneratorResumeModeThrow
 - GeneratorResumeModeReturn
 - GeneratorStateCompleted
 - GeneratorStateExecuting
@@ -799,7 +800,6 @@
 - flatMap
 - fromAsync
 - fromEntries
-- generatorResume
 - getAsyncDisposeMethod
 - getDisposeMethod
 - getIteratorFlattenable

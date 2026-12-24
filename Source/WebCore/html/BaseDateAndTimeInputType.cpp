@@ -494,6 +494,7 @@ void BaseDateAndTimeInputType::setPopupIsVisible(bool visible)
         return;
     Style::PseudoClassChangeInvalidation styleInvalidation(*protect(element()), CSSSelector::PseudoClass::Open, visible);
     m_popupIsVisible = visible;
+    protect(element())->invalidateRendererState();
 }
 
 void BaseDateAndTimeInputType::showDateTimeChooser(const DateTimeChooserParameters& parameters)
@@ -666,10 +667,10 @@ bool BaseDateAndTimeInputType::setupDateTimeChooserParameters(DateTimeChooserPar
     parameters.required = element->isRequired();
 
     if (!document->settings().langAttributeAwareFormControlUIEnabled())
-        parameters.locale = AtomString { defaultLanguage() };
+        parameters.locale = AtomString { defaultLanguage().get() };
     else {
         AtomString locale = element->effectiveLang();
-        parameters.locale = locale.isEmpty() ? AtomString { defaultLanguage() } : locale;
+        parameters.locale = locale.isEmpty() ? AtomString { defaultLanguage().get() } : locale;
     }
 
     auto stepRange = createStepRange(AnyStepHandling::Reject);

@@ -90,7 +90,7 @@ public:
 
     Procedure& proc() { return m_proc; }
     
-    const Vector<Reg>& regsInPriorityOrder(Bank bank) const
+    const Vector<Reg>& regsInPriorityOrder(Bank bank) const LIFETIME_BOUND
     {
         switch (bank) {
         case GP:
@@ -359,7 +359,6 @@ public:
     RegisterSet mutableGPRs();
     ScalarRegisterSet pinnedRegisters() const { return m_pinnedRegs; }
     
-    void emitDefaultPrologue(CCallHelpers&, GenerationContext&);
     void emitEpilogue(CCallHelpers&);
 
     std::unique_ptr<GenerateAndAllocateRegisters> m_generateAndAllocateRegisters;
@@ -375,7 +374,7 @@ private:
 
     void setRegsInPriorityOrder(Bank, const Vector<Reg>&);
     
-    Vector<Reg>& regsInPriorityOrderImpl(Bank bank)
+    Vector<Reg>& regsInPriorityOrderImpl(Bank bank) LIFETIME_BOUND
     {
         switch (bank) {
         case GP:

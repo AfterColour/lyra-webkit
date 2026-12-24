@@ -88,6 +88,8 @@ NODELETE static void prepareConfiguration(webrtc::PeerConnectionInterface::RTCCo
 RefPtr<LibWebRTCMediaEndpoint> LibWebRTCMediaEndpoint::create(RTCPeerConnection& peerConnection, LibWebRTCProvider& client, Document& document, webrtc::PeerConnectionInterface::RTCConfiguration&& configuration, bool shouldEnableServiceClass)
 {
     prepareConfiguration(configuration);
+    if (document.settings().webRTCPostQuantumKeyAgreementEnabled())
+        configuration.crypto_options.ephemeral_key_exchange_cipher_groups.AddFirst(webrtc::CryptoOptions::EphemeralKeyExchangeCipherGroups::kX25519_MLKEM768);
 
     client.setUseL4S(document.settings().webRTCL4SEnabled());
     client.setUseWebCoreVideoDecoder(document.settings().webRTCWebCoreVideoDecoderEnabled());
@@ -159,6 +161,7 @@ bool LibWebRTCMediaEndpoint::setConfiguration(webrtc::PeerConnectionInterface::R
 
     auto oldConfiguration = m_backend->GetConfiguration();
     configuration.certificates = oldConfiguration.certificates;
+    configuration.crypto_options.ephemeral_key_exchange_cipher_groups = oldConfiguration.crypto_options.ephemeral_key_exchange_cipher_groups;
     return m_backend->SetConfiguration(WTF::move(configuration)).ok();
 }
 
@@ -379,7 +382,7 @@ void LibWebRTCMediaEndpoint::collectTransceivers(Vector<Ref<RTCRtpTransceiver>>&
         peerConnectionBackend->addInternalTransceiver(makeUniqueRef<LibWebRTCRtpTransceiverBackend>(toRef(WTF::move(rtcTransceiver))), rtcReceiver->media_type() == webrtc::MediaType::AUDIO ? RealtimeMediaSource::Type::Audio : RealtimeMediaSource::Type::Video);
     }
 
-    for (auto& transceiver : borrow(currentTransceivers))
+    for (Ref transceiver : borrow(currentTransceivers))
         peerConnectionBackend->removeTransceiver(transceiver);
 }
 
@@ -652,7 +655,7 @@ static std::optional<PeerConnectionBackend::DescriptionStates> descriptionsFromP
 void LibWebRTCMediaEndpoint::addIceCandidate(std::unique_ptr<webrtc::IceCandidate>&& candidate, PeerConnectionBackend::AddIceCandidateCallback&& callback)
 {
     m_backend->AddIceCandidate(WTF::move(candidate), [task = createSharedTask<PeerConnectionBackend::AddIceCandidateCallbackFunction>(WTF::move(callback)), backend = m_backend]<typename Error> (Error&& error) mutable {
-        callOnMainThread([task = WTF::move(task), descriptions = crossThreadCopy(descriptionsFromPeerConnection(backend.get())), error = std::forward<Error>(error)] () mutable {
+        callOnMainThread([task = WTF::move(task), descriptions = descriptionsFromPeerConnection(backend.get()), error = std::forward<Error>(error)] mutable {
             if (!error.ok()) {
                 task->run(toException(error));
                 return;
@@ -671,7 +674,7 @@ void LibWebRTCMediaEndpoint::OnIceCandidate(const webrtc::IceCandidate *rtcCandi
 
     auto sdpMLineIndex = safeCast<unsigned short>(rtcCandidate->sdp_mline_index());
 
-    callOnMainThread([protectedThis = Ref { *this }, descriptions = crossThreadCopy(descriptionsFromPeerConnection(m_backend.get())), mid = fromStdString(rtcCandidate->sdp_mid()), sdp = fromStdString(sdp), sdpMLineIndex, url = fromStdString(rtcCandidate->server_url())]() mutable {
+    callOnMainThread([protectedThis = Ref { *this }, descriptions = descriptionsFromPeerConnection(m_backend.get()), mid = fromStdString(rtcCandidate->sdp_mid()), sdp = fromStdString(sdp), sdpMLineIndex, url = fromStdString(rtcCandidate->server_url())] mutable {
         if (protectedThis->isStopped())
             return;
         protect(protectedThis->m_peerConnectionBackend)->newICECandidate(WTF::move(sdp), WTF::move(mid), sdpMLineIndex, WTF::move(url), WTF::move(descriptions));
@@ -739,18 +742,7 @@ struct LibWebRTCMediaEndpointTransceiverState {
     String mid;
     Vector<String> receiverStreamIds;
     std::optional<RTCRtpTransceiverDirection> firedDirection;
-
-    LibWebRTCMediaEndpointTransceiverState isolatedCopy() &&;
 };
-
-inline LibWebRTCMediaEndpointTransceiverState LibWebRTCMediaEndpointTransceiverState::isolatedCopy() &&
-{
-    return {
-        WTF::move(mid).isolatedCopy(),
-        crossThreadCopy(WTF::move(receiverStreamIds)),
-        firedDirection
-    };
-}
 
 static LibWebRTCMediaEndpointTransceiverState toLibWebRTCMediaEndpointTransceiverState(const webrtc::RtpTransceiverInterface& transceiver)
 {
@@ -782,10 +774,9 @@ Vector<Ref<MediaStream>> LibWebRTCMediaEndpoint::mediaStreamsFromRTCStreamIds(co
 {
     Ref document = downcast<Document>(*m_peerConnectionBackend->connection().scriptExecutionContext());
     return WTF::map(receiverStreamIds, [this, &document](auto& id) {
-        auto addResult = m_remoteStreamsById.ensure(id, [id, &document]() {
+        return m_remoteStreamsById.ensure(id, [id, &document] {
             return MediaStream::create(document, MediaStreamPrivate::create(document->logger(), { }, String(id)), MediaStream::AllowEventTracks::Yes);
-        });
-        return addResult.iterator->value;
+        }).iterator->value;
     });
 }
 
@@ -802,7 +793,7 @@ void LibWebRTCMediaEndpoint::setLocalSessionDescriptionSucceeded()
     if (isStopped())
         return;
 
-    callOnMainThread([protectedThis = Ref { *this }, descriptions = crossThreadCopy(descriptionsFromPeerConnection(m_backend.get(), GatherSignalingState::Yes)), rtcTransceiverStates = crossThreadCopy(transceiverStatesFromPeerConnection(*m_backend)), sctpState = SctpTransportState(m_backend->GetSctpTransport())]() mutable {
+    callOnMainThread([protectedThis = Ref { *this }, descriptions = descriptionsFromPeerConnection(m_backend.get(), GatherSignalingState::Yes), rtcTransceiverStates = transceiverStatesFromPeerConnection(*m_backend), sctpState = SctpTransportState(m_backend->GetSctpTransport())] mutable {
         if (protectedThis->isStopped())
             return;
 
@@ -824,7 +815,7 @@ void LibWebRTCMediaEndpoint::setRemoteSessionDescriptionSucceeded()
     if (isStopped())
         return;
 
-    callOnMainThread([protectedThis = Ref { *this }, descriptions = crossThreadCopy(descriptionsFromPeerConnection(m_backend.get(), GatherSignalingState::Yes)), rtcTransceiverStates = crossThreadCopy(transceiverStatesFromPeerConnection(*m_backend)), sctpState = SctpTransportState(m_backend->GetSctpTransport())]() mutable {
+    callOnMainThread([protectedThis = Ref { *this }, descriptions = descriptionsFromPeerConnection(m_backend.get(), GatherSignalingState::Yes), rtcTransceiverStates = transceiverStatesFromPeerConnection(*m_backend), sctpState = SctpTransportState(m_backend->GetSctpTransport())] mutable {
         if (protectedThis->isStopped())
             return;
 
@@ -853,11 +844,11 @@ public:
     {
     }
 
-    String toJSONString() const
+    RefPtr<StringImpl> toJSONString() const
     {
         if (m_jsonString.isNull())
             m_jsonString = String::fromLatin1(m_stats.ToJson().c_str());
-        return m_jsonString;
+        return m_jsonString.impl();
     }
 
 private:
@@ -962,9 +953,9 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::RTCStatsLogger> {
-    static String toString(const WebCore::RTCStatsLogger& logger)
+    static RefPtr<StringImpl> toString(const WebCore::RTCStatsLogger& logger)
     {
-        return String(logger.toJSONString());
+        return logger.toJSONString();
     }
 };
 

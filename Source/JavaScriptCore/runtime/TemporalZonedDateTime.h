@@ -58,9 +58,9 @@ public:
     DECLARE_INFO;
 
     ISO8601::ExactTime exactTime() const { return m_exactTime; }
-    const TimeZone& timeZone() const { return m_timeZone; }
-    String timeZoneId() const { return m_timeZone.toString(); }
-    String calendarId() const { return TemporalCore::calendarIDToString(m_calendarID).toString(); }
+    const TimeZone& timeZone() const LIFETIME_BOUND { return m_timeZone; }
+    RefPtr<StringImpl> timeZoneId() const { return m_timeZone.toString(); }
+    RefPtr<StringImpl> calendarId() const { return intlAvailableCalendars()[m_calendarID]; }
     CalendarID calendarID() const { return m_calendarID; }
 
     std::optional<int64_t> getOffsetNanoseconds(JSGlobalObject*) const;

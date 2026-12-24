@@ -30,6 +30,9 @@
 #include "BackgroundProcessResponsivenessTimer.h"
 #include "EnhancedSecurity.h"
 #include "GPUProcessConnectionIdentifier.h"
+#if ENABLE(GPU_PROCESS)
+#include "GPUProcessProxy.h"
+#endif
 #include "LoadedWebArchive.h"
 #include "MessageReceiverMap.h"
 #include "NetworkProcessProxy.h"
@@ -102,14 +105,6 @@
 #include "WasmDebuggerDebuggable.h"
 #endif
 
-#if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
-#include "ImageBufferBackendHandle.h"
-#include <WebCore/ImageBuffer.h>
-#include <WebCore/PlaceholderFrameIdentifier.h>
-#include <WebCore/PlaceholderRenderingContextIdentifier.h>
-#include <WebCore/PlatformLayerIdentifier.h>
-#endif
-
 namespace API {
 class Navigation;
 class PageConfiguration;
@@ -160,6 +155,7 @@ class WebProcessPool;
 class WebUserContentControllerProxy;
 class WebsiteDataStore;
 
+struct BidiPreloadScripts;
 struct CoreIPCAuditToken;
 struct GPUProcessConnectionParameters;
 struct ModelProcessConnectionParameters;
@@ -175,6 +171,7 @@ struct WebsiteData;
 enum class ProcessTerminationReason : uint8_t;
 enum class ProcessThrottleState : uint8_t;
 enum class RemoteWorkerType : uint8_t;
+enum class SelectionInSnapshot : bool;
 enum class WebsiteDataType : uint32_t;
 
 #if ENABLE(MEDIA_STREAM)
@@ -229,8 +226,7 @@ public:
     static void forWebPagesWithOrigin(PAL::SessionID, const WebCore::SecurityOriginData&, NOESCAPE const Function<void(WebPageProxy&)>&);
     void addAllowedFirstPartyForCookies(const WebCore::Site&, LoadedWebArchive);
     const std::pair<LoadedWebArchive, HashSet<WebCore::Site>>& allowedFirstPartiesForCookiesData() const LIFETIME_BOUND { return m_allowedFirstPartiesForCookies; }
-    bool hasCommittedWebArchive() const { return m_hasCommittedWebArchive; }
-    void setHasCommittedWebArchive() { m_hasCommittedWebArchive = true; }
+    bool mayHostWebArchive() const { return m_allowedFirstPartiesForCookies.first == LoadedWebArchive::Yes; }
 
     void initializeWebProcess(WebProcessCreationParameters&&);
 
@@ -298,6 +294,7 @@ public:
     static RefPtr<WebProcessProxy> processForIdentifier(WebCore::ProcessIdentifier);
     static Ref<WebProcessProxy> fromConnection(const IPC::Connection&);
     static Vector<Ref<WebProcessProxy>> allProcesses();
+    static Vector<Ref<WebPageProxy>> globalPages();
     NODELETE static WebPageProxy* webPage(WebPageProxyIdentifier);
     NODELETE static WebPageProxy* webPage(WebCore::PageIdentifier);
     NODELETE static WebPageProxy* audioCapturingWebPage();
@@ -321,6 +318,11 @@ public:
     void removeProvisionalPageProxy(ProvisionalPageProxy&);
     void addRemotePageProxy(RemotePageProxy&);
     void removeRemotePageProxy(RemotePageProxy&);
+    void forEachWebPage(NOESCAPE const Function<void(WebPageProxy&, WebCore::PageIdentifier)>&);
+
+#if ENABLE(WEBDRIVER_BIDI)
+    void setBidiPreloadScripts(WebCore::PageIdentifier, const BidiPreloadScripts&, CompletionHandler<void()>&&);
+#endif
 
     Vector<Ref<WebPageProxy>> pages() const;
     Vector<Ref<WebPageProxy>> mainPages() const;
@@ -340,6 +342,10 @@ public:
 
 #if ENABLE(NOTIFY_BLOCKING)
     void getNotifyStateForTesting(const String&, CompletionHandler<void(std::optional<uint64_t>)>&&);
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING) && ENABLE(IPC_TESTING_API)
+    void flushScriptSourceProfilerForTesting(CompletionHandler<void()>&&);
 #endif
 
     bool isRunningServiceWorkers() const { return !!m_serviceWorkerInformation; }
@@ -495,6 +501,10 @@ public:
     enum ShutdownPreventingScopeType { };
     using ShutdownPreventingScopeCounter = RefCounter<ShutdownPreventingScopeType>;
     ShutdownPreventingScopeCounter::Token shutdownPreventingScope() { return m_shutdownPreventingScopeCounter.count(); }
+#if ENABLE(GPU_PROCESS)
+    void didCreateGPUProcessConnection();
+    static void setGPUProcessShutdownPreventingScopeTimeoutForTesting(Seconds);
+#endif
 
     void didStartProvisionalLoadForMainFrame(const URL&);
     void didCommitMainFrameLoad(const URL&);
@@ -709,15 +719,6 @@ public:
     void takeInvalidMessageStringForTesting(CompletionHandler<void(String&&)>&&);
 #endif
 
-#if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
-    void commitOffscreenCanvasPlaceholderFrame(WebCore::RemotePlaceholderRenderingContextIdentifier&&, WebCore::ImageBufferTransferHandle&&, std::optional<ImageBufferBackendHandle>&& layerContentsHandle, bool originClean, bool opaque, CompletionHandler<void(bool)>&&);
-    void offscreenCanvasPlaceholderCreated(WebCore::PlaceholderRenderingContextIdentifier);
-    void offscreenCanvasPlaceholderDestroyed(WebCore::PlaceholderRenderingContextIdentifier);
-    // Called by WebPageProxy, which is the authority on the page the layer belongs to.
-    void setOffscreenCanvasPlaceholderLayer(WebCore::PlaceholderRenderingContextIdentifier, WebPageProxyIdentifier, std::optional<WebCore::PlatformLayerIdentifier>);
-    static void removeOffscreenCanvasPlaceholdersForProcess(WebCore::ProcessIdentifier);
-#endif
-
     void setIneligbleForWebProcessCache() { m_isEligibleForWebProcessCache = false; }
     bool isEligibleForWebProcessCache() const { return m_isEligibleForWebProcessCache; }
 
@@ -738,6 +739,9 @@ public:
     };
     FirstPartyAccessResult allowsFirstPartyAccess(const WebCore::RegistrableDomain&) const;
     FirstPartyAccessResult participatesInPageWithFirstPartySite(const WebCore::Site&) const;
+    // Latched, because the content of a page without site isolation can outlive the page's registration here.
+    bool hasHostedPageWithoutSiteIsolation() const { return m_hasHostedPageWithoutSiteIsolation; }
+    void recordPageWithoutSiteIsolationIfNeeded(WebPageProxy&);
 
 private:
     Type type() const final { return Type::WebContent; }
@@ -779,7 +783,6 @@ private:
     using WebProcessProxyMap = HashMap<WebCore::ProcessIdentifier, CheckedRef<WebProcessProxy>>;
     NODELETE static WebProcessProxyMap& allProcessMap();
     NODELETE static WebPageProxyMap& globalPageMap();
-    static Vector<Ref<WebPageProxy>> globalPages();
 
     void initializePreferencesForGPUAndNetworkProcesses(const WebPageProxy&);
 
@@ -805,7 +808,7 @@ private:
 #if ENABLE(GPU_PROCESS)
     void createGPUProcessConnection(GPUProcessConnectionIdentifier, IPC::Connection::Handle&&);
     void gpuProcessConnectionDidBecomeUnresponsive(GPUProcessConnectionIdentifier);
-    void drawFrameToSnapshot(WebCore::FrameIdentifier, const WebCore::IntRect& rectRelativeToVisibleContent, RemoteSnapshotIdentifier, WebCore::RenderingMode, const WebCore::FloatSize& scale);
+    void drawFrameToSnapshot(WebCore::FrameIdentifier, const WebCore::IntRect& rectRelativeToVisibleContent, RemoteSnapshotIdentifier, WebCore::RenderingMode, const WebCore::FloatSize& scale, SelectionInSnapshot);
 #endif
 
 #if HAVE(IOSURFACE)
@@ -825,7 +828,7 @@ private:
 
     void updateBackgroundResponsivenessTimer();
 
-    void processDidTerminateOrFailedToLaunch(ProcessTerminationReason, ProcessID);
+    void processDidTerminateOrFailedToLaunch(ProcessTerminationReason);
     Vector<PageProcessTermination> classifyAffectedPagesUponTermination() const;
 
     void didStartRunningProcess();
@@ -835,7 +838,6 @@ private:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
     void didReceiveSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&) override;
     void didClose(IPC::Connection&) final;
-    void didClose(IPC::Connection&, ProcessID);
     void didReceiveInvalidMessage(IPC::Connection&, IPC::MessageName, const Vector<uint32_t>& indicesOfObjectsFailingDecoding) override;
     bool dispatchMessage(IPC::Connection&, IPC::Decoder&);
     bool dispatchSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&);
@@ -849,7 +851,6 @@ private:
 
     void didCollectPrewarmInformation(IPC::Untrusted<WebCore::RegistrableDomain>&&, const WebCore::PrewarmInformation&);
 
-    void didCompleteAutofill(IPC::Untrusted<WebCore::Site>&&);
     void didObserveFirstPartyUserGesture(IPC::Untrusted<WebCore::Site>&&);
 
     void logDiagnosticMessageForResourceLimitTermination(const String& limitKey);
@@ -870,10 +871,6 @@ private:
     
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
     void requestAXAuthenticationDecision(CoreIPCAuditToken&&, CompletionHandler<void(uint32_t)>&&);
-#endif
-
-#if PLATFORM(COCOA)
-    NODELETE bool messageSourceIsValidWebContentProcess();
 #endif
 
     bool shouldTakeNearSuspendedAssertion() const;
@@ -962,7 +959,7 @@ private:
 
     bool m_hasCommittedAnyProvisionalLoads { false };
     bool m_hasCommittedAnyMeaningfulProvisionalLoads { false }; // True if the process has committed a provisional load to a URL that was not about:*.
-    bool m_hasCommittedWebArchive { false };
+    bool m_hasHostedPageWithoutSiteIsolation { false };
     bool m_isPrewarmed;
     bool m_isPrintProcess { false };
     LockdownMode m_lockdownMode { LockdownMode::Disabled };
@@ -1004,6 +1001,12 @@ private:
     std::optional<WebProcessWithMediaStreamingToken> m_mediaStreamingActivity;
 
     ShutdownPreventingScopeCounter m_shutdownPreventingScopeCounter;
+#if ENABLE(GPU_PROCESS)
+    void preventGPUProcessShutdownUntilConnection();
+    void clearGPUProcessShutdownPreventingScope();
+    GPUProcessProxy::ShutdownPreventingScopeCounter::Token m_gpuProcessShutdownPreventingScope;
+    RunLoop::Timer m_gpuProcessShutdownPreventingScopeTimer;
+#endif
 
 #if ENABLE(IPC_TESTING_API)
     bool m_ignoreInvalidMessageForTesting { false };

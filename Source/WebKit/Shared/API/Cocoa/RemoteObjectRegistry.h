@@ -26,42 +26,45 @@
 #pragma once
 
 #include "MessageReceiver.h"
-#include "ProcessThrottler.h"
+#include "WebKitSharedExportMacros.h"
 #include "WebPageProxyIdentifier.h"
-#include <wtf/HashMap.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakObjCPtr.h>
 #include <wtf/WeakPtr.h>
 
 OBJC_CLASS _WKRemoteObjectRegistry;
 
+namespace Messages::RemoteObjectRegistry {
+class CallReplyBlock;
+class InvokeMethod;
+class ReleaseUnusedReplyBlock;
+}
+
 namespace WebKit {
 
 class RemoteObjectInvocation;
 class UserData;
-class WebPage;
-class WebProcessProxy;
 
 class RemoteObjectRegistry : public IPC::MessageReceiver {
     WTF_MAKE_TZONE_ALLOCATED(RemoteObjectRegistry);
 public:
-    virtual ~RemoteObjectRegistry();
+    WEBKIT_SHARED_EXPORT virtual ~RemoteObjectRegistry();
 
-    virtual void sendInvocation(const RemoteObjectInvocation&);
+    WEBKIT_SHARED_EXPORT virtual void sendInvocation(const RemoteObjectInvocation&);
     void sendReplyBlock(uint64_t replyID, const UserData& blockInvocation);
     void sendUnusedReply(uint64_t replyID);
 
     // IPC::MessageReceiver
-    void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
+    WEBKIT_SHARED_EXPORT void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
 
 protected:
-    explicit RemoteObjectRegistry(_WKRemoteObjectRegistry *);
-    using MessageSender = Variant<std::reference_wrapper<WebProcessProxy>, std::reference_wrapper<WebPage>>;
+    WEBKIT_SHARED_EXPORT explicit RemoteObjectRegistry(_WKRemoteObjectRegistry *);
 private:
-    virtual RefPtr<ProcessThrottler::BackgroundActivity> backgroundActivity(ASCIILiteral) { return nullptr; }
-    virtual std::optional<MessageSender> messageSender() = 0;
-    virtual std::optional<uint64_t> messageDestinationID() = 0;
-    template<typename M> void send(M&&);
+    virtual void send(Messages::RemoteObjectRegistry::InvokeMethod&&) = 0;
+    virtual void send(Messages::RemoteObjectRegistry::CallReplyBlock&&) = 0;
+    virtual void send(Messages::RemoteObjectRegistry::ReleaseUnusedReplyBlock&&) = 0;
+    virtual void addPendingReply(uint64_t) { }
+    virtual void removePendingReply(uint64_t) { }
 
     // Message handlers
     void invokeMethod(const RemoteObjectInvocation&);
@@ -69,7 +72,6 @@ private:
     void releaseUnusedReplyBlock(uint64_t replyID);
 
     WeakObjCPtr<_WKRemoteObjectRegistry> m_remoteObjectRegistry;
-    HashMap<uint64_t, RefPtr<ProcessThrottler::BackgroundActivity>> m_pendingReplies;
 };
 
 } // namespace WebKit

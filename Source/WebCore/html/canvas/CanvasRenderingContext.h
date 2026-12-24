@@ -44,6 +44,7 @@ class CSSStyleImageValue;
 class CachedImage;
 class CanvasPattern;
 class ColorSpace;
+class Filter;
 class GraphicsLayer;
 class HTMLCanvasElement;
 class HTMLImageElement;
@@ -115,7 +116,7 @@ public:
 
 #if ENABLE(OFFSCREEN_CANVAS)
     virtual bool commitToPlaceholder(PlaceholderRenderingContextSource&, const std::optional<IntRect>&) { return false; }
-#if USE(COORDINATED_GRAPHICS)
+#if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
     virtual bool hasDisplayBuffersForPlaceholder() const { return false; }
 #endif
 #endif
@@ -134,6 +135,10 @@ public:
     virtual bool needsPreparationForDisplay() const { return false; }
     // Swaps the current drawing buffer to display buffer.
     virtual void prepareForDisplay() { }
+
+    // Returns false when the caller should draw the bitmap instead.
+    virtual bool drawRecordingForPrinting(GraphicsContext&, const FloatRect&) { return false; }
+    virtual void stopRecordingForPrinting() { }
 
     virtual std::optional<FramesPerSecond> preferredRenderingUpdateFramesPerSecond() const { return std::nullopt; }
 
@@ -180,6 +185,7 @@ protected:
     bool taintsOrigin(const SVGImageElement*);
     bool taintsOrigin(const HTMLVideoElement*);
     bool taintsOrigin(const ImageBitmap*);
+    bool taintsOrigin(const Filter*);
     bool taintsOrigin(const URL&);
 
     template<class T> void checkOrigin(const T* arg)

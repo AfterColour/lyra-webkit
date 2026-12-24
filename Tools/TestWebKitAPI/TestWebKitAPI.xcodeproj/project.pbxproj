@@ -135,7 +135,6 @@
 		5CABDBE92735C9BD00B88BCB /* UnifiedSource8-nonARC.mm in Sources */ = {isa = PBXBuildFile; fileRef = 5CABDBBC2735C9BD00B88BCB /* UnifiedSource8-nonARC.mm */; };
 		5CABDBEA2735C9BD00B88BCB /* UnifiedSource37-nonARC.mm in Sources */ = {isa = PBXBuildFile; fileRef = 5CABDBBD2735C9BD00B88BCB /* UnifiedSource37-nonARC.mm */; };
 		5CABDBEB2735C9BD00B88BCB /* UnifiedSource32-nonARC.mm in Sources */ = {isa = PBXBuildFile; fileRef = 5CABDBBE2735C9BD00B88BCB /* UnifiedSource32-nonARC.mm */; };
-		7A1C4E2F2E8B9D0100A1B2D1 /* QuirkTable.json in Copy Resources */ = {isa = PBXBuildFile; fileRef = 7A1C4E2F2E8B9D0100A1B2D0 /* QuirkTable.json */; };
 		7B6FF89728C22D9400CA76B0 /* WebKit.framework in Product Dependencies */ = {isa = PBXBuildFile; fileRef = 2B648DBA28C1C1F700791F2B /* WebKit.framework */; };
 		7B9FC3AA28A26137007570E7 /* libicucore.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = 7C83E0331D0A5F2700FEBCF3 /* libicucore.dylib */; };
 		7B9FC3AD28A26137007570E7 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 574F55D0204D471C002948C6 /* Security.framework */; };
@@ -390,7 +389,6 @@
 			dstPath = "";
 			dstSubfolder = Resources;
 			files = (
-				7A1C4E2F2E8B9D0100A1B2D1 /* QuirkTable.json in Copy Resources */,
 			);
 			name = "Copy Resources";
 		};
@@ -515,7 +513,6 @@
 		634910DF1E9D3FF300880309 /* CoreLocation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreLocation.framework; path = System/Library/Frameworks/CoreLocation.framework; sourceTree = SDKROOT; };
 		7A010BCA1D877C0500EDE72A /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
 		7A010BCC1D877C0D00EDE72A /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
-		7A1C4E2F2E8B9D0100A1B2D0 /* QuirkTable.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = QuirkTable.json; path = ../../Source/WebCore/page/QuirkTable.json; sourceTree = SOURCE_ROOT; };
 		7B9FC57E28A26137007570E7 /* TestIPC */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = TestIPC; sourceTree = BUILT_PRODUCTS_DIR; };
 		7B9FC5A928A38F2E007570E7 /* libWebKitIPC.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; path = libWebKitIPC.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		7B9FC5B028A5221B007570E7 /* CryptoTokenKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CryptoTokenKit.framework; path = System/Library/Frameworks/CryptoTokenKit.framework; sourceTree = SDKROOT; };
@@ -592,11 +589,13 @@
 				WebKit/WebPage/JSHandleTests.swift,
 				"WebKit/WebPage/Mac Touch Support Tests/BasicMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/DoubleTapMacTouchSupportTests.swift",
+				"WebKit/WebPage/Mac Touch Support Tests/DragLiftMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/EmbeddedMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/InactiveWindowMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/MacTouchSupportTestUtilities.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/QuirksMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/RefreshControlMacTouchSupportTests.swift",
+				"WebKit/WebPage/Mac Touch Support Tests/SelectionHandlesMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/SiteIsolationMacTouchSupportTests.swift",
 				WebKit/WebPage/NavigatorWebDriverOverride.swift,
 				WebKit/WebPage/SendInspectorMessage.swift,
@@ -612,10 +611,12 @@
 				WebKit/WebPage/WebViewTests.swift,
 				WebKit/WKWebView/Challenge.swift,
 				WebKit/WKWebView/CodingTests.swift,
+				WebKit/WKWebView/CompressionDictionaryTests.swift,
 				WebKit/WKWebView/ContentAutoSizing.swift,
 				WebKit/WKWebView/CopyHTML.swift,
 				WebKit/WKWebView/CopyRTF.swift,
 				WebKit/WKWebView/CopyURL.swift,
+				WebKit/WKWebView/CredentiallessLocalNetworkTests.swift,
 				WebKit/WKWebView/CrossOriginOpenerPolicyAboutBlankTests.swift,
 				WebKit/WKWebView/DigitalCredentialsNetworkProcess.swift,
 				WebKit/WKWebView/HSTSTests.swift,
@@ -623,8 +624,15 @@
 				WebKit/WKWebView/HTTP3Server.swift,
 				WebKit/WKWebView/IDBDeleteRecovery.swift,
 				WebKit/WKWebView/ImageServicesMenuTests.swift,
+				WebKit/WKWebView/IndexedDBDatabaseProcessKill.swift,
 				WebKit/WKWebView/IndexedDBFileName.swift,
+				WebKit/WKWebView/IndexedDBInPageCache.swift,
+				WebKit/WKWebView/IndexedDBMultiProcess.swift,
+				WebKit/WKWebView/IndexedDBPersistenceTests.swift,
+				WebKit/WKWebView/IndexedDBStructuredCloneBackwardCompatibility.swift,
+				WebKit/WKWebView/IndexedDBSuspendImminentlyTests.swift,
 				WebKit/WKWebView/IndexedDBTempFileSize.swift,
+				WebKit/WKWebView/IndexedDBUserDelete.swift,
 				WebKit/WKWebView/LayoutModeTests.swift,
 				WebKit/WKWebView/NavigationResponseProcessSwapTests.swift,
 				WebKit/WKWebView/PDFLookUpTests.swift,
@@ -633,17 +641,24 @@
 				WebKit/WKWebView/ProcessSwapNavigationAPITests.swift,
 				WebKit/WKWebView/ProcessSwapStaleNavigationTests.swift,
 				WebKit/WKWebView/ProcessSwapWebInspectorTests.swift,
+				WebKit/WKWebView/ProvisionalNavigationPageStateTests.swift,
+				WebKit/WKWebView/RestoreLocalStorage.swift,
+				WebKit/WKWebView/RestoreSessionStorage.swift,
 				WebKit/WKWebView/SessionStorageTests.swift,
 				WebKit/WKWebView/SiteIsolationAnimationControlTests.swift,
+				WebKit/WKWebView/SiteIsolationAppPrivacyReportTests.swift,
 				WebKit/WKWebView/SiteIsolationAutocorrectionTests.swift,
 				WebKit/WKWebView/SiteIsolationBackForwardTests.swift,
 				WebKit/WKWebView/SiteIsolationBrowsingContextGroupTests.swift,
+				WebKit/WKWebView/SiteIsolationCaptionDisplaySettingsTests.swift,
 				WebKit/WKWebView/SiteIsolationContentsOfAllFramesTests.swift,
 				WebKit/WKWebView/SiteIsolationContextMenuInteractionTests.swift,
 				WebKit/WKWebView/SiteIsolationContextMenuTests.swift,
 				WebKit/WKWebView/SiteIsolationCookieTests.swift,
+				WebKit/WKWebView/SiteIsolationCorrectionPanelTests.swift,
 				WebKit/WKWebView/SiteIsolationDataDetectionTests.swift,
 				WebKit/WKWebView/SiteIsolationDialogTests.swift,
+				WebKit/WKWebView/SiteIsolationDictationAlternativesTests.swift,
 				WebKit/WKWebView/SiteIsolationDragAndDropTests.swift,
 				WebKit/WKWebView/SiteIsolationDragPreviewTests.swift,
 				WebKit/WKWebView/SiteIsolationEditableRegionTests.swift,
@@ -669,6 +684,7 @@
 				WebKit/WKWebView/SiteIsolationUserAgentTests.swift,
 				WebKit/WKWebView/SiteIsolationWebExtensionTests.swift,
 				WebKit/WKWebView/StorageQuotaDelegateTests.swift,
+				WebKit/WKWebView/StorageQuotaTests.swift,
 				WebKit/WKWebView/StoreBlobThenDelete.swift,
 				WebKit/WKWebView/TextExtractionTests.swift,
 				WebKit/WKWebView/TextFragments.swift,
@@ -716,6 +732,7 @@
 				WebKit/WKWebView/WKWebExtensionWindow.swift,
 				WebKit/WKWebView/WKWebViewHitTestTests.swift,
 				WebKit/WKWebView/WKWebViewSwiftOverlayTests.swift,
+				WebKit/WKWebView/WebProcessKillIDBCleanup.swift,
 			);
 			target = 8DD76F960486AA7600D96B5E /* TestWebKitAPI */;
 		};
@@ -758,7 +775,6 @@
 				"cocoa/Recap+Extras.swift",
 				cocoa/SafeBrowsingTestUtilities.swift,
 				cocoa/SiteIsolationTestUtilities.swift,
-				cocoa/StdLibExtras.swift,
 				"cocoa/SwiftUI+Extras.swift",
 				cocoa/TestCocoaImageAndCocoaColor.mm,
 				cocoa/TestCocoaImageUtilities.swift,
@@ -853,6 +869,7 @@
 		07C913DA2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestWebKitAPILibrary" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				JavaScriptCore/BytecodeIndex.cpp,
 				JavaScriptCore/DisallowVMEntry.cpp,
 				JavaScriptCore/InspectorConsoleMessage.cpp,
 				JavaScriptCore/JSRunLoopTimer.mm,
@@ -875,6 +892,7 @@
 				WebCore/AV1UtilitiesTests.cpp,
 				WebCore/BezierUtilitiesTests.cpp,
 				WebCore/CachedMatchFinder.cpp,
+				WebCore/CanvasNoiseInjectionTests.cpp,
 				WebCore/CARingBufferTest.cpp,
 				WebCore/CBORReaderTest.cpp,
 				WebCore/CBORValueTest.cpp,
@@ -904,6 +922,7 @@
 				WebCore/cocoa/PlanarImageConverterCVTests.mm,
 				WebCore/cocoa/PlatformScreenTests.mm,
 				WebCore/cocoa/PrivateClickMeasurementCocoa.mm,
+				WebCore/cocoa/ProcessIdentityTests.cpp,
 				WebCore/cocoa/ResourceMonitor.mm,
 				WebCore/cocoa/ScrollbarWidthCrash.mm,
 				WebCore/cocoa/SerializedCryptoKeyWrap.mm,
@@ -914,8 +933,11 @@
 				WebCore/cocoa/TestGraphicsContextGLCocoa.mm,
 				WebCore/cocoa/TestUTIRegistry.cpp,
 				WebCore/cocoa/TestUTIUtilities.cpp,
+				WebCore/cocoa/TileControllerOffMainThreadPainting.mm,
+				WebCore/cocoa/TileGridDefaultTileColor.mm,
 				WebCore/cocoa/VideoFrameLibWebRTCTests.mm,
 				WebCore/cocoa/VideoMediaSampleRendererTests.mm,
+				WebCore/cocoa/VideoTargetTests.mm,
 				WebCore/cocoa/WebCoreDecompressionSessionTests.mm,
 				WebCore/cocoa/WebCoreNSURLSession.mm,
 				WebCore/cocoa/XMLParsing.mm,
@@ -952,6 +974,7 @@
 				WebCore/FlowModeTests.cpp,
 				WebCore/FontCascade.cpp,
 				WebCore/FontShadowTests.cpp,
+				WebCore/GeolocationPositionData.cpp,
 				WebCore/GradientColorStopsTests.cpp,
 				WebCore/GridPosition.cpp,
 				WebCore/H264UtilitiesTests.cpp,
@@ -982,6 +1005,7 @@
 				WebCore/MediaQueryListCapacity.cpp,
 				WebCore/MediaReorderQueue.cpp,
 				WebCore/MeshGradientRendererTests.cpp,
+				WebCore/MessagePortChannelRegistry.cpp,
 				WebCore/MIMESniffer.cpp,
 				WebCore/MIMEType.cpp,
 				WebCore/MIMETypeRegistry.cpp,
@@ -1157,6 +1181,7 @@
 				WebKit/WKPage/WKString.cpp,
 				WebKit/WKPage/WKStringJSString.cpp,
 				WebKit/WKWebView/AnimationControl.mm,
+				WebKit/WKWebView/DataDetectorsTest.mm,
 				WebKit/WKWebView/FullscreenLifecycle.mm,
 				WebKit/WKWebView/GetUserMedia.mm,
 				WebKit/WKWebView/GetUserMediaNavigation.mm,
@@ -1169,7 +1194,6 @@
 				WebKit/WKWebView/ios/BacklightLevelNotification.mm,
 				WebKit/WKWebView/ios/CALayerTreeAsText.mm,
 				WebKit/WKWebView/ios/CustomContentViewGestures.mm,
-				WebKit/WKWebView/ios/DataDetectorsTestIOS.mm,
 				WebKit/WKWebView/ios/DataListTextSuggestionTests.mm,
 				WebKit/WKWebView/ios/DragAndDropTestsIOS.mm,
 				WebKit/WKWebView/ios/ElementActionTests.mm,
@@ -1179,6 +1203,7 @@
 				WebKit/WKWebView/ios/FullscreenTouchSecheuristicTests.cpp,
 				WebKit/WKWebView/ios/GestureRecognizerTests.mm,
 				WebKit/WKWebView/ios/GrantAccessToMobileAssets.mm,
+				WebKit/WKWebView/ios/InspectorFrameHighlightIOS.mm,
 				WebKit/WKWebView/ios/InteractiveWidget.mm,
 				WebKit/WKWebView/ios/KeyboardInputTestsIOS.mm,
 				WebKit/WKWebView/ios/ModalDialogDuringOverlappingFocus.mm,
@@ -1537,6 +1562,7 @@
 				WTF/ThreadMessages.cpp,
 				WTF/Time.cpp,
 				WTF/TruncateFloat.cpp,
+				WTF/TypeSwitch.cpp,
 				WTF/UniqueArray.cpp,
 				WTF/UniqueRef.cpp,
 				WTF/UniqueRefVector.cpp,
@@ -1592,11 +1618,13 @@
 				WebKit/WebPage/JSHandleTests.swift,
 				"WebKit/WebPage/Mac Touch Support Tests/BasicMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/DoubleTapMacTouchSupportTests.swift",
+				"WebKit/WebPage/Mac Touch Support Tests/DragLiftMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/EmbeddedMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/InactiveWindowMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/MacTouchSupportTestUtilities.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/QuirksMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/RefreshControlMacTouchSupportTests.swift",
+				"WebKit/WebPage/Mac Touch Support Tests/SelectionHandlesMacTouchSupportTests.swift",
 				"WebKit/WebPage/Mac Touch Support Tests/SiteIsolationMacTouchSupportTests.swift",
 				WebKit/WebPage/NavigatorWebDriverOverride.swift,
 				WebKit/WebPage/SendInspectorMessage.swift,
@@ -2209,7 +2237,6 @@
 			isa = PBXGroup;
 			children = (
 				2C4F7A1E2FB1C0D000A1B201 /* JSBasics.cpp */,
-				7A1C4E2F2E8B9D0100A1B2D0 /* QuirkTable.json */,
 				2B7E14D63A5F60718293C1A1 /* SyntheticNSEvent.h */,
 				2B7E14D63A5F60718293C1A2 /* SyntheticNSEvent.mm */,
 				2C4F7A1E2FB1C0D000A1B203 /* TestCommand.cpp */,
@@ -2379,6 +2406,7 @@
 			buildConfigurationList = A17C46472C98E3440023F3C7 /* Build configuration list for PBXNativeTarget "TestWebKitAPIResources" */;
 			buildPhases = (
 				A17C464B2C98E4520023F3C7 /* Copy Resources */,
+				7A1C4E2F2E8B9D0100A1B2D2 /* Generate QuirkTable.jsonl */,
 			);
 			buildRules = (
 			);
@@ -2550,6 +2578,23 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		7A1C4E2F2E8B9D0100A1B2D2 /* Generate QuirkTable.jsonl */ = {
+			isa = PBXShellScriptBuildPhase;
+			inputPaths = (
+				"$(SRCROOT)/../../Source/WebCore/Scripts/generate-quirk-table-jsonl.py",
+				"$(SRCROOT)/../../Source/WebCore/page/QuirkTable.json",
+			);
+			name = "Generate QuirkTable.jsonl";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/QuirkTable.jsonl",
+			);
+			shellPath = /bin/sh;
+			shellScript = (
+				"mkdir -p \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"",
+				"python3 \"${SCRIPT_INPUT_FILE_0}\" \"${SCRIPT_INPUT_FILE_1}\" -o \"${SCRIPT_OUTPUT_FILE_0}\"",
+				"",
+			);
+		};
 		0723A7602F80360F00CB96E7 /* Generate Swift platform args */ = {
 			isa = PBXShellScriptBuildPhase;
 			dependencyFile = "$(DERIVED_FILES_DIR)/generate-platform-args.d";

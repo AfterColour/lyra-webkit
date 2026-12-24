@@ -134,7 +134,7 @@ static TemporalInstant* addDurationToInstant(JSGlobalObject* globalObject, Tempo
     for (TemporalUnit unit : disallowedAdditionUnits) {
         if (duration[unit]) [[unlikely]] {
             StringView unitName { temporalUnitPluralPropertyName(unit).publicName() };
-            throwRangeError(globalObject, scope, makeString("Adding "_s, unitName, " not supported by Temporal.Instant. Try Temporal.ZonedDateTime instead"_s));
+            throwRangeError(globalObject, scope, makeString("Adding "_s, unitName, " not supported by Temporal.Instant. Try Temporal.ZonedDateTime instead"_s).impl());
             return nullptr;
         }
     }
@@ -408,7 +408,7 @@ JSC_DEFINE_HOST_FUNCTION(temporalInstantPrototypeFuncToString, (JSGlobalObject* 
     if (timeZone) {
         auto offsetResult = TemporalCore::getOffsetNanosecondsFor(*timeZone, roundedExactTime);
         if (!offsetResult) [[unlikely]] {
-            throwRangeError(globalObject, scope, offsetResult.error().message);
+            throwRangeError(globalObject, scope, offsetResult.error().message.get());
             return { };
         }
         offsetNs = *offsetResult;

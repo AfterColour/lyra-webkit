@@ -41,7 +41,7 @@ namespace WebCore {
 
 class Range;
 
-enum class TextIndicatorOption : uint16_t;
+enum class TextIndicatorOption : uint32_t;
 enum class TextAnimationRunMode : uint8_t;
 
 }
@@ -84,7 +84,6 @@ public:
     void updateUnderlyingTextVisibilityForTextAnimationID(const WTF::UUID&, bool visible, CompletionHandler<void()>&& = [] { });
 
     RefPtr<WebCore::TextIndicator> createTextIndicatorForRange(const WebCore::SimpleRange&);
-    void createTextIndicatorForTextAnimationID(const WTF::UUID&, CompletionHandler<void(RefPtr<WebCore::TextIndicator>&&)>&&);
 
 private:
     std::optional<WebCore::SimpleRange> contextRangeForTextAnimationID(const WTF::UUID&) const;
@@ -94,7 +93,7 @@ private:
     void removeTransparentMarkersForTextAnimationID(const WTF::UUID&);
     void removeTransparentMarkersForActiveWritingToolsSession();
 
-    NODELETE WebCore::Document* document() const;
+    RefPtr<WebCore::Document> document() const;
 
     WeakPtr<WebPage> m_webPage;
 

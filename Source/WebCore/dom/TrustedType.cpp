@@ -41,7 +41,7 @@
 #include <JavaScriptCore/HeapInlines.h>
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/JSCJSValueInlines.h>
-#include <pal/text/TextEncoding.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebCore {
@@ -129,8 +129,8 @@ Variant<std::monostate, Exception, Ref<TrustedHTML>, Ref<TrustedScript>, Ref<Tru
     VM& vm = scriptExecutionContext.vm();
     JSC::JSLockHolder locker(vm);
 
-    auto jsExpectedType = JSC::jsString(vm, String(trustedTypeToString(expectedType)));
-    auto jsSink = JSC::jsString(vm, sink);
+    auto jsExpectedType = JSC::jsString(vm, String(trustedTypeToString(expectedType)).releaseImpl());
+    auto jsSink = JSC::jsString(vm, sink.impl());
     FixedVector<JSC::Strong<JSC::Unknown>> arguments({ { vm, jsExpectedType }, { vm, jsSink } });
     auto policyValueHolder = protectedPolicy->getPolicyValue(expectedType, input, WTF::move(arguments), IfMissing::ReturnNull);
     if (policyValueHolder.hasException())
@@ -290,7 +290,7 @@ ExceptionOr<String> requireTrustedTypesForPreNavigationCheckPasses(ScriptExecuti
         return String(urlString);
 
     const int javascriptSchemeLength = sizeof("javascript:") - 1;
-    auto decodedURLString = PAL::decodeURLEscapeSequences(urlString);
+    String decodedURLString = decodeURLEscapeSequences(urlString);
     auto scriptSource = decodedURLString.substring(javascriptSchemeLength);
 
     VM& vm = scriptExecutionContext.vm();
@@ -302,7 +302,7 @@ ExceptionOr<String> requireTrustedTypesForPreNavigationCheckPasses(ScriptExecuti
     else if (!std::holds_alternative<std::monostate>(convertedScriptSource)) {
         auto stringifiedConvertedScriptSource = WTF::visit(TrustedTypeVisitor { }, convertedScriptSource);
 
-        auto newURL = URL(makeString("javascript:"_s, stringifiedConvertedScriptSource));
+        auto newURL = URL(makeString("javascript:"_s, stringifiedConvertedScriptSource).releaseImpl());
 
         if (newURL.isValid())
             return String(newURL.string());
@@ -331,7 +331,7 @@ ExceptionOr<bool> canCompile(ScriptExecutionContext& scriptExecutionContext, JSC
                 break;
             }
             if (RefPtr trustedScript = JSTrustedScript::toWrapped(vm, arg)) {
-                auto argString = arg.toWTFString(scriptExecutionContext.globalObject());
+                String argString = arg.toWTFString(scriptExecutionContext.globalObject());
                 RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
                 if (trustedScript->toString() != argString) {
                     isTrusted = false;

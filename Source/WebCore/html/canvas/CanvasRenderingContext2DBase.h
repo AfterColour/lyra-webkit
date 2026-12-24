@@ -66,6 +66,7 @@ namespace WebCore {
 
 class CanvasLayerContextSwitcher;
 class CanvasGradient;
+class CanvasPrintRecorder;
 class ConcreteObjectSize;
 class DOMMatrix;
 class FloatRect;
@@ -98,6 +99,12 @@ public:
     virtual ~CanvasRenderingContext2DBase();
 
     bool isAccelerated() const;
+    bool hasDrawableContent() const;
+    bool ensureBackingStore();
+#if ENABLE(PIXEL_FORMAT_RGBA16F)
+    bool isHDR() const final;
+    void setDynamicRangeLimit(PlatformDynamicRangeLimit) final;
+#endif
 
     const CanvasRenderingContext2DSettings& getContextAttributes() const LIFETIME_BOUND { return m_settings; }
     using RenderingMode = WebCore::RenderingMode;
@@ -286,7 +293,7 @@ public:
         const FontMetrics& metricsOfPrimaryFont() const LIFETIME_BOUND;
         NODELETE const FontCascadeDescription& fontDescription() const LIFETIME_BOUND;
         float width(const TextRun&, GlyphOverflow* = 0) const;
-        void drawBidiText(GraphicsContext&, const TextRun&, const FloatPoint&, FontCascade::CustomFontNotReadyAction) const;
+        void drawBidiText(GraphicsContext&, const TextRun&, const FloatPoint&, FontCascadeCustomFontNotReadyAction) const;
 
 #if ASSERT_ENABLED
         bool isPopulated() const { return m_font.fonts(); }
@@ -356,6 +363,7 @@ public:
         TextBaseline textBaseline;
         Direction direction;
         bool imageSmoothingEnabled;
+        bool hasClip { false };
 
         String filterString;
         Style::Filter filter;
@@ -484,7 +492,7 @@ private:
     // For CanvasFilterContextSwitcher, which sets a target switcher for one draw and then sets back the previous
     // one. The draw does not save() or restore(), so the target switcher is set without realizeSaves(), in the
     // state that unrealized saves share with the level below.
-    void setTargetSwitcherForDraw(RefPtr<CanvasLayerContextSwitcher>&&);
+    RefPtr<CanvasLayerContextSwitcher> setTargetSwitcherForDraw(RefPtr<CanvasLayerContextSwitcher>&&);
     void setShadow(const FloatSize& offset, float blur, const Color&);
     void applyShadow();
     NODELETE bool shouldDrawShadows() const;
@@ -504,11 +512,9 @@ private:
     bool canStoreEDRContent() const { return m_canStoreEDRContent; }
     bool shouldShowEDRContent() const { return m_shouldShowEDRContent; }
     PlatformDynamicRangeLimit effectiveDynamicRangeLimit() const;
-    bool isHDR() const final;
 #endif
 
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-    void setDynamicRangeLimit(PlatformDynamicRangeLimit) final;
     std::optional<double> getEffectiveDynamicRangeLimitValue() const final;
     RasterDrawingOptions drawingOptionsForDisplay() const final;
 #endif
@@ -546,6 +552,7 @@ private:
 #endif
 
     ExceptionOr<void> drawElementImage(CanvasElementImageSource&&, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions>);
+    ExceptionOr<void> drawElementSnapshot(Ref<HTMLCanvasElement>&&, Ref<Element>&&, const CanvasElementSnapshot&, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions>);
     ExceptionOr<AffineTransform> drawElementSnapshot(const CanvasElementSnapshot&, const FloatRect& srcRect, const FloatRect& dstRect);
 
     void beginCompositeLayer();
@@ -577,6 +584,12 @@ private:
     bool hasDeferredOperations() const final;
     void flushDeferredOperations() final;
 
+    bool drawRecordingForPrinting(GraphicsContext&, const FloatRect&) final;
+    void stopRecordingForPrinting() final;
+    bool shouldRecordForPrinting() const;
+    // Call only right after the whole canvas is cleared.
+    void startRecordingForPrinting();
+
     // The relationship between FontCascade and CanvasRenderingContext2D::FontProxy must hold certain invariants.
     // Therefore, all font operations must pass through the proxy.
     virtual const FontProxy* fontProxy() { return nullptr; }
@@ -591,6 +604,7 @@ private:
     static constexpr unsigned MaxSaveCount = 1024 * 16;
     mutable RefPtr<ImageBuffer> m_buffer;
     RefPtr<NativeImage> m_bufferNativeImage;
+    std::unique_ptr<CanvasPrintRecorder> m_printRecorder;
 
     // When layers are opened, m_stateStack contains target switchers where the top
     // targetSwitcher on the stack draws to the targetSwitcher under it, ... until

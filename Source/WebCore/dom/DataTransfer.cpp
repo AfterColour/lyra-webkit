@@ -333,7 +333,7 @@ void DataTransfer::setDataFromItemList(Document& document, const String& type, c
     if (type == "text/html"_s)
         sanitizedData = sanitizeMarkup(data, &document);
     else if (type == "text/uri-list"_s) {
-        auto url = URL({ }, data);
+        auto url = URL({ }, data.impl());
         if (url.isValid())
             sanitizedData = url.string();
     } else if (type == textPlainContentTypeAtom())
@@ -660,7 +660,8 @@ std::pair<DragImage, IntPoint> DataTransfer::createDragImage(const Document* doc
         // FIXME; Sizing images for DataTransfer is not fully specified. See https://github.com/whatwg/html/issues/13099.
 
         Ref image = *protect(m_dragImage)->image();
-        RefPtr nativeImage = image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { std::nullopt, m_dragImageDensity }.resolve(image->naturalDimensions()), m_dragImageRendition });
+        auto naturalDimensions = image->naturalDimensions(m_dragImageRendition);
+        RefPtr nativeImage = image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { std::nullopt, m_dragImageDensity }.resolve(naturalDimensions), m_dragImageRendition });
         if (!nativeImage)
             return { };
 
@@ -830,8 +831,9 @@ void DataTransfer::setEffectAllowed(const String& effect)
     m_effectAllowed = effect;
 }
 
-void DataTransfer::moveDragState(Ref<DataTransfer>&& other)
+void DataTransfer::moveDragState(Ref<DataTransfer>&& otherMoveIn)
 {
+    const Ref other = WTF::move(otherMoveIn);
     RELEASE_ASSERT(is<StaticPasteboard>(other->pasteboard()));
     other->commitToPasteboard(*m_pasteboard);
 

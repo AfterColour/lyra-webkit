@@ -178,11 +178,6 @@ class TextureWgpu : public TextureImpl, public angle::ObserverInterface
     angle::Result ensureImageInitialized(const gl::Context *context);
 
     void releaseOwnershipOfImage(const gl::Context *context);
-    // When the texture is an EGLImage target and stops using the image, such as when it is bound
-    // to another image, respecified or deleted, records the updates staged for the image. They
-    // then come before the work that is submitted next, for the readers of the image outside of
-    // GL, such as of a WebGPU texture.
-    angle::Result recordSharedImageUpdates(const gl::Context *context);
     webgpu::ImageHelper *getImage() const { return mImage; }
 
     // We monitor the ImageHelper and set dirty bits if the ImageHelper changes. This can
@@ -196,14 +191,18 @@ class TextureWgpu : public TextureImpl, public angle::ObserverInterface
                                const gl::ImageIndex &index,
                                const gl::Extents &size,
                                const gl::PixelUnpackState &unpack,
+                               gl::Buffer *unpackBuffer,
                                const uint8_t *pixels);
 
+    // Stages the upload of the texels of `area` from `pixels`, which is a pointer to client memory
+    // when `unpackBuffer` is null, and an offset into `unpackBuffer` otherwise.
     angle::Result setSubImageImpl(const gl::Context *context,
                                   const webgpu::Format &webgpuFormat,
                                   GLenum type,
                                   const gl::ImageIndex &index,
                                   const gl::Box &area,
                                   const gl::PixelUnpackState &unpack,
+                                  gl::Buffer *unpackBuffer,
                                   const uint8_t *pixels);
 
     // Makes the image ready for a copy from `srcImage` into the region of `extents` at `dstOffset`
@@ -255,7 +254,9 @@ class TextureWgpu : public TextureImpl, public angle::ObserverInterface
     uint32_t getMaxLevelCount() const;
     angle::Result respecifyImageStorageIfNecessary(ContextWgpu *contextWgpu, gl::Command source);
     void prepareForGenerateMipmap(ContextWgpu *contextWgpu);
-    angle::Result maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu);
+    // `generatedLevels` are the levels that glGenerateMipmap replaces after this, if any.
+    angle::Result maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu,
+                                           const gl::TexLevelMask &generatedLevels);
     angle::Result initSingleLayerRenderTargets(ContextWgpu *contextWgpu,
                                                GLuint layerCount,
                                                gl::LevelIndex levelIndex,
@@ -264,6 +265,11 @@ class TextureWgpu : public TextureImpl, public angle::ObserverInterface
 
     void setImageHelper(webgpu::ImageHelper *imageHelper, bool ownsImageHelper);
 
+    // Stages the copies of the levels of the image that are defined as they are in the image, and
+    // not redefined, for the image that replaces it. `skippedLevels` are not copied, as they are
+    // replaced after this.
+    void stageCopiesOfDefinedLevels(ContextWgpu *contextWgpu,
+                                    const gl::TexLevelMask &skippedLevels);
     void resetImageAndReleaseViews();
     void releaseRenderTargets();
     bool mOwnsImage             = false;

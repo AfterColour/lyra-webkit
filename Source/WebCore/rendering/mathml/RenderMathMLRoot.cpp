@@ -100,13 +100,7 @@ RenderBox& RenderMathMLRoot::getIndex() const
     return *firstInFlowChildBox()->nextInFlowSiblingBox();
 }
 
-void RenderMathMLRoot::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderMathMLRow::styleDidChange(diff, oldStyle);
-    resetRadicalOperator();
-}
-
-RenderMathMLRoot::HorizontalParameters RenderMathMLRoot::horizontalParameters(LayoutUnit indexWidth)
+RenderMathMLRoot::HorizontalParameters RenderMathMLRoot::horizontalParameters(LayoutUnit indexWidth) const
 {
     // Square roots do not require horizontal parameters.
     ASSERT(rootType() == RootType::RootWithIndex);

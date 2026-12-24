@@ -124,7 +124,7 @@ ExceptionOr<void> VTTRegion::setViewportAnchorY(double value)
 
 static const AtomString& upKeyword()
 {
-    static MainThreadNeverDestroyed<const AtomString> upKeyword("up"_s);
+    static NeverDestroyed<const AtomString> upKeyword("up"_s);
     return upKeyword;
 }
 
@@ -249,13 +249,14 @@ void VTTRegion::parseSettingValue(RegionSetting setting, VTTScanner& input)
 
 const AtomString& VTTRegion::textTrackCueContainerScrollingClass()
 {
-    static MainThreadNeverDestroyed<const AtomString> trackRegionCueContainerScrollingClass("scrolling"_s);
+    static NeverDestroyed<const AtomString> trackRegionCueContainerScrollingClass("scrolling"_s);
 
     return trackRegionCueContainerScrollingClass;
 }
 
-void VTTRegion::appendTextTrackCueBox(Ref<TextTrackCueBox>&& displayBox)
+void VTTRegion::appendTextTrackCueBox(Ref<TextTrackCueBox>&& displayBoxMoveIn)
 {
+    const Ref displayBox = WTF::move(displayBoxMoveIn);
     ASSERT(m_cueContainer);
 
     if (m_cueContainer->contains(displayBox.ptr()))

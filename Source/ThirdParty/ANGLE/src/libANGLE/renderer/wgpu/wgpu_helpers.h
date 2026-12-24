@@ -10,8 +10,11 @@
 #include <stdint.h>
 #include <webgpu/webgpu.h>
 #include <algorithm>
+#include <memory>
 #include <optional>
+#include <vector>
 
+#include "common/MemoryBuffer.h"
 #include "common/span.h"
 #include "libANGLE/Error.h"
 #include "libANGLE/ImageIndex.h"
@@ -35,6 +38,9 @@ enum class UpdateSource
 {
     Clear,
     Texture,
+    // A copy of a level of an image that the texture had before, which the image that replaces it
+    // keeps (ImageHelper::stageCopyOfLevel()).
+    Image,
 };
 
 struct ClearUpdate
@@ -69,6 +75,24 @@ struct SubresourceUpdate
         box               = newBox;
     }
 
+    // An upload of |data|, which is in memory until the update is recorded.
+    SubresourceUpdate(UpdateSource targetUpdateSource,
+                      gl::LevelIndex newTargetLevel,
+                      uint32_t newLayerIndex,
+                      uint32_t newLayerCount,
+                      const gl::Box &newBox,
+                      std::shared_ptr<angle::MemoryBuffer> data,
+                      const WGPUTexelCopyBufferLayout &dataLayout)
+    {
+        updateSource      = targetUpdateSource;
+        textureCpuData    = std::move(data);
+        textureDataLayout = dataLayout;
+        targetLevel       = newTargetLevel;
+        layerIndex        = newLayerIndex;
+        layerCount        = newLayerCount;
+        box               = newBox;
+    }
+
     SubresourceUpdate(UpdateSource targetUpdateSource,
                       gl::LevelIndex newTargetLevel,
                       uint32_t newLayerIndex,
@@ -84,9 +108,38 @@ struct SubresourceUpdate
         clearData    = newClearData;
     }
 
+    // A copy of the whole layers of the level `sourceLevel` of `sourceTexture`.
+    SubresourceUpdate(gl::LevelIndex newTargetLevel,
+                      uint32_t newLayerIndex,
+                      uint32_t newLayerCount,
+                      const gl::Box &newBox,
+                      TextureHandle newSourceTexture,
+                      uint32_t newSourceLevel,
+                      WGPUTextureFormat newSourceFormat,
+                      angle::FormatID newSourceIntendedFormatID)
+    {
+        updateSource           = UpdateSource::Image;
+        targetLevel            = newTargetLevel;
+        layerIndex             = newLayerIndex;
+        layerCount             = newLayerCount;
+        box                    = newBox;
+        sourceTexture          = std::move(newSourceTexture);
+        sourceLevel            = newSourceLevel;
+        sourceFormat           = newSourceFormat;
+        sourceIntendedFormatID = newSourceIntendedFormatID;
+    }
+
     UpdateSource updateSource;
     ClearUpdate clearData;
+    TextureHandle sourceTexture;
+    uint32_t sourceLevel                   = 0;
+    WGPUTextureFormat sourceFormat         = WGPUTextureFormat_Undefined;
+    angle::FormatID sourceIntendedFormatID = angle::FormatID::NONE;
+    // The data of an upload, in a buffer or in memory. The data in memory is copied to a buffer of
+    // the uploads of the submission (ContextWgpu::getUploadBufferPool()) when the update is
+    // recorded.
     BufferHandle textureData;
+    std::shared_ptr<angle::MemoryBuffer> textureCpuData;
     WGPUTexelCopyBufferLayout textureDataLayout;
 
     gl::LevelIndex targetLevel;
@@ -151,6 +204,15 @@ class ImageHelper : public angle::Subject
                                      const gl::ImageIndex &index,
                                      const uint8_t *pixels,
                                      const gl::Offset &destOffset = gl::kOffsetZero);
+    // Stages an upload of the texels of `glExtents` at `destOffset` of the subresource `index`,
+    // from `buffer`, whose data has the layout `layout` and the actual format of the image. The
+    // update keeps the buffer until it is recorded.
+    void stageTextureUploadFromBuffer(ContextWgpu *contextWgpu,
+                                      const gl::ImageIndex &index,
+                                      const gl::Offset &destOffset,
+                                      const gl::Extents &glExtents,
+                                      BufferHandle buffer,
+                                      const WGPUTexelCopyBufferLayout &layout);
 
     // Stages a clear of the layers `layerIndex` to `layerIndex + layerCount - 1` of the level, or
     // of the slices in `box` of a 3D texture level. `box` covers the whole level.
@@ -197,6 +259,10 @@ class ImageHelper : public angle::Subject
                                               uint32_t layerCount);
 
     void resetImage();
+    // Stages a copy of the layers [layerIndex, layerIndex + layerCount) of the level `levelGL` of
+    // the image, before the updates staged for them, for the image that replaces this one, if it
+    // has the level at the same size and format.
+    void stageCopyOfLevel(gl::LevelIndex levelGL, uint32_t layerIndex, uint32_t layerCount);
 
     // Records the updates staged for the level of `dstIndex` before a copy that writes the region
     // of `extents` at `dstOffset` of it into the image directly. The updates that the copy
@@ -259,6 +325,26 @@ class ImageHelper : public angle::Subject
                                     Optional<WGPUTextureViewDimension> desiredViewDimension,
                                     WGPUTextureAspect aspect,
                                     WGPUTextureFormat format);
+    // A view of the texture, as createTextureView() creates it, that the image keeps until the
+    // texture is replaced or released, so that the draws that sample the same levels and layers of
+    // the texture share one.
+    angle::Result getTextureView(gl::LevelIndex targetLevel,
+                                 uint32_t levelCount,
+                                 uint32_t layerIndex,
+                                 uint32_t arrayLayerCount,
+                                 WGPUTextureViewDimension viewDimension,
+                                 WGPUTextureAspect aspect,
+                                 WGPUTextureFormat format,
+                                 TextureViewHandle *textureViewOut);
+    // Records that the current render pass of |context| uses the image.
+    void markUsedByRenderPass(const ContextWgpu *context);
+    // Whether the current render pass of |context| may use the image. Can also be true when only a
+    // render pass of another context, which began later, uses it.
+    bool isUsedByRenderPass(const ContextWgpu *context) const;
+
+    // Expires when the texture is replaced or released. The caches of the objects that keep views
+    // of the texture, such as bind groups, release them then, so that they don't keep the texture.
+    std::weak_ptr<const void> getTextureLifetime() const { return mTextureLifetime; }
     LevelIndex toWgpuLevel(gl::LevelIndex levelIndexGl) const;
     gl::LevelIndex toGlLevel(LevelIndex levelIndexWgpu) const;
     bool isTextureLevelInAllocatedImage(gl::LevelIndex textureLevel) const;
@@ -299,9 +385,31 @@ class ImageHelper : public angle::Subject
                                                            bool renderPassHasStencil);
     angle::Result encodeClear(ContextWgpu *contextWgpu, const SubresourceUpdate &update);
     std::vector<SubresourceUpdate> *getLevelUpdates(gl::LevelIndex level);
+    // Releases the views of getTextureView(), which are of the previous texture, and ends the
+    // lifetime of the previous texture, when mTexture is replaced or released.
+    void onTextureChanged();
 
     const DawnProcTable *mProcTable = nullptr;
     TextureHandle mTexture;
+    struct CachedTextureView
+    {
+        gl::LevelIndex targetLevel;
+        uint32_t levelCount;
+        uint32_t layerIndex;
+        uint32_t arrayLayerCount;
+        WGPUTextureViewDimension viewDimension;
+        WGPUTextureAspect aspect;
+        WGPUTextureFormat format;
+        TextureViewHandle view;
+    };
+    // The views of getTextureView(), of mTexture.
+    std::vector<CachedTextureView> mTextureViews;
+    // See getTextureLifetime(). Null without a texture.
+    std::shared_ptr<const void> mTextureLifetime;
+    // The largest ContextWgpu::getRenderPassSerial() of the render passes that use the image. A
+    // context that is current on another thread can begin a render pass between the render passes
+    // of a context, so a later use must not replace the serial of an earlier one.
+    uint64_t mRenderPassSerial                 = 0;
     WGPUTextureDescriptor mTextureDescriptor   = {};
     bool mInitialized                          = false;
 
@@ -346,12 +454,14 @@ class BufferHelper : public angle::NonCopyable
 
     // The mapped range of size bytes at offset.
     angle::Span<uint8_t> getMapWritePointer(size_t offset, size_t size) const;
-    const uint8_t *getMapReadPointer(size_t offset, size_t size) const;
+    angle::Span<const uint8_t> getMapReadPointer(size_t offset, size_t size) const;
 
     const std::optional<BufferMapState> &getMappedState() const;
 
     bool canMapForRead() const;
     bool canMapForWrite() const;
+    // Whether the buffer has the usage WGPUBufferUsage_CopySrc.
+    bool canCopyFrom() const;
 
     bool isMappedForRead() const;
     bool isMappedForWrite() const;
@@ -363,7 +473,8 @@ class BufferHelper : public angle::NonCopyable
     uint64_t actualSize() const;
 
     // Helper to copy data to a staging buffer and map it. Staging data is cleaned up by the
-    // BufferReadback RAII object.
+    // BufferReadback RAII object. The bytes past the end of the buffer read as zeros, and a buffer
+    // that has no WebGPU buffer, as one without a data store, reads as all zeros.
     angle::Result readDataImmediate(ContextWgpu *context,
                                     size_t offset,
                                     size_t size,
@@ -399,7 +510,9 @@ class BufferHelper : public angle::NonCopyable
 struct BufferReadback
 {
     BufferHelper buffer;
-    const uint8_t *data = nullptr;
+    // The zeros that a readback of a range past the end of the buffer reads.
+    std::vector<uint8_t> zeros;
+    angle::Span<const uint8_t> data;
 };
 
 }  // namespace webgpu

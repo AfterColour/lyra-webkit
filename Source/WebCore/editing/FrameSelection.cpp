@@ -492,7 +492,7 @@ bool FrameSelection::setSelectionWithoutUpdatingAppearance(const VisibleSelectio
             textControl->scheduleSelectionChangeEvent();
         else if (!m_hasScheduledSelectionChangeEventOnDocument) {
             m_hasScheduledSelectionChangeEventOnDocument = true;
-            protect(document->eventLoop())->queueTask(TaskSource::UserInteraction, [weakDocument = WeakPtr { document.get() }] {
+            document->queueTask(TaskSource::UserInteraction, [weakDocument = WeakPtr { document.get() }] {
                 if (RefPtr document = weakDocument.get()) {
                     document->selection().m_hasScheduledSelectionChangeEventOnDocument = false;
                     document->dispatchEvent(Event::create(eventNames().selectionchangeEvent, Event::CanBubble::No, Event::IsCancelable::No));
@@ -1963,7 +1963,7 @@ bool FrameSelection::recomputeCaretRect()
         bool previousOrNewCaretNodeIsContentEditable = m_selection.isContentEditable() || (m_previousCaretNode && protect(m_previousCaretNode)->isContentEditable());
         if (shouldRepaintCaret(view.get(), previousOrNewCaretNodeIsContentEditable)) {
             if (m_previousCaretNode)
-                repaintCaretForLocalRect(m_previousCaretNode.get(), oldRect, protect(m_caretAnimator).ptr());
+                repaintCaretForLocalRect(protect(m_previousCaretNode).get(), oldRect, protect(m_caretAnimator).ptr());
             m_previousCaretNode = caretNode;
             repaintCaretForLocalRect(caretNode.get(), newRect, protect(m_caretAnimator).ptr());
         }
@@ -2437,6 +2437,8 @@ void FrameSelection::focusedOrActiveStateChanged()
     bool activeAndFocused = isFocusedAndActive();
 
     RefPtr document = m_document.get();
+    if (RefPtr focusedElement = document->focusedElement())
+        focusedElement->invalidateRendererState();
     document->updateStyleIfNeeded();
 
 #if USE(UIKIT_EDITING)

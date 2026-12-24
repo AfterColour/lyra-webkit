@@ -39,6 +39,10 @@ namespace WebCore {
 class Document;
 struct CSSParserContext;
 
+namespace Style {
+class ComputedStyle;
+}
+
 // The parts of an ImageDrawDescriptor that change what an image draws, rather than where or how it is
 // composited. Caches of an image's output are keyed on these.
 struct ImageRenditionOptions {
@@ -60,20 +64,19 @@ struct ImageRenditionOptions {
     // Used to create an ImageRenditionOptions when there is no associated URL available. This should be rare, so callers must pass a reason string documenting why it's needed.
     static ImageRenditionOptions withoutURL(ASCIILiteral) { return { }; }
 
-    // Fills in the appearance and settings of the document drawing the image.
-    static ImageRenditionOptions forDocument(const Document&);
-    WEBCORE_EXPORT static ImageRenditionOptions forDocument(const Document&, ImageRenditionOptions);
+    // Fills in the appearance and settings of the document drawing the image, and the URL of the image with its param() modifiers.
+    WEBCORE_EXPORT static ImageRenditionOptions forDocument(const Document&, URL, std::span<const CSS::ParamFunction> urlLinkParameters = { });
 
-    // Sets fragmentURL and linkParameters from the URL of the image being drawn, its param() modifiers and the link-parameters property of the element drawing it.
-    WEBCORE_EXPORT void setImageURL(const Document&, URL, std::span<const CSS::ParamFunction> urlLinkParameters = { }, const Style::LinkParameters& linkParametersProperty = CSS::Keyword::None { });
-    WEBCORE_EXPORT void setImageURL(const CSSParserContext&, URL, std::span<const CSS::ParamFunction> urlLinkParameters = { }, const Style::LinkParameters& linkParametersProperty = CSS::Keyword::None { });
+    // Like forDocument(), but takes the color-scheme and link-parameters from the style, when there is one.
+    WEBCORE_EXPORT static ImageRenditionOptions forStyle(const Document&, const Style::ComputedStyle*, URL, std::span<const CSS::ParamFunction> urlLinkParameters = { });
+
+    // For when there is no document drawing the image. Fills in only the URL of the image with its param() modifiers.
+    WEBCORE_EXPORT static ImageRenditionOptions forParserContext(const CSSParserContext&, URL, std::span<const CSS::ParamFunction> urlLinkParameters = { });
 
     bool operator==(const ImageRenditionOptions&) const = default;
-};
 
-inline ImageRenditionOptions ImageRenditionOptions::forDocument(const Document& document)
-{
-    return forDocument(document, { });
-}
+private:
+    void setImageURL(const CSSParserContext&, URL, std::span<const CSS::ParamFunction> urlLinkParameters, const Style::LinkParameters& linkParametersProperty = CSS::Keyword::None { });
+};
 
 } // namespace WebCore

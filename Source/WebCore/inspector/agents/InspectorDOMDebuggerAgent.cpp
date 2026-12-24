@@ -56,6 +56,7 @@
 #include <JavaScriptCore/InjectedScriptManager.h>
 #include <JavaScriptCore/InspectorFrontendDispatchers.h>
 #include <JavaScriptCore/RegularExpression.h>
+#include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -357,7 +358,7 @@ void InspectorDOMDebuggerAgent::willHandleEvent(ScriptExecutionContext& scriptEx
 
     auto breakpoint = m_pauseOnAllListenersBreakpoint;
     if (!breakpoint) {
-        for (auto& eventBreakpoint : m_listenerBreakpoints) {
+        for (auto& eventBreakpoint : borrow(m_listenerBreakpoints)) {
             if (eventBreakpoint.matches(event.type())) {
                 ASSERT(eventBreakpoint.specialBreakpoint);
                 breakpoint = eventBreakpoint.specialBreakpoint.copyRef();
@@ -371,7 +372,7 @@ void InspectorDOMDebuggerAgent::willHandleEvent(ScriptExecutionContext& scriptEx
         return;
 
     Ref<JSON::Object> eventData = JSON::Object::create();
-    eventData->setString("eventName"_s, event.type());
+    eventData->setString("eventName"_s, event.type().impl());
     Ref currentTarget = *event.currentTarget();
     Inspector::Protocol::DOM::EventListenerId eventListenerId = 0;
     CheckedPtr frameDOMAgent = matchedPageDOMAgent ? nullptr : agents->persistentFrameDOMAgent();
@@ -418,7 +419,7 @@ void InspectorDOMDebuggerAgent::didHandleEvent(ScriptExecutionContext& scriptExe
 
     auto breakpoint = m_pauseOnAllListenersBreakpoint;
     if (!breakpoint) {
-        for (auto& eventBreakpoint : m_listenerBreakpoints) {
+        for (auto& eventBreakpoint : borrow(m_listenerBreakpoints)) {
             if (eventBreakpoint.matches(event.type())) {
                 ASSERT(eventBreakpoint.specialBreakpoint);
                 breakpoint = eventBreakpoint.specialBreakpoint.copyRef();
@@ -520,7 +521,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMDebuggerAgent::setURLBreakp
 
     bool isRegexBreakpoint = isRegex && *isRegex;
     auto searchType = isRegexBreakpoint ? ContentSearchUtilities::SearchType::Regex : ContentSearchUtilities::SearchType::ContainsString;
-    auto searcher = ContentSearchUtilities::createSearcherForString(url, searchType, ContentSearchUtilities::SearchCaseSensitive::No);
+    auto searcher = ContentSearchUtilities::createSearcherForString(url.impl(), searchType, ContentSearchUtilities::SearchCaseSensitive::No);
     if (!m_urlBreakpoints.appendIfNotContains(URLBreakpoint { url, isRegexBreakpoint, breakpoint.releaseNonNull(), WTF::move(searcher) }))
         return makeUnexpected("Breakpoint for given url and given isRegex already exists"_s);
 
@@ -555,8 +556,8 @@ void InspectorDOMDebuggerAgent::breakOnURLIfNeeded(Inspector::InspectorDebuggerA
     auto breakpointURL = emptyString();
     auto breakpoint = m_pauseOnAllURLsBreakpoint.copyRef();
     if (!breakpoint) {
-        for (auto& urlBreakpoint : m_urlBreakpoints) {
-            if (ContentSearchUtilities::searcherMatchesText(urlBreakpoint.searcher, url)) {
+        for (auto& urlBreakpoint : borrow(m_urlBreakpoints)) {
+            if (ContentSearchUtilities::searcherMatchesText(urlBreakpoint.searcher, url.impl())) {
                 breakpoint = urlBreakpoint.specialBreakpoint.copyRef();
                 breakpointURL = urlBreakpoint.url;
                 break;
@@ -567,8 +568,8 @@ void InspectorDOMDebuggerAgent::breakOnURLIfNeeded(Inspector::InspectorDebuggerA
         return;
 
     Ref<JSON::Object> eventData = JSON::Object::create();
-    eventData->setString("breakpointURL"_s, breakpointURL);
-    eventData->setString("url"_s, url);
+    eventData->setString("breakpointURL"_s, breakpointURL.impl());
+    eventData->setString("url"_s, url.impl());
     protect(debuggerAgent)->breakProgram(Inspector::DebuggerFrontendDispatcher::Reason::URL, WTF::move(eventData), WTF::move(breakpoint));
 }
 
@@ -593,9 +594,9 @@ bool InspectorDOMDebuggerAgent::EventBreakpoint::matches(const String& eventName
     if (!m_eventNameSearcher) {
         auto searchType = isRegex ? ContentSearchUtilities::SearchType::Regex : ContentSearchUtilities::SearchType::ExactString;
         auto searchCaseSensitive = caseSensitive ? ContentSearchUtilities::SearchCaseSensitive::Yes : ContentSearchUtilities::SearchCaseSensitive::No;
-        m_eventNameSearcher = ContentSearchUtilities::createSearcherForString(this->eventName, searchType, searchCaseSensitive);
+        m_eventNameSearcher = ContentSearchUtilities::createSearcherForString(this->eventName.impl(), searchType, searchCaseSensitive);
     }
-    if (!ContentSearchUtilities::searcherMatchesText(*m_eventNameSearcher, eventName))
+    if (!ContentSearchUtilities::searcherMatchesText(*m_eventNameSearcher, eventName.impl()))
         return false;
 
     m_knownMatchingEventNames.add(eventName);

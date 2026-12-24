@@ -33,6 +33,7 @@
 #include "WebGLRenderingContextBase.h"
 #include <JavaScriptCore/SlotVisitor.h>
 #include <JavaScriptCore/SlotVisitorInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/Lock.h>
 #include <wtf/Locker.h>
 
@@ -40,16 +41,17 @@ namespace WebCore {
 
 static void entryAddMembersToOpaqueRoots(const WebGLFramebuffer::AttachmentEntry& entry, const AbstractLocker&, JSC::AbstractSlotVisitor& visitor)
 {
-    // This runs on GC thread, so use const RefPtr<>& to make ensure no RefPtrs are created.
+    // Why required: this runs on a GC thread, so it can't take a ref, because the object's refcounting isn't thread-safe.
+    // Why safe: the caller holds the object graph lock, which guards writes, so the RefPtrs can't be destroyed or reassigned.
     switchOn(entry,
         [&](const RefPtr<WebGLRenderbuffer>& renderbuffer) {
             addWebCoreOpaqueRoot(visitor, renderbuffer.get());
         },
         [&](const WebGLFramebuffer::TextureAttachment& textureAttachment) {
-            addWebCoreOpaqueRoot(visitor, textureAttachment.texture.get());
+            SUPPRESS_UNCOUNTED_ARG addWebCoreOpaqueRoot(visitor, textureAttachment.texture.get());
         },
         [&](const WebGLFramebuffer::TextureLayerAttachment& layerAttachment) {
-            addWebCoreOpaqueRoot(visitor, layerAttachment.texture.get());
+            SUPPRESS_UNCOUNTED_ARG addWebCoreOpaqueRoot(visitor, layerAttachment.texture.get());
         }
     );
 }
@@ -187,10 +189,10 @@ std::optional<WebGLFramebuffer::AttachmentObject> WebGLFramebuffer::getAttachmen
 {
     if (!object())
         return std::nullopt;
-    auto it = m_attachments.find(attachment);
-    if (it == m_attachments.end())
+    auto entry = m_attachments.getOptional(attachment);
+    if (!entry)
         return std::nullopt;
-    return entryObject(it->value);
+    return entryObject(*entry);
 }
 
 void WebGLFramebuffer::removeAttachmentFromBoundFramebuffer(const AbstractLocker& locker, GCGLenum target, AttachmentObject removedObject)
@@ -198,27 +200,20 @@ void WebGLFramebuffer::removeAttachmentFromBoundFramebuffer(const AbstractLocker
     ASSERT(isBound(target));
     if (!object())
         return;
-    bool checkMore = true;
     RefPtr gl = graphicsContextGL();
-    do {
-        checkMore = false;
-        for (auto it = m_attachments.begin(); it != m_attachments.end(); ++it) {
-            if (entryObject(it->value) != removedObject)
-                continue;
-            GCGLenum attachment = it->key;
-            auto entry = WTF::move(it->value);
-            m_attachments.remove(it);
-            checkMore = true;
-            entryDetachAndClear(entry, locker, gl.get());
-            entryContextSetAttachment(entry, gl.get(), target, attachment);
-            break;
-        }
-    } while (checkMore);
+    m_attachments.removeIf([&](auto& keyValue) {
+        if (entryObject(keyValue.value) != removedObject)
+            return false;
+        auto entry = WTF::move(keyValue.value);
+        entryDetachAndClear(entry, locker, gl.get());
+        entryContextSetAttachment(entry, gl.get(), target, keyValue.key);
+        return true;
+    });
 }
 
 void WebGLFramebuffer::deleteObjectImpl(const AbstractLocker& locker, GraphicsContextGL* context3d, PlatformGLObject object)
 {
-    for (auto& entry : m_attachments.values())
+    for (auto& entry : borrow(m_attachments).values())
         entryDetachAndClear(entry, locker, context3d);
 
     context3d->deleteFramebuffer(object);
@@ -283,7 +278,13 @@ void WebGLFramebuffer::setAttachmentInternal(GCGLenum attachment, AttachmentEntr
             return;
         RefPtr gl = graphicsContextGL();
         entryDetachAndClear(it->value, locker, gl.get());
+        if (entryHasObject(entry)) {
+            it->value = WTF::move(entry);
+            entryAttach(it->value);
+            return;
+        }
         m_attachments.remove(it);
+        return;
     }
     if (!entryHasObject(entry))
         return;

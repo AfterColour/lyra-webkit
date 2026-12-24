@@ -11,6 +11,7 @@
 
 #import <pal/spi/cocoa/CompositorServicesSPI.h>
 #import <wtf/SoftLinking.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 SOFT_LINK_FRAMEWORK_FOR_HEADER(PAL, CompositorServices)
 
@@ -41,6 +42,8 @@ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CompositorServices, cp_drawable_get_rasteriza
 #define cp_drawable_get_rasterization_rate_map PAL::softLink_CompositorServices_cp_drawable_get_rasterization_rate_map
 SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CompositorServices, cp_drawable_set_write_forward_depth, void, (cp_drawable_t drawable, bool is_forward_z), (drawable, is_forward_z));
 #define cp_drawable_set_write_forward_depth PAL::softLink_CompositorServices_cp_drawable_set_write_forward_depth
+SOFT_LINK_FUNCTION_MAY_FAIL_FOR_HEADER(PAL, CompositorServices, cp_layer_renderer_configuration_set_far_plane_discarded, void, (cp_layer_renderer_configuration_t configuration, bool far_plane_discarded), (configuration, far_plane_discarded))
+#define cp_layer_renderer_configuration_set_far_plane_discarded PAL::softLink_CompositorServices_cp_layer_renderer_configuration_set_far_plane_discarded
 
 SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CompositorServices, cp_frame_end_submission, void, (cp_frame_t frame), (frame))
 #define cp_frame_end_submission PAL::softLink_CompositorServices_cp_frame_end_submission
@@ -153,6 +156,8 @@ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CompositorServices, cp_view_texture_map_get_v
 #define cp_view_texture_map_get_viewport PAL::softLink_CompositorServices_cp_view_texture_map_get_viewport
 SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CompositorServices, cp_view_texture_map_get_slice_index, size_t, (cp_view_texture_map_t view_texture_map), (view_texture_map))
 #define cp_view_texture_map_get_slice_index PAL::softLink_CompositorServices_cp_view_texture_map_get_slice_index
+
+SPECIALIZE_OBJC_TYPE_TRAITS(CP_OBJECT_cp_layer_renderer, PAL::getCP_OBJECT_cp_layer_rendererClassSingleton())
 
 #endif // ENABLE(WEBXR)
 

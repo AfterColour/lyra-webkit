@@ -616,6 +616,157 @@ static void testBranchTest64WithImm32Mask()
         }
     }
 }
+
+static void testBranchTest64WithImm64Mask()
+{
+    static constexpr int64_t masks[] = {
+        static_cast<int64_t>(0xfffe000000000003ULL),
+        static_cast<int64_t>(0xfffe000000000000ULL),
+        static_cast<int64_t>(0x123456789abcdef0ULL),
+        -1,
+        0,
+        1,
+    };
+    static constexpr int64_t values[] = {
+        0,
+        1,
+        2,
+        3,
+        0x100000000LL,
+        static_cast<int64_t>(0x0001000000000000ULL),
+        static_cast<int64_t>(0xfffe000000000000ULL),
+        static_cast<int64_t>(0x00007fff12345678ULL),
+        static_cast<int64_t>(0x8000000000000000ULL),
+        -1,
+    };
+    static constexpr CCallHelpers::ResultCondition conditions[] = { CCallHelpers::Zero, CCallHelpers::NonZero, CCallHelpers::Signed, CCallHelpers::PositiveOrZero };
+
+    auto expectedResult = [](CCallHelpers::ResultCondition cond, int64_t value, int64_t mask) -> int {
+        int64_t result = value & mask;
+        switch (cond) {
+        case CCallHelpers::Zero:
+            return !result;
+        case CCallHelpers::NonZero:
+            return !!result;
+        case CCallHelpers::Signed:
+            return result < 0;
+        case CCallHelpers::PositiveOrZero:
+            return result >= 0;
+        default:
+            RELEASE_ASSERT_NOT_REACHED();
+        }
+        return 0;
+    };
+
+    for (int64_t mask : masks) {
+        for (auto cond : conditions) {
+            auto emitResult = [](CCallHelpers& jit, CCallHelpers::Jump taken) {
+                jit.move(CCallHelpers::TrustedImm32(0), GPRInfo::returnValueGPR);
+                auto done = jit.jump();
+                taken.link(&jit);
+                jit.move(CCallHelpers::TrustedImm32(1), GPRInfo::returnValueGPR);
+                done.link(&jit);
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            };
+            auto testRegister = compile([=](CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+                emitResult(jit, jit.branchTest64(cond, GPRInfo::argumentGPR0, CCallHelpers::TrustedImm64(mask)));
+            });
+            auto testAddress = compile([=](CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+                emitResult(jit, jit.branchTest64(cond, CCallHelpers::Address(GPRInfo::argumentGPR0, 8), CCallHelpers::TrustedImm64(mask)));
+            });
+
+            for (int64_t value : values) {
+                int expected = expectedResult(cond, value, mask);
+                int64_t memory[2] = { 0, value };
+                CHECK_EQ(invoke<int>(testRegister, value), expected);
+                CHECK_EQ(invoke<int>(testAddress, memory), expected);
+            }
+        }
+    }
+}
+#endif
+
+#if CPU(ARM64)
+static void testTest64AndMoveConditionallyTest64WithImm64Mask()
+{
+    static constexpr int64_t masks[] = {
+        static_cast<int64_t>(0xfffe000000000003ULL),
+        static_cast<int64_t>(0xfffe000000000000ULL),
+        static_cast<int64_t>(0x123456789abcdef0ULL),
+        -1,
+        0,
+    };
+    static constexpr int64_t values[] = {
+        0,
+        1,
+        2,
+        static_cast<int64_t>(0x0001000000000000ULL),
+        static_cast<int64_t>(0xfffe000000000000ULL),
+        static_cast<int64_t>(0x00007fff12345678ULL),
+        static_cast<int64_t>(0x8000000000000000ULL),
+        -1,
+    };
+    static constexpr CCallHelpers::ResultCondition conditions[] = { CCallHelpers::Zero, CCallHelpers::NonZero, CCallHelpers::Signed, CCallHelpers::PositiveOrZero };
+
+    auto expectedResult = [](CCallHelpers::ResultCondition cond, int64_t value, int64_t mask) -> bool {
+        int64_t result = value & mask;
+        switch (cond) {
+        case CCallHelpers::Zero:
+            return !result;
+        case CCallHelpers::NonZero:
+            return !!result;
+        case CCallHelpers::Signed:
+            return result < 0;
+        case CCallHelpers::PositiveOrZero:
+            return result >= 0;
+        default:
+            RELEASE_ASSERT_NOT_REACHED();
+        }
+        return false;
+    };
+
+    for (int64_t mask : masks) {
+        for (auto cond : conditions) {
+            auto testFn = compile([=](CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+                jit.test64(cond, GPRInfo::argumentGPR0, CCallHelpers::TrustedImm64(mask), GPRInfo::returnValueGPR);
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+            auto move5Fn = compile([=](CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+                jit.move(GPRInfo::argumentGPR0, GPRInfo::argumentGPR3);
+                jit.move(GPRInfo::argumentGPR2, GPRInfo::returnValueGPR);
+                jit.moveConditionallyTest64(cond, GPRInfo::argumentGPR3, CCallHelpers::TrustedImm64(mask), GPRInfo::argumentGPR1, GPRInfo::returnValueGPR);
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+            auto move6Fn = compile([=](CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+                jit.moveConditionallyTest64(cond, GPRInfo::argumentGPR0, CCallHelpers::TrustedImm64(mask), GPRInfo::argumentGPR1, GPRInfo::argumentGPR2, GPRInfo::returnValueGPR);
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+            auto moveDoubleFn = compile([=](CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+                jit.moveDoubleConditionallyTest64(cond, GPRInfo::argumentGPR0, CCallHelpers::TrustedImm64(mask), FPRInfo::argumentFPR0, FPRInfo::argumentFPR1, FPRInfo::returnValueFPR);
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+
+            for (int64_t value : values) {
+                bool expected = expectedResult(cond, value, mask);
+                CHECK_EQ(invoke<int>(testFn, value), expected ? 1 : 0);
+                CHECK_EQ(invoke<int64_t>(move5Fn, value, static_cast<int64_t>(11), static_cast<int64_t>(22)), expected ? 11 : 22);
+                CHECK_EQ(invoke<int64_t>(move6Fn, value, static_cast<int64_t>(33), static_cast<int64_t>(44)), expected ? 33 : 44);
+                CHECK_EQ(invoke<double>(moveDoubleFn, value, 1.5, 2.5), expected ? 1.5 : 2.5);
+            }
+        }
+    }
+}
 #endif
 
 #if CPU(X86_64) || CPU(ARM64)
@@ -5534,6 +5685,118 @@ static void testLoadFromAbsoluteAddressIntoMemoryTempRegister()
     CHECK_EQ(invoke<uint64_t>(test), 5U);
 }
 
+static void testLoadStoreAbsoluteAddressFoldedOffset()
+{
+    // An access to an absolute address carries the low halfword of the address as its immediate
+    // when the access can encode it, so cover offsets on both sides of each width's limit.
+    constexpr size_t blockSize = 64 * KB;
+    constexpr uint64_t value = 0x1122334455667788ULL;
+    Vector<uint8_t> buffer(3 * blockSize);
+    uint8_t* block = std::bit_cast<uint8_t*>(roundUpToMultipleOf<blockSize>(std::bit_cast<uintptr_t>(buffer.mutableSpan().data()) + 1));
+
+    auto check = [&](uint8_t* address, unsigned width, auto emitStore, auto emitLoad) {
+        for (int i = -8; i < 16; ++i)
+            address[i] = 0xa5;
+        auto store = compile([&](CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            emitStore(jit);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        invoke<void>(store, value);
+        uint64_t expected = width == 8 ? value : value & ((1ULL << (width * 8)) - 1);
+        uint64_t stored = 0;
+        for (unsigned i = 0; i < width; ++i)
+            stored |= static_cast<uint64_t>(address[i]) << (i * 8);
+        CHECK_EQ(stored, expected);
+        CHECK_EQ(address[-1], 0xa5);
+        CHECK_EQ(address[width], 0xa5);
+
+        auto load = compile([&](CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            emitLoad(jit);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        CHECK_EQ(invoke<uint64_t>(load), expected);
+    };
+
+    for (unsigned offset : { 0, 2, 4, 8, 0x1ffe, 0x2000, 0x3ffc, 0x4000, 0x7ff8, 0x8000, 0xfff8 }) {
+        uint8_t* address = block + offset;
+        check(address, 1,
+            [&](CCallHelpers& jit) {
+                jit.store8(GPRInfo::argumentGPR0, address);
+            },
+            [&](CCallHelpers& jit) {
+                jit.load8(address, GPRInfo::returnValueGPR);
+            });
+        check(address, 2,
+            [&](CCallHelpers& jit) {
+                jit.store16(GPRInfo::argumentGPR0, address);
+            },
+            [&](CCallHelpers& jit) {
+                jit.load16(address, GPRInfo::returnValueGPR);
+            });
+        check(address, 4,
+            [&](CCallHelpers& jit) {
+                jit.store32(GPRInfo::argumentGPR0, address);
+            },
+            [&](CCallHelpers& jit) {
+                jit.load32(address, GPRInfo::returnValueGPR);
+            });
+        check(address, 8,
+            [&](CCallHelpers& jit) {
+                jit.store64(GPRInfo::argumentGPR0, address);
+            },
+            [&](CCallHelpers& jit) {
+                jit.load64(address, GPRInfo::returnValueGPR);
+            });
+        check(address, 8,
+            [&](CCallHelpers& jit) {
+                jit.store64(GPRInfo::argumentGPR0, address);
+            },
+            [&](CCallHelpers& jit) {
+                jit.load64(address, ARM64Registers::x17);
+                jit.move(ARM64Registers::x17, GPRInfo::returnValueGPR);
+            });
+
+        // Later accesses reuse the folded base through the cached memory temp register.
+        uint64_t* slots = std::bit_cast<uint64_t*>(address);
+        slots[-1] = 1;
+        slots[0] = 2;
+        slots[1] = 4;
+        slots[2] = 0;
+        auto sequence = compile([=](CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            jit.load64(slots, GPRInfo::argumentGPR0);
+            jit.load64(slots + 1, GPRInfo::argumentGPR1);
+            jit.load64(slots - 1, GPRInfo::argumentGPR2);
+            jit.add64(GPRInfo::argumentGPR0, GPRInfo::argumentGPR1, GPRInfo::returnValueGPR);
+            jit.add64(GPRInfo::argumentGPR2, GPRInfo::returnValueGPR);
+            jit.store64(GPRInfo::returnValueGPR, slots + 2);
+            jit.load32(slots + 2, GPRInfo::returnValueGPR);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        CHECK_EQ(invoke<uint64_t>(sequence), 7U);
+        CHECK_EQ(slots[2], 7U);
+
+        *std::bit_cast<uint32_t*>(address) = 0x10;
+        auto branch = compile([=](CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            auto taken = jit.branchTest32(CCallHelpers::NonZero, CCallHelpers::AbsoluteAddress(address), CCallHelpers::TrustedImm32(0x10));
+            jit.move(CCallHelpers::TrustedImm32(0), GPRInfo::returnValueGPR);
+            auto done = jit.jump();
+            taken.link(&jit);
+            jit.move(CCallHelpers::TrustedImm32(1), GPRInfo::returnValueGPR);
+            done.link(&jit);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        CHECK_EQ(invoke<int>(branch), 1);
+    }
+}
+
 static void testPushToSaveAddress()
 {
     auto test = compile([](CCallHelpers& jit) {
@@ -10213,11 +10476,11 @@ static void testARM64Disassembler()
         for (size_t size : { static_cast<size_t>(0), static_cast<size_t>(1), static_cast<size_t>(2), static_cast<size_t>(3), static_cast<size_t>(5), static_cast<size_t>(7) }) {
             StringPrintStream out;
             CHECK_EQ(tryToDisassemble(CodePtr<DisassemblyPtrTag>::fromTaggedPtr(tagCodePtr<DisassemblyPtrTag>(insns)), size, "", out), true);
-            String text = out.toString();
+            RefPtr<StringImpl> text = out.toString();
             if (size < 4)
-                CHECK_EQ(text.isEmpty(), true);
+                CHECK_EQ(isEmpty(text), true);
             else
-                CHECK_EQ(text.contains("nop"_s), true);
+                CHECK_EQ(contains(text, "nop"_s), true);
         }
     }
 
@@ -10245,13 +10508,13 @@ static void testARM64Disassembler()
             &pageBuffer[2048],
             "",
             out), true);
-        String text = out.toString();
-        CHECK_EQ(text.contains("-> <4096>"_s), true);
-        CHECK_EQ(text.contains("-> <54>"_s), true);
-        CHECK_EQ(text.contains("-> 0xffff1234"_s), true);
-        CHECK_EQ(text.contains("0xffffffffffff1234"_s), false);
-        CHECK_EQ(text.contains("-> 0x80010000"_s), true);
-        CHECK_EQ(text.contains("0xffffffff80010000"_s), false);
+        RefPtr<StringImpl> text = out.toString();
+        CHECK_EQ(contains(text, "-> <4096>"_s), true);
+        CHECK_EQ(contains(text, "-> <54>"_s), true);
+        CHECK_EQ(contains(text, "-> 0xffff1234"_s), true);
+        CHECK_EQ(contains(text, "0xffffffffffff1234"_s), false);
+        CHECK_EQ(contains(text, "-> 0x80010000"_s), true);
+        CHECK_EQ(contains(text, "0xffffffff80010000"_s), false);
     }
 }
 #endif
@@ -10911,6 +11174,7 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     RUN(testCompare64WithImm32());
     RUN(testBranchAddSub64WithImm32());
     RUN(testBranchTest64WithImm32Mask());
+    RUN(testBranchTest64WithImm64Mask());
     RUN(testBranchTest32WithNarrowMask());
     RUN(testAddSubPtrWithImm32());
     RUN(testBranch64AbsoluteAddressWithStackPointer());
@@ -11077,11 +11341,13 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     RUN(testLoadStorePairFloat());
     RUN(testBaseIndexExtendInEffectiveAddressAndLoadAcq());
     RUN(testLoadFromAbsoluteAddressIntoMemoryTempRegister());
+    RUN(testLoadStoreAbsoluteAddressFoldedOffset());
     RUN(testPushToSaveAddress());
     RUN(testRepatchConditionalJump());
     RUN(testTestBitBranchCompaction());
     RUN(testConditionalBranchCompactionAtDirectRangeBoundary());
     RUN(testProbePCIsFirstInstructionAfterProbe());
+    RUN(testTest64AndMoveConditionallyTest64WithImm64Mask());
 #endif
 
 #if CPU(X86_64) || CPU(ARM64) || CPU(RISCV64)

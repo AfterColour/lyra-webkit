@@ -29,21 +29,22 @@
 #import "APIConversions.h"
 #import "BindGroup.h"
 #import "CommandBuffer.h"
+#import "CxxBridging.h"
+#import "CxxBridgingPublic.h"
 #import "Device.h"
 #import "RenderBundle.h"
 #import "RenderBundleEncoder.h"
+#import "WebGPUSwift-Generated.h"
 
+#import <WebGPU/WebGPU.h>
+#import <wtf/AvailableMemory.h>
 #import <wtf/Borrow.h>
 #import <wtf/CheckedArithmetic.h>
+#import <wtf/MathExtras.h>
+#import <wtf/MemoryPressureHandler.h>
+#import <wtf/PageBlock.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
-
-#if ENABLE(WEBGPU_SWIFT)
-#import "CxxBridging.h"
-#import <WebGPU/CxxBridgingPublic.h>
-#import <WebGPU/WebGPU.h>
-#import "WebGPUSwift-Generated.h"
-#endif
 
 namespace WebGPU::Metal {
 
@@ -223,6 +224,30 @@ Device::ArgumentBufferAllocation Device::suballocateArgumentBuffer(NSUInteger le
     return { m_argumentBufferSlab, alignedOffset, length };
 }
 
+static uint64_t roundedBufferAllocationSize(uint64_t size)
+{
+    return WTF::roundUpToMultipleOf(WTF::pageSize(), std::max<uint64_t>(1, size));
+}
+
+uint64_t Device::maxTotalBufferSize() const
+{
+    uint64_t recommendedMax = m_device.recommendedMaxWorkingSetSize;
+#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
+    // Stay below an active single-tab WebContent process's kill threshold in
+    // MemoryPressureHandler::thresholdForMemoryKillOfActiveProcess(1) so over-allocation surfaces
+    // GPUOutOfMemoryError instead of terminating the tab. Note that inactive background processes
+    // have a lower kill threshold (MemoryPressureHandler::thresholdForMemoryKillOfInactiveProcess).
+    uint64_t processBudget = MemoryPressureHandler::thresholdForMemoryKillOfActiveProcess(1) * 3 / 4;
+#else
+    // WebGPU runs in the GPU process so WTF::availableMemory() reflects the GPU process's limit,
+    // while attributed buffers count against WebContent's jetsam limit. Cap by 3/4 of both the
+    // platform's default WebContent available-memory estimate (WTF::availableMemoryGuess) and the
+    // GPU process's availableMemory().
+    uint64_t processBudget = std::min<uint64_t>(WTF::availableMemory(), WTF::availableMemoryGuess) * 3 / 4;
+#endif
+    return recommendedMax ? std::min<uint64_t>(processBudget, recommendedMax * 3 / 4) : processBudget;
+}
+
 RefPtr<WebGPU::Buffer> Device::createBuffer(const WebGPU::BufferDescriptor& descriptor)
 {
     if (!isValid())
@@ -236,15 +261,28 @@ RefPtr<WebGPU::Buffer> Device::createBuffer(const WebGPU::BufferDescriptor& desc
         return Buffer::createInvalid(*this);
     }
 
+    uint64_t reservedSize = roundedBufferAllocationSize(descriptor.size);
+    Ref bufferMemoryTracker = m_bufferMemoryTracker;
+    if (!bufferMemoryTracker->tryAllocate(reservedSize, maxTotalBufferSize())) {
+        generateAnOutOfMemoryError("Allocation failure."_s);
+
+        return Buffer::createInvalid(*this);
+    }
+
     // FIXME(PERFORMANCE): Consider write-combining CPU cache mode.
     // FIXME(PERFORMANCE): Consider implementing hazard tracking ourself.
     MTLStorageMode storageMode = WebGPU::Metal::storageMode(hasUnifiedMemory(), descriptor.usage, descriptor.mappedAtCreation);
     auto buffer = safeCreateBuffer(static_cast<NSUInteger>(descriptor.size), storageMode);
     if (!buffer) {
+        bufferMemoryTracker->didFree(reservedSize);
         generateAnOutOfMemoryError("Allocation failure."_s);
 
         return Buffer::createInvalid(*this);
     }
+
+    uint64_t allocatedSize = std::max<uint64_t>(reservedSize, static_cast<uint64_t>(buffer.allocatedSize));
+    if (allocatedSize > reservedSize)
+        bufferMemoryTracker->didAllocate(allocatedSize - reservedSize);
 
     if (!descriptor.label.isEmpty())
         buffer.label = descriptor.label.createNSString().get();
@@ -262,16 +300,17 @@ RefPtr<WebGPU::Buffer> Device::createBuffer(const WebGPU::BufferDescriptor& desc
         };
     }
 
-    auto apiBuffer = Buffer::create(buffer, descriptor.size, descriptor.usage, initialMapState, initialMappingRange, *this);
+    auto apiBuffer = Buffer::create(buffer, descriptor.size, allocatedSize, descriptor.usage, initialMapState, initialMappingRange, *this);
     m_bufferMap.add(buffer.gpuAddress, apiBuffer.ptr());
     return apiBuffer;
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Buffer);
 
-Buffer::Buffer(id<MTLBuffer> buffer, uint64_t initialSize, OptionSet<WebGPU::BufferUsage> usage, State initialState, MappingRange initialMappingRange, Device& device)
+Buffer::Buffer(id<MTLBuffer> buffer, uint64_t initialSize, uint64_t allocatedSize, OptionSet<WebGPU::BufferUsage> usage, State initialState, MappingRange initialMappingRange, Device& device)
     : m_buffer(buffer)
     , m_initialSize(initialSize)
+    , m_allocatedSize(allocatedSize)
     , m_usage(usage)
     , m_state(initialState)
     , m_mappingRange(initialMappingRange)
@@ -289,6 +328,7 @@ Buffer::Buffer(Device& device)
 
 Buffer::~Buffer()
 {
+    m_device->didFreeBuffer(std::exchange(m_allocatedSize, 0));
     m_device->removeBufferFromCache(m_buffer.gpuAddress);
 }
 
@@ -338,6 +378,7 @@ void Buffer::destroy()
     }
 
     setState(State::Destroyed);
+    m_device->didFreeBuffer(std::exchange(m_allocatedSize, 0));
     m_device->makeSubmitInvalidClearingEncoders(m_commandEncoders);
     m_device->removeBufferFromCache(m_buffer.gpuAddress);
     id<MTLBuffer> destroyedBuffer = std::exchange(m_buffer, m_device->placeholderBuffer());
@@ -422,7 +463,8 @@ NODELETE static std::optional<std::pair<size_t, size_t>> mappedRangeOffsetAndSiz
 
 void Buffer::getMappedRange(uint64_t offset, std::optional<uint64_t> size, NOESCAPE const Function<void(std::span<uint8_t>)>& callback)
 {
-    callback(getMappedRangeSpan(offset, size));
+    // FIXME: Remove this suppression once the uncounted checker sees through Borrow, which is `this` here.
+    SUPPRESS_UNCOUNTED_ARG callback(borrow(*this)->getMappedRangeSpan(offset, size));
 }
 
 std::span<uint8_t> Buffer::getMappedRangeSpan(uint64_t apiOffset, std::optional<uint64_t> size)
@@ -433,23 +475,7 @@ std::span<uint8_t> Buffer::getMappedRangeSpan(uint64_t apiOffset, std::optional<
         return std::span<uint8_t> { };
     auto [offset, rangeSize] = *offsetAndSize;
 
-#if ENABLE(WEBGPU_SWIFT)
-    if (isWebGPUSwiftEnabled())
-        return bufferGetMappedRange(this, offset, rangeSize);
-#endif
-
-    if (!isValid())
-        return std::span<uint8_t> { };
-
-    if (!validateGetMappedRange(offset, rangeSize))
-        return std::span<uint8_t> { };
-
-    m_mappedRanges.add({ offset, offset + rangeSize });
-    m_mappedRanges.compact();
-
-    if (!m_buffer.contents)
-        return { };
-    return getBufferContents().subspan(offset, rangeSize);
+    return bufferGetMappedRange(this, offset, rangeSize);
 }
 
 std::span<uint8_t> Buffer::persistentMappedRange(uint64_t offset, std::optional<uint64_t> size)
@@ -473,12 +499,7 @@ void Buffer::copyFrom(std::span<const uint8_t> data, size_t offset)
     m_mappedRanges.add({ offset, offset + data.size() });
     m_mappedRanges.compact();
 #endif
-#if ENABLE(WEBGPU_SWIFT)
     bufferCopyFrom(this, data, offset);
-#else
-    UNUSED_PARAM(data);
-    UNUSED_PARAM(offset);
-#endif
 }
 
 NSString *Buffer::errorValidatingMapAsync(OptionSet<WebGPU::MapMode> mode, size_t offset, size_t rangeSize) const

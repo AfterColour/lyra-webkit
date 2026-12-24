@@ -194,13 +194,14 @@ InlineDisplay::Line InlineDisplayLineBuilder::build(const LineLayoutResult& line
 }
 
 struct VisibleText {
+    size_t start { 0 };
     size_t length { 0 }; // 0 when the text is fully truncated.
-    float width { 0 };
+    float width { 0 }; // The visible part is measured on its own.
 };
 
 // Truncates text (of the given length and width) so that it fits the available width, hiding what overflows at the end edge of the line.
 // That is the logical end of text in the direction of the line, and the logical start of text in the other direction (the visible part is
-// the logically leading or trailing length of the text, respectively).
+// the logically leading or trailing part of the text, respectively).
 // breakWord(availableWidth) returns the logically leading part of the text that fits availableWidth (see TextUtil::breakWord),
 // width(from, to) measures a part of the text, characterLength(position) is the length of the user perceived character at position
 // and lastCharacterLength() is the length of the last user perceived character.
@@ -215,20 +216,20 @@ static VisibleText truncateText(size_t length, float contentWidth, float availab
         // we take a different approach and truncate content the other way around (i.e. ellipsis follows inline direction truncating the beginning of the content).
         // <div dir=rtl>some long content</div>
         // [...ng content]
-        if (!availableWidth) {
-            auto lastLength = lastCharacterLength();
-            return { lastLength, width(length - lastLength, length) };
-        }
+        auto trailingPart = [&](size_t visibleLength) -> VisibleText {
+            return { length - visibleLength, visibleLength, width(length - visibleLength, length) };
+        };
+        if (!availableWidth)
+            return trailingPart(lastCharacterLength());
         auto availableWidthForTruncatedContent = contentWidth - availableWidth;
         auto truncatedSide = breakWord(availableWidthForTruncatedContent);
 
         ASSERT(truncatedSide.length < length);
         auto visibleLength = length - truncatedSide.length;
-        auto visibleWidth = contentWidth - truncatedSide.logicalWidth;
         // TextUtil::breakWord never returns overflowing content (left side) which means the right side is normally wider (by one character) than what we need.
         auto visibleContentOverflows = truncatedSide.logicalWidth < availableWidthForTruncatedContent;
         if (!visibleContentOverflows)
-            return { visibleLength, visibleWidth };
+            return trailingPart(visibleLength);
 
         auto firstVisibleCharacterLength = characterLength(length - visibleLength);
         auto wouldFullyTruncate = firstVisibleCharacterLength >= visibleLength;
@@ -238,16 +239,16 @@ static VisibleText truncateText(size_t length, float contentWidth, float availab
         // Drop the first visible character unless it is the only one.
         if (!wouldFullyTruncate)
             visibleLength -= firstVisibleCharacterLength;
-        return { visibleLength, width(length - visibleLength, length) };
+        return trailingPart(visibleLength);
     }
 
     auto visibleSide = breakWord(availableWidth);
     if (visibleSide.length)
-        return { visibleSide.length, visibleSide.logicalWidth };
+        return { 0, visibleSide.length, visibleSide.logicalWidth };
     if (canFullyTruncate)
         return { };
     auto firstLength = characterLength(0);
-    return { firstLength, width(0, firstLength) };
+    return { 0, firstLength, width(0, firstLength) };
 }
 
 static float truncate(InlineDisplay::Box& displayBox, float contentWidth, float availableWidthForContent, bool canFullyTruncate, bool isLeftToRightInlineDirection)
@@ -276,7 +277,9 @@ static float truncate(InlineDisplay::Box& displayBox, float contentWidth, float 
             displayBox.setIsFullyTruncated();
             return { };
         }
-        textContent.setPartiallyVisibleContentLength(visibleText.length);
+        textContent.setPartiallyVisibleContent(visibleText.start, visibleText.length, visibleText.width);
+        // The visible part is measured without expansion.
+        displayBox.setExpansion({ });
         return visibleText.width;
     }
 
@@ -293,59 +296,75 @@ static float truncateOverflowingDisplayBoxes(std::span<InlineDisplay::Box> boxes
     ASSERT(endIndex && startIndex <= endIndex);
     // We gotta truncate some runs.
     auto isHorizontal = rootStyle.writingMode().isHorizontal();
-    auto left = [&] (auto& displayBox) {
-        return isHorizontal ? displayBox.left() : displayBox.top();
+    // Display boxes are in visual order, from line-left to line-right, which is from bottom to top in sideways-lr. Truncation uses line-relative
+    // positions in the same order, measured from the bottom of the line box in sideways-lr, and turns the ellipsis position back to physical.
+    auto isLineLeftAtBottom = !isHorizontal && !rootStyle.writingMode().isLogicalLeftLineLeft();
+    auto toLineRelative = [&](float physicalPosition) {
+        return isLineLeftAtBottom ? lineBoxPhysicalLeft + lineBoxPhysicalRight - physicalPosition : physicalPosition;
     };
-    auto right = [&] (auto& displayBox) {
-        return isHorizontal ? displayBox.right() : displayBox.bottom();
+    auto toPhysical = [&](float lineRelativePosition) {
+        return isLineLeftAtBottom ? lineBoxPhysicalLeft + lineBoxPhysicalRight - lineRelativePosition : lineRelativePosition;
+    };
+    auto lineLeft = [&](auto& displayBox) {
+        if (isHorizontal)
+            return displayBox.left();
+        return toLineRelative(isLineLeftAtBottom ? displayBox.bottom() : displayBox.top());
+    };
+    auto lineRight = [&](auto& displayBox) {
+        if (isHorizontal)
+            return displayBox.right();
+        return toLineRelative(isLineLeftAtBottom ? displayBox.top() : displayBox.bottom());
     };
     auto width = [&] (auto& displayBox) {
         return isHorizontal ? displayBox.width() : displayBox.height();
     };
+    auto physicalEllipsisStart = [&](float lineRelativeEllipsisStart) {
+        return toPhysical(isLineLeftAtBottom ? lineRelativeEllipsisStart + ellipsisWidth : lineRelativeEllipsisStart);
+    };
     // The logically first character or atomic inline-level element on a line must be clipped rather than ellipsed.
     auto isFirstContentRun = true;
     if (isLeftToRightInlineDirection) {
-        auto physicalRightForContentEnd = std::max(0.f, lineBoxPhysicalRight - ellipsisWidth);
+        auto lineRightForContentEnd = std::max(0.f, lineBoxPhysicalRight - ellipsisWidth);
 #if USE_FLOAT_AS_INLINE_LAYOUT_UNIT
-        if (physicalRightForContentEnd)
-            physicalRightForContentEnd += LayoutUnit::epsilon();
+        if (lineRightForContentEnd)
+            lineRightForContentEnd += LayoutUnit::epsilon();
 #endif
         auto truncateRight = std::optional<float> { };
         for (auto index = startIndex; index <= endIndex; ++index) {
             auto& displayBox = boxes[index];
             if (displayBox.isInlineBox())
                 continue;
-            if (right(displayBox) > physicalRightForContentEnd) {
-                auto visibleWidth = truncate(displayBox, width(displayBox), std::max(0.f, physicalRightForContentEnd - left(displayBox)), !isFirstContentRun, isLeftToRightInlineDirection);
-                auto truncatePosition = left(displayBox) + visibleWidth;
+            if (lineRight(displayBox) > lineRightForContentEnd) {
+                auto visibleWidth = truncate(displayBox, width(displayBox), std::max(0.f, lineRightForContentEnd - lineLeft(displayBox)), !isFirstContentRun, isLeftToRightInlineDirection);
+                auto truncatePosition = lineLeft(displayBox) + visibleWidth;
                 truncateRight = truncateRight.value_or(truncatePosition);
             }
             isFirstContentRun = false;
         }
-        ASSERT_UNUSED(lineEndingTruncationPolicy, lineEndingTruncationPolicy != LineEndingTruncationPolicy::WhenContentOverflowsInInlineDirection || truncateRight.has_value() || right(boxes.back()) == physicalRightForContentEnd || boxes.back().isInlineBox());
-        return truncateRight.value_or(right(boxes.back()));
+        ASSERT_UNUSED(lineEndingTruncationPolicy, lineEndingTruncationPolicy != LineEndingTruncationPolicy::WhenContentOverflowsInInlineDirection || truncateRight.has_value() || lineRight(boxes.back()) == lineRightForContentEnd || boxes.back().isInlineBox());
+        return physicalEllipsisStart(truncateRight.value_or(lineRight(boxes.back())));
     }
 
     auto truncateLeft = std::optional<float> { };
-    auto physicalLeftForContentEnd = std::max(0.f, lineBoxPhysicalLeft + ellipsisWidth);
+    auto lineLeftForContentEnd = std::max(0.f, lineBoxPhysicalLeft + ellipsisWidth);
 #if USE_FLOAT_AS_INLINE_LAYOUT_UNIT
-    if (physicalLeftForContentEnd)
-        physicalLeftForContentEnd -= LayoutUnit::epsilon();
+    if (lineLeftForContentEnd)
+        lineLeftForContentEnd -= LayoutUnit::epsilon();
 #endif
     for (size_t index = endIndex + 1; index-- > startIndex;) {
         auto& displayBox = boxes[index];
         if (displayBox.isInlineBox())
             continue;
-        if (left(displayBox) < physicalLeftForContentEnd) {
-            auto visibleWidth = truncate(displayBox, width(displayBox), std::max(0.f, right(displayBox) - physicalLeftForContentEnd), !isFirstContentRun, isLeftToRightInlineDirection);
-            auto truncatePosition = right(displayBox) - visibleWidth;
+        if (lineLeft(displayBox) < lineLeftForContentEnd) {
+            auto visibleWidth = truncate(displayBox, width(displayBox), std::max(0.f, lineRight(displayBox) - lineLeftForContentEnd), !isFirstContentRun, isLeftToRightInlineDirection);
+            auto truncatePosition = lineRight(displayBox) - visibleWidth;
             truncateLeft = truncateLeft.value_or(truncatePosition);
         }
         isFirstContentRun = false;
     }
 
-    ASSERT_UNUSED(lineEndingTruncationPolicy, lineEndingTruncationPolicy != LineEndingTruncationPolicy::WhenContentOverflowsInInlineDirection || truncateLeft.has_value() || left(boxes.front()) == physicalLeftForContentEnd || boxes.front().isInlineBox());
-    return truncateLeft.value_or(left(boxes.front())) - ellipsisWidth;
+    ASSERT_UNUSED(lineEndingTruncationPolicy, lineEndingTruncationPolicy != LineEndingTruncationPolicy::WhenContentOverflowsInInlineDirection || truncateLeft.has_value() || lineLeft(boxes.front()) == lineLeftForContentEnd || boxes.front().isInlineBox());
+    return physicalEllipsisStart(truncateLeft.value_or(lineLeft(boxes.front())) - ellipsisWidth);
 }
 
 static std::optional<FloatRect> trailingEllipsisPhysicalRectAfterTruncation(LineEndingTruncationPolicy lineEndingTruncationPolicy, const String& ellipsisText, const InlineDisplay::Line& displayLine, std::span<InlineDisplay::Box> displayBoxes)
@@ -584,7 +603,7 @@ static StringView visiblePartOfTextRun(StringView text, float textWidth, bool ha
         [&] {
             return TextUtil::lastUserPerceivedCharacterLength(text);
         });
-    return hasLineDirection ? text.left(visibleText.length) : text.right(visibleText.length);
+    return text.substring(visibleText.start, visibleText.length);
 }
 
 static void truncateBlockEllipsisForTextOverflow(InlineDisplay::Line::Ellipsis& blockEllipsis, float hangingWidth, bool isFirstContentOnLine, const InlineDisplay::Line& displayLine, const Style::ComputedStyle& styleForTruncation, const FontCascade& fontCascade)
@@ -620,12 +639,12 @@ static void truncateBlockEllipsisForTextOverflow(InlineDisplay::Line::Ellipsis& 
         return;
 
     // 3. Replace the block ellipsis with what is left of it after hiding what overflows the end edge, followed by the text-overflow ellipsis.
-    // The block ellipsis is painted as bidi runs in visual order (see GraphicsContext::drawBidiText), so hiding content at the end edge may take
+    // The block ellipsis is painted as bidi runs in visual order (see GlyphPainter::drawBidiText()), so hiding content at the end edge may take
     // the logical end of some runs and the logical start of others. What is left of each run is appended in visual order from the start edge, and
     // what is left of runs in the other direction is isolated, so that the line's direction lays them out in that order again.
     auto availableWidth = (isLeftToRight ? lineBoxPhysicalRight - ellipsisPhysicalLeft : ellipsisPhysicalRight - lineBoxPhysicalLeft) - fontCascade.width(textOverflowText);
     auto lineDirection = isLeftToRight ? TextDirection::LTR : TextDirection::RTL;
-    auto subruns = GraphicsContext::visuallyOrderedSubruns(TextRun { StringView { blockEllipsis.text }, 0, 0, ExpansionBehavior::defaultBehavior(), lineDirection });
+    auto subruns = TextRun { StringView { blockEllipsis.text }, { .direction = lineDirection } }.visuallyOrderedSubruns();
     if (!isLeftToRight)
         subruns.reverse();
     StringBuilder textBuilder;

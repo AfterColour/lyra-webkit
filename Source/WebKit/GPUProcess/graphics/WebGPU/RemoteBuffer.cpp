@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteBuffer.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "Logging.h"
 #include "RemoteBufferMessages.h"
@@ -149,23 +149,13 @@ void RemoteBuffer::copy(std::optional<WebCore::SharedMemoryHandle>&& dataHandle,
         return;
     }
 
-#if !ENABLE(WEBGPU_SWIFT)
-    auto buffer = protect(m_backing)->getBufferContents();
-    if (buffer.empty()) {
-        completionHandler(false);
-        return;
-    }
-
     auto endOffset = checkedSum<size_t>(offset, data.size());
-    if (endOffset.hasOverflowed() || endOffset.value() > buffer.size()) {
+    if (endOffset.hasOverflowed() || endOffset.value() > protect(m_backing)->getBufferContents().size()) {
         completionHandler(false);
         return;
     }
 
-    memcpySpan(buffer.subspan(offset), data);
-#else
     backing().copyFrom(data, offset);
-#endif
     completionHandler(true);
 
 }
@@ -188,4 +178,4 @@ void RemoteBuffer::setLabel(String&& label)
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

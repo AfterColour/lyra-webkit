@@ -53,14 +53,14 @@ namespace WebGPU::Metal {
 static bool enablePsoLogging();
 #endif
 
-std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, PipelineLayout* pipelineLayout, const String& entryPoint, NSString *label, std::span<const WebGPU::ConstantEntry> constants, BufferBindingSizesForPipeline& mininumBufferSizes, NSError **error)
+std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, PipelineLayout* pipelineLayout, const String& entryPoint, NSString *label, std::span<const WebGPU::ConstantEntry> constants, BufferBindingSizesForPipeline& mininumBufferSizes, NSError **error, ApplySampleMask applySampleMask)
 {
-    HashMap<String, WGSL::ConstantValue> wgslConstantValues;
+    HashMap<RefPtr<StringImpl>, WGSL::ConstantValue> wgslConstantValues;
 
     if (!entryPoint.length() || !shaderModule.isValid())
         return std::nullopt;
 
-    if (shaderModule.library() && pipelineLayout) {
+    if (applySampleMask == ApplySampleMask::No && shaderModule.library() && pipelineLayout) {
         if (const RefPtr pipelineLayoutHint = shaderModule.pipelineLayoutHint(entryPoint)) {
             if (*pipelineLayoutHint == *pipelineLayout) {
                 if (const auto* entryPointInformation = shaderModule.entryPointInformation(entryPoint))
@@ -74,18 +74,18 @@ std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, 
         return std::nullopt;
 
     std::optional<WGSL::PipelineLayout> wgslPipelineLayout { std::nullopt };
-    if (pipelineLayout && !pipelineLayout->isAutoLayout())
+    if (pipelineLayout && pipelineLayout->describesBindGroupLayouts())
         wgslPipelineLayout = ShaderModule::convertPipelineLayout(*pipelineLayout);
 
-    auto prepareResult = WGSL::prepare(*ast, entryPoint, wgslPipelineLayout ? &*wgslPipelineLayout : nullptr);
+    auto prepareResult = WGSL::prepare(*ast, entryPoint.impl(), wgslPipelineLayout ? &*wgslPipelineLayout : nullptr);
     if (std::holds_alternative<WGSL::Error>(prepareResult)) {
         auto wgslError = std::get<WGSL::Error>(prepareResult);
-        *error = [NSError errorWithDomain:@"WebGPU" code:1 userInfo:@{ NSLocalizedDescriptionKey: wgslError.message().createNSString().get() }];
+        *error = [NSError errorWithDomain:@"WebGPU" code:1 userInfo:@{ NSLocalizedDescriptionKey: createNSString(wgslError.message()).get() }];
         return std::nullopt;
     }
 
     auto& result = std::get<WGSL::PrepareResult>(prepareResult);
-    auto iterator = result.entryPoints.find(entryPoint);
+    auto iterator = result.entryPoints.find(entryPoint.impl());
     if (iterator == result.entryPoints.end())
         return std::nullopt;
 
@@ -93,13 +93,13 @@ std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, 
 
     for (const auto& entry : constants) {
         auto& keyEntry = entry.key;
-        auto indexIterator = entryPointInformation.specializationConstants.find(keyEntry);
+        auto indexIterator = entryPointInformation.specializationConstants.find(keyEntry.impl());
         if (indexIterator == entryPointInformation.specializationConstants.end()) {
             // Per WebGPU spec: providing a value for an override declared in the
             // shader module but not statically used by this entry point is valid
             // and the value is ignored. Returning an invalid pipeline only when
             // the identifier does not refer to any override in the module.
-            if (ast->containsOverride(keyEntry))
+            if (ast->containsOverride(keyEntry.impl()))
                 continue;
             return { };
         }
@@ -108,28 +108,28 @@ std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, 
         switch (specializationConstant.type) {
         case WGSL::Reflection::SpecializationConstantType::Boolean: {
             bool value = entry.value;
-            wgslConstantValues.set(keyEntry, value);
+            wgslConstantValues.set(keyEntry.impl(), value);
             break;
         }
         case WGSL::Reflection::SpecializationConstantType::Float: {
             if (entry.value < std::numeric_limits<float>::lowest() || entry.value > std::numeric_limits<float>::max())
                 return std::nullopt;
             float value = entry.value;
-            wgslConstantValues.set(keyEntry, value);
+            wgslConstantValues.set(keyEntry.impl(), value);
             break;
         }
         case WGSL::Reflection::SpecializationConstantType::Int: {
             if (entry.value < std::numeric_limits<int32_t>::min() || entry.value > std::numeric_limits<int32_t>::max())
                 return std::nullopt;
             int value = entry.value;
-            wgslConstantValues.set(keyEntry, value);
+            wgslConstantValues.set(keyEntry.impl(), value);
             break;
         }
         case WGSL::Reflection::SpecializationConstantType::Unsigned: {
             if (entry.value < 0 || entry.value > std::numeric_limits<uint32_t>::max())
                 return std::nullopt;
             unsigned value = entry.value;
-            wgslConstantValues.set(keyEntry, value);
+            wgslConstantValues.set(keyEntry.impl(), value);
             break;
         }
         case WGSL::Reflection::SpecializationConstantType::Half: {
@@ -138,19 +138,21 @@ std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, 
             if (entry.value < halfLowest || entry.value > halfMax)
                 return std::nullopt;
             WGSL::half value = entry.value;
-            wgslConstantValues.set(keyEntry, value);
+            wgslConstantValues.set(keyEntry.impl(), value);
             break;
         }
         }
     }
 
-    if (pipelineLayout && !pipelineLayout->isAutoLayout()) {
+    if (pipelineLayout && pipelineLayout->describesBindGroupLayouts()) {
+        Borrow wgslBindGroupLayouts { wgslPipelineLayout->bindGroupLayouts };
         for (unsigned i = 0; i < pipelineLayout->numberOfBindGroupLayouts(); ++i) {
-            auto& wgslBindGroupLayout = wgslPipelineLayout->bindGroupLayouts[i];
+            auto& wgslBindGroupLayout = wgslBindGroupLayouts[i];
             auto it = mininumBufferSizes.add(i, BufferBindingSizesForBindGroup()).iterator;
             BufferBindingSizesForBindGroup& shaderBindingSizeForBuffer = it->value;
-            for (unsigned i = 0; i < wgslBindGroupLayout.entries.size(); ++i) {
-                auto& wgslBindGroupLayoutEntry = wgslBindGroupLayout.entries[i];
+            Borrow wgslBindGroupLayoutEntries { wgslBindGroupLayout.entries };
+            for (unsigned i = 0; i < wgslBindGroupLayoutEntries->size(); ++i) {
+                auto& wgslBindGroupLayoutEntry = wgslBindGroupLayoutEntries[i];
                 auto* wgslBufferBinding = std::get_if<WGSL::BufferBindingLayout>(&wgslBindGroupLayoutEntry.bindingMember);
                 if (wgslBufferBinding && wgslBufferBinding->minBindingSize) {
                     auto newValue = wgslBufferBinding->minBindingSize;
@@ -164,15 +166,16 @@ std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, 
 
     auto generationResult = WGSL::generate(*ast, result, wgslConstantValues, WGSL::DeviceState {
         .appleGPUFamily = shaderModule.device().appleGPUFamily(),
-        .shaderValidationEnabled = shaderModule.device().isShaderValidationEnabled()
+        .shaderValidationEnabled = shaderModule.device().isShaderValidationEnabled(),
+        .applySampleMask = applySampleMask == ApplySampleMask::Yes
     });
     if (auto* generationError = std::get_if<WGSL::Error>(&generationResult)) {
-        *error = [NSError errorWithDomain:@"WebGPU" code:1 userInfo:@{ NSLocalizedDescriptionKey: generationError->message().createNSString().get() }];
+        *error = [NSError errorWithDomain:@"WebGPU" code:1 userInfo:@{ NSLocalizedDescriptionKey: createNSString(generationError->message()).get() }];
         return std::nullopt;
     }
-    auto& msl = std::get<String>(generationResult);
+    auto& msl = std::get<RefPtr<StringImpl>>(generationResult);
 
-    return { { nil, msl, label, WGSL::DeviceState {
+    return { { nil, msl.get(), label, WGSL::DeviceState {
         .appleGPUFamily = shaderModule.device().appleGPUFamily(),
         .shaderValidationEnabled = shaderModule.device().isShaderValidationEnabled(),
         .usesInvariant = entryPointInformation.usesInvariant
@@ -269,10 +272,9 @@ struct RenderPSOCacheKeyHash {
             h = WTF::pairIntHash(h, StringHash::hash(key.fragmentMangledName));
         for (uint64_t w : key.signature.words)
             h = WTF::pairIntHash(h, WTF::intHash(w));
-        uint64_t packedMeta = (static_cast<uint64_t>(key.signature.descriptorSampleMask) << 32)
-            | (static_cast<uint64_t>(key.signature.depthFormat) << 16)
-            | (static_cast<uint64_t>(key.signature.stencilFormat) << 8)
-            | (static_cast<uint64_t>(key.signature.rasterSampleCount) << 4)
+        uint64_t packedMeta = (static_cast<uint64_t>(key.signature.depthFormat) << 32)
+            | (static_cast<uint64_t>(key.signature.stencilFormat) << 16)
+            | (static_cast<uint64_t>(key.signature.rasterSampleCount) << 8)
             | static_cast<uint64_t>(key.signature.topologyAndFlags);
         h = WTF::pairIntHash(h, WTF::intHash(packedMeta));
         return h;
@@ -389,7 +391,7 @@ static LibraryCacheKey makeLibraryCacheKey(id<MTLDevice> device, const LibraryCo
         .devicePtr = reinterpret_cast<uintptr_t>((__bridge void*)device),
         .appleGPUFamily = request.deviceState.appleGPUFamily,
         .flags = flags,
-        .msl = request.mslKey.isolatedCopy(),
+        .msl = request.mslKey,
     };
 }
 
@@ -435,9 +437,9 @@ void cacheCompiledLibrary(id<MTLDevice> device, const LibraryCompileRequest& req
     }
 }
 
-id<MTLComputePipelineState> lookupCachedComputePipelineState(id<MTLLibrary> library, const String& mangledName, uint32_t bindGroupCount, uint32_t validationState)
+id<MTLComputePipelineState> lookupCachedComputePipelineState(id<MTLLibrary> library, StringImpl* mangledName, uint32_t bindGroupCount, uint32_t validationState)
 {
-    if (!library || mangledName.isEmpty())
+    if (!library || isEmpty(mangledName))
         return nil;
 
     ComputePSOCacheMap evicted;
@@ -470,7 +472,7 @@ void cacheComputePipelineState(id<MTLLibrary> library, const String& mangledName
             .libraryPtr = reinterpret_cast<uintptr_t>((__bridge void*)library),
             .bindGroupCount = bindGroupCount,
             .validationState = validationState,
-            .mangledName = mangledName.isolatedCopy(),
+            .mangledName = mangledName,
         };
         caches.computePSOs.set(WTF::move(key), ComputePSOCacheEntry { library, pso }, evicted);
     }
@@ -511,8 +513,8 @@ void cacheRenderPipelineState(id<MTLLibrary> vertexLibrary, id<MTLLibrary> fragm
         RenderPSOCacheKey key {
             .vertexLibraryPtr = reinterpret_cast<uintptr_t>((__bridge void*)vertexLibrary),
             .fragmentLibraryPtr = reinterpret_cast<uintptr_t>((__bridge void*)fragmentLibrary),
-            .vertexMangledName = vertexMangledName.isolatedCopy(),
-            .fragmentMangledName = fragmentMangledName.isolatedCopy(),
+            .vertexMangledName = vertexMangledName,
+            .fragmentMangledName = fragmentMangledName,
             .signature = signature,
         };
         caches.renderPSOs.set(WTF::move(key), makeUnique<RenderPSOCacheEntry>(RenderPSOCacheEntry { vertexLibrary, fragmentLibrary, vertexFunction, fragmentFunction, pso }), evicted);
@@ -531,7 +533,7 @@ static void completeInFlightLibrary(const LibraryCacheKey& ownedKey, const std::
                 .devicePtr = ownedKey.devicePtr,
                 .appleGPUFamily = ownedKey.appleGPUFamily,
                 .flags = ownedKey.flags,
-                .msl = ownedKey.msl.isolatedCopy(),
+                .msl = ownedKey.msl,
             };
             caches.libraries.set(WTF::move(cacheKey), RetainPtr<id<MTLLibrary>> { library }, evicted);
         }
@@ -552,13 +554,13 @@ static void completeInFlightLibrary(const LibraryCacheKey& ownedKey, const std::
         RetainPtr<NSError> retainedErr = error;
         @autoreleasepool {
             dispatch_async(globalDispatchQueueSingleton(QOS_CLASS_USER_INITIATED, 0), makeBlockPtr([waiters = WTF::move(waiters), retainedLib = WTF::move(retainedLib), retainedErr = WTF::move(retainedErr)] mutable {
-                for (auto& waiter : waiters)
+                for (auto& waiter : borrow(waiters))
                     waiter(retainedLib.get(), retainedErr.get());
             }).get());
         }
         return;
     }
-    for (auto& waiter : waiters)
+    for (auto& waiter : borrow(waiters))
         waiter(library, error);
 }
 
@@ -590,7 +592,7 @@ void compileOrCoalesceLibraryAsync(id<MTLDevice> device, const LibraryCompileReq
             ownedKey = makeLibraryCacheKey(device, request);
             inFlight = std::make_shared<InFlightLibraryCompilation>();
             inFlight->asyncWaiters.append(WTF::move(callback));
-            caches.inFlightLibraries.set(LibraryCacheKey { ownedKey.devicePtr, ownedKey.appleGPUFamily, ownedKey.flags, ownedKey.msl.isolatedCopy() }, inFlight);
+            caches.inFlightLibraries.set(LibraryCacheKey { ownedKey.devicePtr, ownedKey.appleGPUFamily, ownedKey.flags, ownedKey.msl }, inFlight);
         }
     }
 
@@ -634,11 +636,11 @@ void compileOrCoalesceComputePSOAsync(id<MTLDevice> device, id<MTLLibrary> libra
                 .libraryPtr = lookupKey.libraryPtr,
                 .bindGroupCount = bindGroupCount,
                 .validationState = validationStateRaw,
-                .mangledName = mangledName.isolatedCopy(),
+                .mangledName = mangledName,
             };
             inFlight = std::make_shared<InFlightComputePSOCompilation>();
             inFlight->waiters.append(WTF::move(callback));
-            caches.inFlightComputePSOs.set(ComputePSOCacheKey { ownedKey.libraryPtr, ownedKey.bindGroupCount, ownedKey.validationState, ownedKey.mangledName.isolatedCopy() }, inFlight);
+            caches.inFlightComputePSOs.set(ComputePSOCacheKey { ownedKey.libraryPtr, ownedKey.bindGroupCount, ownedKey.validationState, ownedKey.mangledName }, inFlight);
         }
     }
 
@@ -664,14 +666,14 @@ void compileOrCoalesceComputePSOAsync(id<MTLDevice> device, id<MTLLibrary> libra
                             .libraryPtr = key.libraryPtr,
                             .bindGroupCount = key.bindGroupCount,
                             .validationState = key.validationState,
-                            .mangledName = key.mangledName.isolatedCopy(),
+                            .mangledName = key.mangledName,
                         };
                         caches.computePSOs.set(WTF::move(cacheKey), ComputePSOCacheEntry { lib, pso }, localEvicted);
                     }
                     caches.inFlightComputePSOs.remove(key);
                     waiters = std::exchange(state->waiters, { });
                 }
-                for (auto& waiter : waiters)
+                for (auto& waiter : borrow(waiters))
                     waiter(pso, errMsg, isCompileFailure);
             };
 
@@ -736,13 +738,13 @@ void compileOrCoalesceRenderPSOAsync(id<MTLDevice> device, id<MTLLibrary> vertex
             ownedKey = RenderPSOCacheKey {
                 .vertexLibraryPtr = lookupKey.vertexLibraryPtr,
                 .fragmentLibraryPtr = lookupKey.fragmentLibraryPtr,
-                .vertexMangledName = vertexMangledName.isolatedCopy(),
-                .fragmentMangledName = fragmentMangledName.isolatedCopy(),
+                .vertexMangledName = vertexMangledName,
+                .fragmentMangledName = fragmentMangledName,
                 .signature = signature,
             };
             inFlight = std::make_shared<InFlightRenderPSOCompilation>();
             inFlight->waiters.append(WTF::move(callback));
-            caches.inFlightRenderPSOs.set(RenderPSOCacheKey { ownedKey.vertexLibraryPtr, ownedKey.fragmentLibraryPtr, ownedKey.vertexMangledName.isolatedCopy(), ownedKey.fragmentMangledName.isolatedCopy(), ownedKey.signature }, inFlight);
+            caches.inFlightRenderPSOs.set(RenderPSOCacheKey { ownedKey.vertexLibraryPtr, ownedKey.fragmentLibraryPtr, ownedKey.vertexMangledName, ownedKey.fragmentMangledName, ownedKey.signature }, inFlight);
         }
     }
 
@@ -771,8 +773,8 @@ void compileOrCoalesceRenderPSOAsync(id<MTLDevice> device, id<MTLLibrary> vertex
                         RenderPSOCacheKey cacheKey {
                             .vertexLibraryPtr = key.vertexLibraryPtr,
                             .fragmentLibraryPtr = key.fragmentLibraryPtr,
-                            .vertexMangledName = key.vertexMangledName.isolatedCopy(),
-                            .fragmentMangledName = key.fragmentMangledName.isolatedCopy(),
+                            .vertexMangledName = key.vertexMangledName,
+                            .fragmentMangledName = key.fragmentMangledName,
                             .signature = key.signature,
                         };
                         caches.renderPSOs.set(WTF::move(cacheKey), makeUnique<RenderPSOCacheEntry>(RenderPSOCacheEntry { vLib, fLib, vFunc, fFunc, pso }), localEvicted);
@@ -780,7 +782,7 @@ void compileOrCoalesceRenderPSOAsync(id<MTLDevice> device, id<MTLLibrary> vertex
                     caches.inFlightRenderPSOs.remove(key);
                     waiters = std::exchange(state->waiters, { });
                 }
-                for (auto& waiter : waiters)
+                for (auto& waiter : borrow(waiters))
                     waiter(vFunc, fFunc, pso, funcErr);
             };
 
@@ -854,7 +856,7 @@ id<MTLLibrary> compileLibrary(id<MTLDevice> device, const LibraryCompileRequest&
         else {
             ownedKey = makeLibraryCacheKey(device, request);
             ownedInFlight = std::make_shared<InFlightLibraryCompilation>();
-            caches.inFlightLibraries.set(LibraryCacheKey { ownedKey.devicePtr, ownedKey.appleGPUFamily, ownedKey.flags, ownedKey.msl.isolatedCopy() }, ownedInFlight);
+            caches.inFlightLibraries.set(LibraryCacheKey { ownedKey.devicePtr, ownedKey.appleGPUFamily, ownedKey.flags, ownedKey.msl }, ownedInFlight);
         }
     }
 
@@ -1029,7 +1031,7 @@ id<MTLFunction> createFunction(id<MTLLibrary> library, NSString *functionName, N
 
 id<MTLFunction> createFunction(id<MTLLibrary> library, const WGSL::Reflection::EntryPointInformation& entryPointInformation, NSString *label)
 {
-    return createFunction(library, entryPointInformation.mangledName.createNSString().get(), label);
+    return createFunction(library, createNSString(entryPointInformation.mangledName.get()).get(), label);
 }
 
 NSString* errorValidatingBindGroup(const BindGroup& bindGroup, const BufferBindingSizesForBindGroup* mininumBufferSizes, const Vector<uint32_t>* dynamicOffsets)
@@ -1129,7 +1131,7 @@ static String psoPreamble()
 static void printPsoOnProgramExit(int sig)
 {
     if (psoReproStringBuilder().length())
-        /* NOLINT */ SAFE_WTFLOGALWAYS("// ------------------------------------------------------------------------\n// Dumping Metal repro case:\n// ------------------------------------------------------------------------\n%s\n// ------------------------------------------------------------------------\n// End of repro case\n// ------------------------------------------------------------------------", makeUTF8CString(psoReproStringBuilder().toString()));
+        /* NOLINT */ SAFE_WTFLOGALWAYS("// ------------------------------------------------------------------------\n// Dumping Metal repro case:\n// ------------------------------------------------------------------------\n%s\n// ------------------------------------------------------------------------\n// End of repro case\n// ------------------------------------------------------------------------", psoReproStringBuilder().toString());
 
     if (existingSigabortHandlers()[sig])
         existingSigabortHandlers()[sig](sig);
@@ -1174,7 +1176,7 @@ static void printToFileForPsoRepro()
     }
 
     outputURL = [outputURL URLByAppendingPathComponent:@"psoRepro.mm"];
-    if (FileSystem::overwriteEntireFile(outputURL.path, byteCast<uint8_t>(psoReproStringBuilder().span<Latin1Character>())))
+    if (FileSystem::overwriteEntireFile(StringImpl::create(outputURL.path).get(), byteCast<uint8_t>(psoReproStringBuilder().span<Latin1Character>())))
         WTFLogAlways("Sucessfully saved repro to %@", outputURL); // NOLINT
     else
         WTFLogAlways("Error saving repro to %@ - %@", outputURL, error); // NOLINT

@@ -39,21 +39,21 @@ public:
     {
         CurlResponse copy;
 
-        copy.url = url.isolatedCopy();
+        copy.url = url;
         copy.statusCode = statusCode;
         copy.httpConnectCode = httpConnectCode;
         copy.expectedContentLength = expectedContentLength;
 
         for (const auto& header : headers)
-            copy.headers.append(header.isolatedCopy());
+            copy.headers.append(header);
 
-        copy.proxyUrl = proxyUrl.isolatedCopy();
+        copy.proxyUrl = proxyUrl;
         copy.availableHttpAuth = availableHttpAuth;
         copy.availableProxyAuth = availableProxyAuth;
         copy.httpVersion = httpVersion;
 
-        copy.certificateInfo = certificateInfo.isolatedCopy();
-        copy.networkLoadMetrics = networkLoadMetrics.isolatedCopy();
+        copy.certificateInfo = certificateInfo;
+        copy.networkLoadMetrics = networkLoadMetrics;
 
         return copy;
     }

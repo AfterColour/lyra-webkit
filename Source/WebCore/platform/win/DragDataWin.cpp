@@ -110,7 +110,7 @@ DragDataMap DragData::withoutContents(const DragDataMap& map)
     DragDataMap result;
     for (auto& [format, strings] : map) {
         if (format == fileListFormat())
-            result.set(format, strings.map([](auto& path) { return FileSystem::pathFileName(path); }));
+            result.set(format, strings.map([](auto& path) { return String { FileSystem::pathFileName(path.impl()) }; }));
         else if (format == customDataClipboardFormat())
             result.set(format, strings); // Its types are visible to pages of the origin that started the drag.
         else

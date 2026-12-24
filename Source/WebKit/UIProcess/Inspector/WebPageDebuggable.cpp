@@ -58,34 +58,34 @@ void WebPageDebuggable::detachFromPage()
 
 WebPageDebuggable::~WebPageDebuggable() = default;
 
-String WebPageDebuggable::name() const
+RefPtr<StringImpl> WebPageDebuggable::name() const
 {
     String name;
     callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, &name] {
         RefPtr page = m_page.get();
         if (!page || !page->mainFrame())
             return;
-        name = page->mainFrame()->title().isolatedCopy();
+        name = page->mainFrame()->title();
     });
-    return name;
+    return name.releaseImpl();
 }
 
 
-String WebPageDebuggable::url() const
+RefPtr<StringImpl> WebPageDebuggable::url() const
 {
     String url;
     callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, &url] {
         RefPtr page = m_page.get();
         if (!page || !page->mainFrame()) {
-            url = aboutBlankURL().string().isolatedCopy();
+            url = aboutBlankURL().string();
             return;
         }
 
-        url = page->mainFrame()->url().string().isolatedCopy();
+        url = page->mainFrame()->url().string();
         if (url.isEmpty())
-            url = aboutBlankURL().string().isolatedCopy();
+            url = aboutBlankURL().string();
     });
-    return url;
+    return url.releaseImpl();
 }
 
 bool WebPageDebuggable::hasLocalDebugger() const
@@ -114,9 +114,9 @@ void WebPageDebuggable::disconnect(FrontendChannel& channel)
     });
 }
 
-void WebPageDebuggable::dispatchMessageFromRemote(String&& message)
+void WebPageDebuggable::dispatchMessageFromRemote(RefPtr<StringImpl>&& message)
 {
-    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message).isolatedCopy()]() mutable {
+    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message)] mutable {
         if (RefPtr page = m_page.get())
             page->inspectorController().dispatchMessageFromFrontend(WTF::move(message));
     });

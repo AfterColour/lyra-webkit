@@ -29,7 +29,6 @@
 
 #include "CommonVM.h"
 #include "DedicatedWorkerGlobalScope.h"
-#include "EventLoop.h"
 #include "InspectorInstrumentation.h"
 #include "JSAudioWorkletGlobalScope.h"
 #include "JSDOMBinding.h"
@@ -208,7 +207,7 @@ void WorkerOrWorkletScriptController::addTimerSetNotification(JSC::JSRunLoopTime
 
     processTimer(protect(m_vm->heap.fullActivityCallback()).get());
     processTimer(protect(m_vm->heap.edenActivityCallback()).get());
-    processTimer(m_vm->deferredWorkTimer.ptr());
+    processTimer(protect(m_vm->deferredWorkTimer).ptr());
 }
 
 void WorkerOrWorkletScriptController::removeTimerSetNotification(JSC::JSRunLoopTimer::TimerNotificationCallback callback)
@@ -221,7 +220,7 @@ void WorkerOrWorkletScriptController::removeTimerSetNotification(JSC::JSRunLoopT
 
     processTimer(protect(m_vm->heap.fullActivityCallback()).get());
     processTimer(protect(m_vm->heap.edenActivityCallback()).get());
-    processTimer(m_vm->deferredWorkTimer.ptr());
+    processTimer(protect(m_vm->deferredWorkTimer).ptr());
 }
 
 void WorkerOrWorkletScriptController::setException(JSC::Exception* exception)
@@ -279,7 +278,7 @@ void WorkerOrWorkletScriptController::evaluateInspectorBootstrapScript(const Str
     JSC::VM& vm = this->vm();
     JSC::JSLockHolder lock { vm };
     NakedPtr<JSC::Exception> exception;
-    evaluate(ScriptSourceCode(source, JSC::SourceTaintedOrigin::Untainted, URL { "web-inspector://bootstrap.js"_str }), exception, nullptr, ExceptionVisibility::InspectorOnly);
+    evaluate(ScriptSourceCode(source, JSC::SourceTaintedOrigin::Untainted, URL { "web-inspector://bootstrap.js"_s }), exception, nullptr, ExceptionVisibility::InspectorOnly);
     if (!exception || isExecutionForbidden())
         return;
 
@@ -288,7 +287,7 @@ void WorkerOrWorkletScriptController::evaluateInspectorBootstrapScript(const Str
     auto callStack = Inspector::createScriptCallStackFromException(&globalObject, exception);
     auto message = retrieveErrorMessage(globalObject, vm, exception->value(), scope);
     RefPtr globalScope = m_globalScope;
-    InspectorInstrumentation::addMessageToConsole(*globalScope, makeUnique<Inspector::ConsoleMessage>(MessageSource::JS, MessageType::Log, MessageLevel::Error, message, WTF::move(callStack)));
+    InspectorInstrumentation::addMessageToConsole(*globalScope, makeUnique<Inspector::ConsoleMessage>(MessageSource::JS, MessageType::Log, MessageLevel::Error, message.releaseImpl(), WTF::move(callStack)));
 }
 
 auto WorkerOrWorkletScriptController::evaluate(const ScriptSourceCode& sourceCode, NakedPtr<JSC::Exception>& returnedException, String* returnedExceptionMessage, ExceptionVisibility exceptionVisibility) -> ParseResult
@@ -340,7 +339,7 @@ auto WorkerOrWorkletScriptController::evaluate(const ScriptSourceCode& sourceCod
             String genericErrorMessage { "Script error."_s };
             if (returnedExceptionMessage)
                 *returnedExceptionMessage = genericErrorMessage;
-            returnedException = JSC::Exception::create(vm, createError(&globalObject, genericErrorMessage));
+            returnedException = JSC::Exception::create(vm, createError(&globalObject, genericErrorMessage.impl()));
         }
 
         return isParseErrorForThisSource ? ParseResult::Failed : ParseResult::Succeeded;
@@ -402,7 +401,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     {
         JSC::JSPromise* promise;
         if (sourceCode.url().isValid()) {
-            Identifier key = Identifier::fromString(vm, sourceCode.url().string());
+            Identifier key = Identifier::fromString(vm, String { sourceCode.url().string() });
             promise = JSExecState::loadModule(globalObject, key, sourceCode.jsSourceCode(), protector.ptr());
         } else
             promise = JSExecState::loadModule(globalObject, sourceCode.jsSourceCode(), protector.ptr());
@@ -489,7 +488,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     }
 
     RefPtr globalScope = m_globalScope.get();
-    globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
+    globalScope->performMicrotaskCheckpoint();
 
     // Drive RunLoop until we get either of "Worker is terminated", "Loading is done", or "Loading is failed".
     RefPtr workerOrWorkletThread = globalScope->workerOrWorkletThread();
@@ -509,7 +508,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     while ((!protector->isLoaded() && !protector->wasCanceled()) && success) {
         success = runLoop.runInMode(globalScope.get(), taskMode, allowEventLoopTasks);
         if (success)
-            globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
+            globalScope->performMicrotaskCheckpoint();
     }
 
     return success;
@@ -701,7 +700,7 @@ void WorkerOrWorkletScriptController::loadAndEvaluateModule(const URL& moduleURL
     });
 
     promise->then(&globalObject, &fulfillHandler, &rejectHandler);
-    globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
+    globalScope->performMicrotaskCheckpoint();
 }
 
 template<typename JSGlobalScopePrototype, typename JSGlobalScope, typename GlobalScope>

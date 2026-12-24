@@ -271,8 +271,9 @@ void AudioWorkletNode::process(size_t framesToProcess)
         }
     }
 
-    for (auto& audioParam : m_parameters->map().values()) {
-        auto* paramValues = m_paramValuesMap.get(audioParam->name());
+    for (Ref audioParam : m_parameters->map().values()) {
+        Borrow paramValuesMap { m_paramValuesMap };
+        auto* paramValues = paramValuesMap->get(audioParam->name());
         ASSERT(paramValues);
         RELEASE_ASSERT(paramValues->size() >= framesToProcess);
         if (audioParam->hasSampleAccurateValues() && audioParam->automationRate() == AutomationRate::ARate)
@@ -346,7 +347,7 @@ void AudioWorkletNode::fireProcessorErrorOnMainThread(ProcessorError error, std:
     // Heap allocations are forbidden on the audio thread for performance reasons so we need to
     // explicitly allow the following allocation(s).
     DisableMallocRestrictionsForCurrentThreadScope disableMallocRestrictions;
-    String sourceURL = exceptionDetails ? exceptionDetails->sourceURL.isolatedCopy() : String { };
+    String sourceURL = exceptionDetails ? exceptionDetails->sourceURL : String { };
     unsigned lineNumber = exceptionDetails ? exceptionDetails->lineNumber : 0;
     unsigned columnNumber = exceptionDetails ? exceptionDetails->columnNumber : 0;
     callOnMainThread([this, protectedThis = Ref { *this }, error, sourceURL = WTF::move(sourceURL), lineNumber, columnNumber]() mutable {

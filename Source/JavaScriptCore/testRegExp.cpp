@@ -300,7 +300,7 @@ static RegExp* parseRegExpLine(VM& vm, char* line, int lineLength, const char** 
         return nullptr;
     }
 
-    RegExp* r = RegExp::create(vm, pattern.toString(), flags.value());
+    RegExp* r = RegExp::create(vm, pattern.toString().impl(), flags.value());
     if (!r->isValid()) {
         *regexpError = r->errorMessage();
         return nullptr;
@@ -397,7 +397,7 @@ static bool runFromFiles(GlobalObject* globalObject, const Vector<String>& files
         FILE* testCasesFile = posixFopen(makeUTF8CString(files[i]), "rb"_s);
 
         if (!testCasesFile) {
-            SAFE_PRINTF("Unable to open test data file \"%s\"\n", makeUTF8CString(files[i]));
+            SAFE_PRINTF("Unable to open test data file \"%s\"\n", files[i]);
             continue;
         }
             

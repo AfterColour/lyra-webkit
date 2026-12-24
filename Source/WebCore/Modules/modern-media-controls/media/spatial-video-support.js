@@ -457,7 +457,14 @@ class SpatialVideoSupport extends MediaControllerSupport
         this._savedContainerTouchAction = container.style.touchAction;
         container.style.touchAction = "none";
 
+        const isCameraSurface = (target) => target === canvas || target === container || target === this.mediaController.controls?.element;
+
         this._onPointerDown = (event) => {
+            if (!isCameraSurface(event.target))
+                return;
+            try {
+                event.target.setPointerCapture(event.pointerId);
+            } catch { }
             this._activePointers.add(event.pointerId);
             if (this._pinching)
                 return;
@@ -473,6 +480,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             if (this._pinching)
                 return;
             if (this._needsPanAnchor) {
+                if (!this._activePointers.has(event.pointerId))
+                    return;
                 this._needsPanAnchor = false;
                 // A finger left over from the pinch can pan from here, but only once it is the
                 // only one down: the pinch cleared _dragging and its pointer never went up.
@@ -496,7 +505,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             this._lastY = event.clientY;
         };
         this._onPointerUp = (event) => {
-            this._activePointers.delete(event.pointerId);
+            if (!this._activePointers.delete(event.pointerId))
+                return;
             if (this._moved) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -504,6 +514,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             this._dragging = false;
         };
         this._onClick = (event) => {
+            if (!isCameraSurface(event.target))
+                return;
             if (this._moved) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -511,6 +523,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             }
         };
         this._onWheel = (event) => {
+            if (!isCameraSurface(event.target))
+                return;
             event.preventDefault();
             event.stopPropagation();
             this._cameraFieldOfView = clampFieldOfView(this._cameraFieldOfView + event.deltaY * SpatialVideoSupport.ZoomSpeed);
@@ -607,6 +621,8 @@ class SpatialVideoSupport extends MediaControllerSupport
     {
         const media = this.mediaController.media;
         this._useVideoFrameCallback = typeof media.requestVideoFrameCallback === "function";
+        if (!this._uploadFrame())
+            return;
         if (this._useVideoFrameCallback)
             this._videoFrameCallback = media.requestVideoFrameCallback(() => this._onVideoFrame());
         this._animationFrame = requestAnimationFrame(() => this._drawLoop());

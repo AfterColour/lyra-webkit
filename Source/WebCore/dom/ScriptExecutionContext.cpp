@@ -43,6 +43,7 @@
 #include "DocumentQuirks.h"
 #include "EmptyScriptExecutionContext.h"
 #include "ErrorEvent.h"
+#include "EventLoop.h"
 #include "FontLoadRequest.h"
 #include "FrameDestructionObserverInlines.h"
 #include "JSDOMExceptionHandling.h"
@@ -151,7 +152,7 @@ ScriptExecutionContext::ScriptExecutionContext(Type type, std::optional<ScriptEx
 
 std::unique_ptr<ContentSecurityPolicy> ScriptExecutionContext::makeEmptyContentSecurityPolicy()
 {
-    return makeUnique<ContentSecurityPolicy>(URL { emptyString() }, *this);
+    return makeUnique<ContentSecurityPolicy>(URL { emptyString().impl() }, *this);
 }
 
 void ScriptExecutionContext::regenerateIdentifier()
@@ -191,8 +192,10 @@ inline void ScriptExecutionContext::checkConsistency() const
 
 void ScriptExecutionContext::checkConsistency() const
 {
-    for (auto& messagePort : m_messagePorts)
-        ASSERT(messagePort.scriptExecutionContext() == this);
+    if (isContextThread()) {
+        for (auto& messagePort : m_messagePorts)
+            ASSERT(messagePort.scriptExecutionContext() == this);
+    }
 
     for (auto& destructionObserver : m_destructionObservers)
         ASSERT(destructionObserver.scriptExecutionContext() == this);
@@ -381,7 +384,7 @@ URL ScriptExecutionContext::currentSourceURL(CallStackPosition position) const
         if (urlString.isEmpty())
             return IterationStatus::Continue;
 
-        auto newSourceURL = URL { WTF::move(urlString) };
+        auto newSourceURL = URL { WTF::move(urlString).releaseImpl() };
         if (!newSourceURL.isValid())
             return IterationStatus::Continue;
 
@@ -450,7 +453,7 @@ void ScriptExecutionContext::resumeActiveDOMObjects(ReasonForSuspension why)
         return ShouldContinue::Yes;
     });
 
-    vm().deferredWorkTimer->didResumeScriptExecutionOwner();
+    protect(vm().deferredWorkTimer)->didResumeScriptExecutionOwner();
 
     m_activeDOMObjectsAreSuspended = false;
     m_reasonForSuspendingActiveDOMObjects = std::nullopt;
@@ -567,8 +570,9 @@ void ScriptExecutionContext::reportException(const String& errorMessage, int lin
         logExceptionToConsole(exception->m_errorMessage, exception->m_sourceURL, exception->m_lineNumber, exception->m_columnNumber, WTF::move(exception->m_callStack));
 }
 
-void ScriptExecutionContext::reportUnhandledPromiseRejection(JSC::JSGlobalObject& state, JSC::JSPromise& promise, RefPtr<Inspector::ScriptCallStack>&& callStack, const String& unmaskedSourceURL)
+void ScriptExecutionContext::reportUnhandledPromiseRejection(JSC::JSGlobalObject& state, JSC::JSPromise& promise, RefPtr<Inspector::ScriptCallStack>&& callStackMoveIn, const String& unmaskedSourceURL)
 {
+    RefPtr callStack = WTF::move(callStackMoveIn);
     Page* page = nullptr;
     if (auto* document = dynamicDowncast<Document>(*this))
         page = document->page();
@@ -620,9 +624,9 @@ void ScriptExecutionContext::reportUnhandledPromiseRejection(JSC::JSGlobalObject
 
     std::unique_ptr<Inspector::ConsoleMessage> message;
     if (callStack)
-        message = makeUnique<Inspector::ConsoleMessage>(MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage, callStack.releaseNonNull());
+        message = makeUnique<Inspector::ConsoleMessage>(MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage.releaseImpl(), callStack.releaseNonNull());
     else
-        message = makeUnique<Inspector::ConsoleMessage>(MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage);
+        message = makeUnique<Inspector::ConsoleMessage>(MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage.releaseImpl());
     addConsoleMessage(WTF::move(message));
 }
 
@@ -671,7 +675,7 @@ PublicURLManager& ScriptExecutionContext::publicURLManager()
 void ScriptExecutionContext::adjustMinimumDOMTimerInterval(Seconds oldMinimumTimerInterval)
 {
     if (minimumDOMTimerInterval() != oldMinimumTimerInterval) {
-        for (auto& timer : m_timeouts.values())
+        for (Ref timer : m_timeouts.values())
             timer->updateTimerIntervalIfNecessary();
     }
 }
@@ -911,6 +915,31 @@ bool ScriptExecutionContext::ensureOnContextThreadForCrossThreadTask(ScriptExecu
 
     crossThreadTask.performTask();
     return true;
+}
+
+void ScriptExecutionContext::queueTask(TaskSource source, Function<void()>&& task)
+{
+    protect(eventLoop())->queueTask(source, WTF::move(task));
+}
+
+EventLoopTimerHandle ScriptExecutionContext::scheduleTask(Seconds timeout, TaskSource source, Function<void()>&& task)
+{
+    return protect(eventLoop())->scheduleTask(timeout, source, WTF::move(task));
+}
+
+EventLoopTimerHandle ScriptExecutionContext::scheduleRepeatingTask(Seconds nextTimeout, Seconds interval, TaskSource source, Function<void()>&& task)
+{
+    return protect(eventLoop())->scheduleRepeatingTask(nextTimeout, interval, source, WTF::move(task));
+}
+
+void ScriptExecutionContext::queueMicrotask(Function<void()>&& task)
+{
+    protect(eventLoop())->queueMicrotask(protect(vm()), WTF::move(task));
+}
+
+void ScriptExecutionContext::performMicrotaskCheckpoint()
+{
+    protect(eventLoop())->performMicrotaskCheckpoint(protect(vm()));
 }
 
 void ScriptExecutionContext::postTaskToResponsibleDocument(Function<void(Document&)>&& callback)

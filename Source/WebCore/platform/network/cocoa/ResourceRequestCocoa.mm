@@ -320,9 +320,9 @@ void ResourceRequest::doUpdatePlatformRequest()
 
 #if PLATFORM(MAC)
     if (m_requestData.m_url.protocolIsFile()) {
-        auto filePath = m_requestData.m_url.fileSystemPath();
+        String filePath = m_requestData.m_url.fileSystemPath();
         if (!filePath.isNull()) {
-            auto fileDevice = FileSystem::getFileDeviceId(filePath);
+            auto fileDevice = FileSystem::getFileDeviceId(filePath.impl());
             if (fileDevice && fileDevice.value())
                 [nsRequest _setProperty:[NSNumber numberWithInteger:fileDevice.value()] forKey:@"NSURLRequestFileProtocolExpectedDevice"];
         }

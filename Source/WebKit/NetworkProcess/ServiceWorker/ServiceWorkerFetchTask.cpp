@@ -92,7 +92,8 @@ Ref<ServiceWorkerFetchTask> ServiceWorkerFetchTask::fromCache(NetworkResourceLoa
         .request { request },
         .crossOriginEmbedderPolicy { loader.parameters().crossOriginEmbedderPolicy },
         .documentIsolationPolicy { loader.parameters().documentIsolationPolicy },
-        .sourceOrigin { WTF::move(clientOrigin) }
+        .sourceOrigin { WTF::move(clientOrigin) },
+        .clientAddressSpace = loader.parameters().clientAddressSpace
     };
 
     Ref task = adoptRef(*new ServiceWorkerFetchTask(loader, WTF::move(request)));
@@ -309,7 +310,7 @@ void ServiceWorkerFetchTask::processResponse(ResourceResponse&& response, const 
         return;
 #endif
 
-    SWFETCH_RELEASE_LOG("processResponse: (httpStatusCode=%d, MIMEType=%" PUBLIC_LOG_STRING ", expectedContentLength=%lld, needsContinueDidReceiveResponseMessage=%d, source=%u)", response.httpStatusCode(), makeUTF8CString(response.mimeType()), response.expectedContentLength(), needsContinueDidReceiveResponseMessage, static_cast<unsigned>(response.source()));
+    SWFETCH_RELEASE_LOG("processResponse: (httpStatusCode=%d, MIMEType=%" PUBLIC_LOG_STRING ", expectedContentLength=%lld, needsContinueDidReceiveResponseMessage=%d, source=%u)", response.httpStatusCode(), response.mimeType(), response.expectedContentLength(), needsContinueDidReceiveResponseMessage, static_cast<unsigned>(response.source()));
     m_wasHandled = true;
     if (m_timeoutTimer)
         m_timeoutTimer->stop();
@@ -317,7 +318,7 @@ void ServiceWorkerFetchTask::processResponse(ResourceResponse&& response, const 
 
     if (loader->parameters().options.mode == FetchOptions::Mode::Navigate) {
         if (auto parentOrigin = loader->parameters().parentOrigin()) {
-            if (auto error = validateCrossOriginResourcePolicy(loader->parameters().parentCrossOriginEmbedderPolicy.value, DocumentIsolationPolicyValue::None, *parentOrigin, m_currentRequest.url(), response, ForNavigation::Yes, loader->connectionToWebProcess().originAccessPatterns())) {
+            if (auto error = validateCrossOriginResourcePolicy(loader->parameters().parentCrossOriginEmbedderPolicy.value, DocumentIsolationPolicyValue::None, *parentOrigin, m_currentRequest.url(), response, loader->parameters().clientAddressSpace, ForNavigation::Yes, loader->connectionToWebProcess().originAccessPatterns())) {
                 didFail(*error);
                 return;
             }
@@ -326,7 +327,7 @@ void ServiceWorkerFetchTask::processResponse(ResourceResponse&& response, const 
     if (loader->parameters().options.mode == FetchOptions::Mode::NoCors) {
         Ref sourceOrigin = *loader->parameters().sourceOrigin;
         CORPViolationReportContext reportContext { loader.get(), loader->contextURLForReport(), loader->parameters().options.destination, firstResponseURL };
-        if (auto error = performCrossOriginResourcePolicyCheck(loader->parameters().crossOriginEmbedderPolicy, loader->parameters().documentIsolationPolicy, sourceOrigin, m_currentRequest.url(), response, ForNavigation::No, loader->connectionToWebProcess().originAccessPatterns(), &reportContext)) {
+        if (auto error = performCrossOriginResourcePolicyCheck(loader->parameters().crossOriginEmbedderPolicy, loader->parameters().documentIsolationPolicy, sourceOrigin, m_currentRequest.url(), response, loader->parameters().clientAddressSpace, ForNavigation::No, loader->connectionToWebProcess().originAccessPatterns(), &reportContext)) {
             didFail(*error);
             return;
         }
@@ -420,7 +421,7 @@ void ServiceWorkerFetchTask::didFail(const ResourceError& error)
     }
     cancelPreloadIfNecessary();
 
-    SWFETCH_RELEASE_LOG_ERROR("didFail: (error.domain=%" PUBLIC_LOG_STRING ", error.code=%d)", makeUTF8CString(error.domain()), error.errorCode());
+    SWFETCH_RELEASE_LOG_ERROR("didFail: (error.domain=%" PUBLIC_LOG_STRING ", error.code=%d)", error.domain(), error.errorCode());
     protect(m_loader)->didFailLoading(error);
 }
 
@@ -522,6 +523,10 @@ void ServiceWorkerFetchTask::continueFetchTaskWith(ResourceRequest&& request)
     }
     if (m_timeoutTimer)
         m_timeoutTimer->startOneShot(protect(NetworkProcess::singleton())->serviceWorkerFetchTimeout());
+    if (m_isLoadingFromPreloader) {
+        cancelPreloadIfNecessary();
+        m_isLoadingFromPreloader = false;
+    }
     m_currentRequest = WTF::move(request);
     startFetch();
 }
@@ -575,12 +580,10 @@ void ServiceWorkerFetchTask::loadResponseFromPreloader()
 
 void ServiceWorkerFetchTask::preloadResponseIsReady()
 {
-    if (m_shouldRaceNetworkAndFetchHandler && !m_wasHandled) {
+    if (m_shouldRaceNetworkAndFetchHandler && !m_wasHandled && !m_isLoadingFromPreloader) {
         ASSERT(m_preloader);
-        if (!m_preloader->response().isSuccessful()) {
-            cancelPreloadIfNecessary();
+        if (!m_preloader->response().isSuccessful())
             return;
-        }
 
         // Let's stop listening to fetch event handler since we will use the preload.
         if (RefPtr serviceWorkerConnection = m_serviceWorkerConnection.get())
@@ -793,8 +796,9 @@ void ServiceWorkerFetchTask::finishLoadingWithCacheResponse(DOMCacheEngine::Reco
     sendToClient(Messages::WebResourceLoader::DidFinishResourceLoad { { } });
 }
 
-void ServiceWorkerFetchTask::sendData(Ref<SharedBuffer>&& data)
+void ServiceWorkerFetchTask::sendData(Ref<SharedBuffer>&& dataMoveIn)
 {
+    Ref data = WTF::move(dataMoveIn);
     ASSERT(!m_isDone);
     ASSERT(!m_timeoutTimer || !m_timeoutTimer->isActive());
 

@@ -27,6 +27,7 @@
 #include "SVGTextBoxPainter.h"
 
 #include "FontCascadeInlines.h"
+#include "GlyphPainter.h"
 #include "GraphicsContext.h"
 #include "GraphicsContextStateSaver.h"
 #include "LegacyRenderSVGResourceSolidColor.h"
@@ -53,7 +54,7 @@ SVGTextBoxPainter::SVGTextBoxPainter(const LayoutIntegration::InlineContent& inl
     , m_paintInfo(paintInfo)
     , m_selectableRange(m_textBox.selectableRange())
     , m_paintOffset(paintOffset)
-    , m_haveSelection(!m_renderer->document().printing() && m_renderer->view().selection().highlightStateForTextBox(m_renderer, m_selectableRange) != RenderObject::HighlightState::None)
+    , m_haveSelection(!m_renderer->documentState().printing && m_renderer->view().selection().highlightStateForTextBox(m_renderer, m_selectableRange) != RenderObject::HighlightState::None)
 {
 }
 
@@ -70,27 +71,22 @@ FloatRect selectionRectForTextFragment(const RenderSVGInlineText& renderer, Text
     ASSERT(scalingFactor);
 
     auto& scaledFont = renderer.scaledFont();
-    const FontMetrics& scaledFontMetrics = scaledFont.metricsOfPrimaryFont();
+    CheckedRef scaledFontMetrics = scaledFont.metricsOfPrimaryFont();
     FloatPoint textOrigin(fragment.x, fragment.y);
     if (scalingFactor != 1)
         textOrigin.scale(scalingFactor);
 
-    textOrigin.move(0, -scaledFontMetrics.ascent());
+    textOrigin.move(0, -scaledFontMetrics->ascent());
 
     LayoutRect selectionRect { textOrigin, LayoutSize(0, LayoutUnit(fragment.height * scalingFactor)) };
     TextRun run = constructTextRun(renderer.text(), direction, style, fragment);
     scaledFont.adjustSelectionRectForText(false, run, selectionRect, startPosition, endPosition);
-    FloatRect snappedSelectionRect = snapRectToDevicePixelsWithWritingDirection(selectionRect, renderer.document().deviceScaleFactor(), run.ltr());
+    FloatRect snappedSelectionRect = snapRectToDevicePixelsWithWritingDirection(selectionRect, renderer.documentState().deviceScaleFactor, run.ltr());
     if (scalingFactor == 1)
         return snappedSelectionRect;
 
     snappedSelectionRect.scale(1 / scalingFactor);
     return snappedSelectionRect;
-}
-
-NODELETE static inline bool textShouldBePainted(const RenderSVGInlineText& textRenderer)
-{
-    return textRenderer.scaledFont().size() >= 0.5;
 }
 
 void SVGTextBoxPainter::paintSelectionBackground()
@@ -101,7 +97,7 @@ void SVGTextBoxPainter::paintSelectionBackground()
     if (renderer().usedStyle().visibility() != UsedVisibility::Visible)
         return;
 
-    ASSERT(!parentRenderer().document().printing());
+    ASSERT(!parentRenderer().documentState().printing);
 
     // Determine whether or not we're selected.
     bool paintSelectedTextOnly = m_paintInfo.phase == PaintPhase::Selection;
@@ -110,9 +106,6 @@ void SVGTextBoxPainter::paintSelectionBackground()
 
     Color backgroundColor = renderer().selectionBackgroundColor();
     if (!backgroundColor.isVisible())
-        return;
-
-    if (!textShouldBePainted(renderer()))
         return;
 
     CheckedRef style = renderer().style();
@@ -159,11 +152,8 @@ void SVGTextBoxPainter::paint()
 
     bool paintSelectedTextOnly = m_paintInfo.phase == PaintPhase::Selection;
     bool shouldPaintSelectionHighlight = !(m_paintInfo.paintBehavior.contains(PaintBehavior::SkipSelectionHighlight));
-    bool hasSelection = !parentRenderer.document().printing() && m_haveSelection;
+    bool hasSelection = !parentRenderer.documentState().printing && m_haveSelection;
     if (!hasSelection && paintSelectedTextOnly)
-        return;
-
-    if (!textShouldBePainted(renderer()))
         return;
 
     CheckedRef style = renderer().style();
@@ -245,7 +235,7 @@ bool SVGTextBoxPainter::acquirePaintingResource(SVGPaintServerHandling& paintSer
 {
     ASSERT(scalingFactor);
     ASSERT(!paintingResourceMode().isEmpty());
-    ASSERT(renderer.document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer.pageSettings().layerBasedSVGEngineEnabled);
 
     auto& context = paintServerHandling.context();
     if (paintingResourceMode().contains(RenderSVGResourceMode::ApplyToFill)) {
@@ -469,7 +459,7 @@ void SVGTextBoxPainter::paintDecorationWithStyle(Style::TextDecorationLine decor
 
     FloatPoint decorationOrigin(fragment.x, fragment.y);
     float width = fragment.width;
-    const FontMetrics& scaledFontMetrics = scaledFont.metricsOfPrimaryFont();
+    CheckedRef scaledFontMetrics = scaledFont.metricsOfPrimaryFont();
 
     GraphicsContextStateSaver stateSaver(context);
     if (scalingFactor != 1) {
@@ -478,12 +468,12 @@ void SVGTextBoxPainter::paintDecorationWithStyle(Style::TextDecorationLine decor
         context.scale(1 / scalingFactor);
     }
 
-    decorationOrigin.move(0, -scaledFontMetrics.ascent() + positionOffsetForDecoration(decoration, scaledFontMetrics, thickness));
+    decorationOrigin.move(0, -scaledFontMetrics->ascent() + positionOffsetForDecoration(decoration, scaledFontMetrics, thickness));
 
     Path path;
     path.addRect(FloatRect(decorationOrigin, FloatSize(width, thickness)));
 
-    if (decorationRenderer.document().settings().layerBasedSVGEngineEnabled()) {
+    if (decorationRenderer.pageSettings().layerBasedSVGEngineEnabled) {
         SVGPaintServerHandling paintServerHandling { context };
         if (acquirePaintingResource(paintServerHandling, scalingFactor, decorationRenderer, decorationStyle)) {
             adjustPaintServerForTextScale(context, scalingFactor);
@@ -529,13 +519,13 @@ void SVGTextBoxPainter::paintTextWithShadows(const Style::ComputedStyle& style, 
     SVGPaintServerHandling paintServerHandling { context };
 
     auto prepareGraphicsContext = [&]() -> bool {
-        if (renderer().document().settings().layerBasedSVGEngineEnabled())
+        if (renderer().pageSettings().layerBasedSVGEngineEnabled)
             return acquirePaintingResource(paintServerHandling, scalingFactor, parentRenderer(), style);
         return acquireLegacyPaintingResource(usedContext, scalingFactor, const_cast<RenderBoxModelObject&>(parentRenderer()), style);
     };
 
     auto restoreGraphicsContext = [&]() {
-        if (renderer().document().settings().layerBasedSVGEngineEnabled()) {
+        if (renderer().pageSettings().layerBasedSVGEngineEnabled) {
             releasePaintingResource(paintServerHandling);
             return;
         }
@@ -550,7 +540,7 @@ void SVGTextBoxPainter::paintTextWithShadows(const Style::ComputedStyle& style, 
             // Optimized code path to support gradient/pattern fill/stroke on text without using temporary ImageBuffers / masking.
             RefPtr<const Gradient> gradient;
             RefPtr<const Pattern> pattern;
-            if (renderer().document().settings().layerBasedSVGEngineEnabled()) {
+            if (renderer().pageSettings().layerBasedSVGEngineEnabled) {
                 CheckedPtr textRootBlock = RenderSVGText::locateRenderSVGTextAncestor(renderer());
                 ASSERT(textRootBlock);
 
@@ -597,7 +587,7 @@ void SVGTextBoxPainter::paintTextWithShadows(const Style::ComputedStyle& style, 
             } else
                 adjustPaintServerForTextScale(*usedContext, scalingFactor);
 
-            scaledFont.drawText(*usedContext, textRun, textOrigin + shadowApplier.extraOffset(), startPosition, endPosition);
+            GlyphPainter::drawText(*usedContext, scaledFont, textRun, textOrigin + shadowApplier.extraOffset(), startPosition, endPosition);
 
             if (!shadowApplier.didSaveContext())
                 usedContext->restore();
@@ -655,16 +645,12 @@ void SVGTextBoxPainter::paintText(const Style::ComputedStyle& style, const Style
 
 TextRun constructTextRun(StringView text, TextDirection direction, const Style::ComputedStyle& style)
 {
-    TextRun run(text,
-        0, /* xPos, only relevant with allowTabs=true */
-        0, /* padding, only relevant for justified text, not relevant for SVG */
-        ExpansionBehavior::allowRightOnly(),
-        direction,
-        style.rtlOrdering() == Order::Visual /* directionalOverride */);
-
-    // We handle letter & word spacing ourselves.
-    run.disableSpacing();
-    return run;
+    return TextRun { text, {
+        .direction = direction,
+        .directionalOverride = style.rtlOrdering() == Order::Visual,
+        // We handle letter & word spacing ourselves.
+        .spacing = { .isDisabled = true },
+    } };
 }
 
 TextRun constructTextRun(StringView text, TextDirection direction, const Style::ComputedStyle& style, const SVGTextFragment& fragment)

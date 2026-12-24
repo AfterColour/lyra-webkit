@@ -55,6 +55,7 @@
 #include <pal/text/TextEncoding.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/WindowsExtras.h>
 #include <wtf/text/Base64.h>
 #include <wtf/text/CString.h>
@@ -500,7 +501,7 @@ void Pasteboard::writeString(const String& type, const String& data)
 
     switch (clipboardTypeFromMIMEType(type)) {
     case ClipboardDataTypeURL:
-        setDragURL(m_dragDataMap, URL { data }, { });
+        setDragURL(m_dragDataMap, URL { data.impl() }, { });
         break;
     case ClipboardDataTypeText:
         setDragData(m_dragDataMap, plainTextWFormat(), data);

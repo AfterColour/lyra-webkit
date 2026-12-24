@@ -268,6 +268,26 @@ static void attributeStringSetStyle(NSMutableAttributedString *attrString, Rende
 
     if (Accessibility::findAncestor<AccessibilityObject>(*object, true, WTF::move(matchFunc)))
         [attrString addAttribute:PAL::get_UIKit_UIAccessibilityTextAttributeContextSingleton() value:PAL::get_UIKit_UIAccessibilityTextualContextSourceCodeSingleton() range:range];
+
+    bool isHighlighted = Accessibility::findAncestor<AccessibilityObject>(*object, true, [](const auto& axObject) {
+        return axObject.hasMarkTag() || axObject.role() == AccessibilityRole::Mark;
+    });
+    if (isHighlighted)
+        attributedStringSetNumber(attrString, NSAccessibilityHighlightAttribute, @YES, range);
+}
+
+static void attributedStringSetInvalidSpelling(NSMutableAttributedString *attributedString, RenderObject& renderer, const NSRange& range)
+{
+    CheckedPtr cache = protect(renderer.document())->axObjectCache();
+    RefPtr object = cache ? cache->getOrCreate(renderer) : nullptr;
+    if (!object)
+        return;
+
+    auto isInvalidSpelling = [](const auto& axObject) {
+        return axObject.invalidStatusIncludingInferred() == "spelling"_s;
+    };
+    if (Accessibility::findAncestor<AccessibilityObject>(*object, true, WTF::move(isInvalidSpelling)))
+        attributedStringSetNumber(attributedString, PAL::UIAccessibilityTokenMisspelled, @YES, range);
 }
 
 static void attributedStringSetCompositionAttributes(NSMutableAttributedString *attributedString, RenderObject* renderer)
@@ -323,6 +343,7 @@ RetainPtr<NSAttributedString> attributedStringCreate(Node& node, StringView text
     attributeStringSetStyle(result.get(), renderer.get(), range);
     attributeStringSetBlockquoteLevel(result.get(), renderer.get(), range);
     attributeStringSetLanguage(result.get(), renderer.get(), range);
+    attributedStringSetInvalidSpelling(result.get(), *renderer, range);
     attributedStringSetCompositionAttributes(result.get(), renderer.get());
 
     return result;

@@ -84,6 +84,7 @@ public:
     FloatSize size(ImageOrientation orientation = ImageOrientation::Orientation::FromImage) const { return m_source->size(orientation); }
     bool hasSomethingToDraw() const final { return !size().isEmpty(); }
     FloatSize density() const { return m_source->density(); }
+    bool canUseNativeImageAsIs(ImageOrientation) const;
     ColorSpace colorSpace(const ColorSpace& = ColorSpace::SRGB()) final { return m_source->colorSpace(); }
     bool hasHDRContent() const final { return m_source->hasHDRContent(); }
     ImageOrientation orientation() const final { return m_source->orientation(); }
@@ -93,7 +94,7 @@ public:
     bool hasSolidColor() final { return m_source->hasSolidColor(); }
 #endif
 
-    NaturalDimensions unorientedNaturalDimensions() const final;
+    NaturalDimensions unorientedNaturalDimensions(const ImageRenditionOptions&) const final;
 
     // ImageFrame
     Seconds frameDurationAtIndex(unsigned index) const { return m_source->frameDurationAtIndex(index); }

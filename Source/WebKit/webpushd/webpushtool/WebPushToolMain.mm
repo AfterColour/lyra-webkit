@@ -26,7 +26,9 @@
 #import "config.h"
 #import "WebPushToolMain.h"
 
+#import "MessageNames.h"
 #import "PushMessageForTesting.h"
+#import "WKMain.h"
 #import "WebPushToolConnection.h"
 #import <optional>
 #import <wtf/MainThread.h>
@@ -155,10 +157,13 @@ static bool registerDaemonWithLaunchD(WebPushTool::PreferTestService preferTestS
         xpc_array_set_string(programArguments.get(), XPC_ARRAY_APPEND, serviceName);
         if (builtInNotifications)
             xpc_array_set_string(programArguments.get(), XPC_ARRAY_APPEND, "--builtInNotifications");
+#if PLATFORM(MAC)
+        xpc_array_set_string(programArguments.get(), XPC_ARRAY_APPEND, "--enableWebCenterClickRelay");
+#endif
         xpc_dictionary_set_value(plist.get(), "ProgramArguments", programArguments.get());
     }
 
-    auto job = adoptNS([[OSLaunchdJob alloc] initWithPlist:plist.get()]);
+    RetainPtr job = adoptNS([[OSLaunchdJob alloc] initWithPlist:plist.get()]);
     NSError *error = nil;
     [job submit:&error];
 
@@ -193,9 +198,9 @@ public:
 
         connection.sendPushMessage(WTF::move(pushMessage), [this, bundleIdentifier = connection.bundleIdentifier(), webClipIdentifier = connection.pushPartition()](String&& error) mutable {
             if (error.isEmpty())
-                SAFE_PRINTF("Successfully injected push message %s for [bundleID = %s, webClipIdentifier = %s, scope = %s]\n", makeUTF8CString(m_pushMessage.payload), makeUTF8CString(bundleIdentifier), makeUTF8CString(webClipIdentifier), makeUTF8CString(m_pushMessage.registrationURL.string()));
+                SAFE_PRINTF("Successfully injected push message %s for [bundleID = %s, webClipIdentifier = %s, scope = %s]\n", m_pushMessage.payload, bundleIdentifier, webClipIdentifier, m_pushMessage.registrationURL);
             else
-                SAFE_PRINTF("Injected push message with error: %s\n", makeUTF8CString(error));
+                SAFE_PRINTF("Injected push message with error: %s\n", error);
             done();
         });
     }
@@ -243,6 +248,8 @@ private:
 int WebPushToolMain(int, char **)
 {
     WTF::initializeMainThread();
+    // It decodes the daemon's replies as IPC messages.
+    IPC::setMessageTable(IPC::completeMessageTable());
 
     auto preferTestService = WebPushTool::PreferTestService::Yes;
     bool host = false;
@@ -324,3 +331,12 @@ int WebPushToolMain(int, char **)
 }
 
 #endif // #if HAVE(OS_LAUNCHD_JOB) && (PLATFORM(MAC) || PLATFORM(IOS))
+
+int WKWebPushToolMain(int argc, char** argv)
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    return WebKit::WebPushToolMain(argc, argv);
+#else
+    return -1;
+#endif
+}

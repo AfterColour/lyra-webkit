@@ -237,10 +237,10 @@ Image* CachedImage::image() const
     return &Image::nullImage();
 }
 
-NaturalDimensions CachedImage::naturalDimensions(ImageOrientation orientation) const
+NaturalDimensions CachedImage::naturalDimensions(const ImageRenditionOptions& rendition, ImageOrientation orientation) const
 {
     if (RefPtr image = m_image)
-        return image->naturalDimensions(orientation);
+        return image->naturalDimensions(rendition, orientation);
     return NaturalDimensions::none();
 }
 
@@ -644,6 +644,21 @@ bool CachedImage::isOriginClean(SecurityOrigin* origin)
     ASSERT(this->origin());
     ASSERT(origin->toString() == this->origin()->toString());
     return !loadFailedOrCanceled() && isCORSSameOrigin();
+}
+
+bool CachedImage::renderingTaintsOrigin() const
+{
+    RefPtr image = this->image();
+    if (!image)
+        return false;
+
+    if (image->renderingTaintsOrigin())
+        return true;
+
+    if (image->sourceURL().protocolIsData())
+        return false;
+
+    return isCORSCrossOrigin();
 }
 
 CachedResource::RevalidationDecision CachedImage::makeRevalidationDecision(CachePolicy cachePolicy) const

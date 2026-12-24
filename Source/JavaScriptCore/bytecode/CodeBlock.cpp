@@ -427,6 +427,11 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         replaceConstant(VirtualRegister(unlinkedModuleProgramCodeBlock->moduleEnvironmentSymbolTableConstantRegisterOffset()), clonedSymbolTable);
     }
 
+    bool isSuspendableBody = false;
+    if (auto* functionExecutable = dynamicDowncast<FunctionExecutable>(ownerExecutable))
+        isSuspendableBody = isGeneratorOrAsyncFunctionBodyParseMode(functionExecutable->parseMode());
+    else if (auto* moduleProgramExecutable = dynamicDowncast<ModuleProgramExecutable>(ownerExecutable))
+        isSuspendableBody = moduleProgramExecutable->isAsync();
     bool shouldUpdateFunctionHasExecutedCache = m_unlinkedCode->wasCompiledWithTypeProfilerOpcodes() || m_unlinkedCode->wasCompiledWithControlFlowProfilerOpcodes();
     m_functionDecls = FixedVector<WriteBarrier<FunctionExecutable>>(unlinkedCodeBlock->numberOfFunctionDecls());
     for (size_t count = unlinkedCodeBlock->numberOfFunctionDecls(), i = 0; i < count; ++i) {
@@ -435,7 +440,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             vm.functionHasExecutedCache()->insertUnexecutedRange(ownerExecutable->sourceID(), unlinkedExecutable->unlinkedFunctionStart(), unlinkedExecutable->unlinkedFunctionEnd());
         FunctionExecutable* executable = moduleEnvironment ? instantiatedModuleFunctionExecutable(moduleEnvironment, topLevelExecutable, unlinkedExecutable) : nullptr;
         if (!executable)
-            executable = unlinkedExecutable->link(vm, topLevelExecutable, ownerExecutable->source(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
+            executable = unlinkedExecutable->link(vm, topLevelExecutable, ownerExecutable->source(), m_globalObject.get(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
         m_functionDecls[i].set(vm, this, executable);
     }
 
@@ -444,7 +449,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         UnlinkedFunctionExecutable* unlinkedExecutable = unlinkedCodeBlock->functionExpr(i);
         if (shouldUpdateFunctionHasExecutedCache)
             vm.functionHasExecutedCache()->insertUnexecutedRange(ownerExecutable->sourceID(), unlinkedExecutable->unlinkedFunctionStart(), unlinkedExecutable->unlinkedFunctionEnd());
-        FunctionExecutable* executable = unlinkedExecutable->link(vm, topLevelExecutable, ownerExecutable->source(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
+        FunctionExecutable* executable = unlinkedExecutable->link(vm, topLevelExecutable, ownerExecutable->source(), m_globalObject.get(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
         // This wrapper sizes its generator objects for the body generated in the wrapper's mode.
         if (isGeneratorOrAsyncFunctionBodyParseMode(unlinkedExecutable->parseMode()))
             executable->pinCodeGenerationModeForGeneratorBody(unlinkedCodeBlock->codeGenerationMode());
@@ -647,17 +652,14 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
                             iter->value.prepareToWatch();
                         metadata.m_watchpointSet = iter->value.watchpointSet();
                     }
-                    // Generator and async function bodies can resume on a new CodeBlock after the
-                    // original is cleared (e.g. by deleteAllCode). The new CodeBlock's constant pool
-                    // holds a fresh SymbolTable clone, but the suspended activation still references
+                    // Generator, async function, and async module bodies can resume on a new CodeBlock
+                    // after the original is cleared (e.g. by deleteAllCode). The new CodeBlock's constant
+                    // pool holds a fresh SymbolTable clone, but the suspended scopes still reference
                     // the original. Firing the metadata WatchpointSet via touch() at runtime would
                     // notify watchers of the wrong SymbolTable. Pre-invalidate here so DFG treats
                     // these captured variables as non-constant, matching ClosureVar semantics.
-                    if (metadata.m_watchpointSet
-                        && ownerExecutable->isFunctionExecutable()
-                        && isGeneratorOrAsyncFunctionBodyParseMode(uncheckedDowncast<FunctionExecutable>(ownerExecutable)->parseMode())) {
+                    if (metadata.m_watchpointSet && isSuspendableBody)
                         metadata.m_watchpointSet->invalidate(vm, PutToScopeFireDetail(this, ident));
-                    }
                 } else
                     metadata.m_watchpointSet = nullptr;
                 break;
@@ -673,6 +675,21 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             else if (op.type == ClosureVar || op.type == ClosureVarWithVarInjectionChecks) {
                 if (op.watchpointSet)
                     op.watchpointSet->invalidate(vm, PutToScopeFireDetail(this, ident));
+                else if (op.lexicalEnvironment->type() == ModuleEnvironmentType) {
+                    // A function hoisted into a module environment can be linked through an import cycle
+                    // before the module body creates this set, and this put never touches it at runtime.
+                    InlineWatchpointSet* watchpointSet = nullptr;
+                    SymbolTable* symbolTable = op.lexicalEnvironment->symbolTable();
+                    {
+                        ConcurrentJSLocker locker(symbolTable->m_lock);
+                        auto iter = symbolTable->find(locker, ident.impl());
+                        ASSERT(iter != symbolTable->end(locker));
+                        iter->value.prepareToWatch();
+                        watchpointSet = iter->value.watchpointSet();
+                    }
+                    if (watchpointSet)
+                        watchpointSet->invalidate(vm, PutToScopeFireDetail(this, ident));
+                }
             } else if (op.structure)
                 metadata.m_structureID.set(vm, this, op.structure);
             metadata.m_operand = op.operand;
@@ -926,8 +943,10 @@ CodeBlock::~CodeBlock()
     // to the CodeBlock. However, its lifecycle is tied directly to the CodeBlock, and
     // will be automatically cleared when the CodeBlock destructs.
 
-    if (JSC::JITCode::isOptimizingJIT(jitType()))
+    if (JSC::JITCode::isOptimizingJIT(jitType())) {
         jitCode()->dfgCommon()->clearWatchpoints();
+        jitCode()->dfgCommon()->clearDirectCallLinkInfos();
+    }
 #endif
 
     if (vm.m_perBytecodeProfiler) [[unlikely]]
@@ -953,7 +972,22 @@ CodeBlock::~CodeBlock()
     // So, if we don't remove incoming calls, and get destroyed before the
     // CodeBlock(s) that have calls into us, then the CallLinkInfo vector's
     // destructor will try to remove nodes from our (no longer valid) linked list.
-    unlinkOrUpgradeIncomingCalls(vm, nullptr);
+    // Any remaining incoming DirectCallLinkInfo belongs to dead code, so detach it
+    // without repatching machine code.
+IGNORE_GCC_WARNINGS_BEGIN("dangling-pointer")
+    SentinelLinkedList<CallLinkInfoBase, BasicRawSentinelNode<CallLinkInfoBase>> toBeRemoved;
+    toBeRemoved.takeFrom(m_incomingCalls);
+    while (!toBeRemoved.isEmpty()) {
+        auto& callLinkInfo = *toBeRemoved.begin();
+#if ENABLE(JIT)
+        if (callLinkInfo.callSiteType() == CallLinkInfoBase::CallSiteType::DirectCall) {
+            static_cast<DirectCallLinkInfo&>(callLinkInfo).unlinkWithoutRepatching();
+            continue;
+        }
+#endif
+        callLinkInfo.unlinkOrUpgrade(vm, this, nullptr);
+    }
+IGNORE_GCC_WARNINGS_END
     
     // Note that our outgoing calls will be removed from other CodeBlocks'
     // m_incomingCalls linked lists through the execution of the ~CallLinkInfo
@@ -2753,7 +2787,7 @@ bool CodeBlock::checkIfOptimizationThresholdReached()
 {
 #if ENABLE(DFG_JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->compilationState(*m_vm, JITCompilationKey(this, JITCompilationMode::DFG)) == JITWorklist::Compiled) {
+        if (worklist->isCompiled(*m_vm, JITCompilationKey(this, JITCompilationMode::DFG))) {
             optimizeNextInvocation();
             return true;
         }
@@ -3645,16 +3679,6 @@ UnaryArithProfile* CodeBlock::unaryArithProfileForPC(const JSInstruction* pc)
     }
 }
 
-bool CodeBlock::couldTakeSpecialArithFastCase(BytecodeIndex bytecodeIndex)
-{
-    if (!hasBaselineJITProfiling())
-        return false;
-    BinaryArithProfile* profile = binaryArithProfileForBytecodeIndex(bytecodeIndex);
-    if (!profile)
-        return false;
-    return profile->tookSpecialFastPath();
-}
-
 #if ENABLE(JIT)
 DFG::CapabilityLevel CodeBlock::capabilityLevel()
 {
@@ -3790,7 +3814,7 @@ bool CodeBlock::checkIfJITThresholdReached()
 {
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->compilationState(*m_vm, JITCompilationKey(m_unlinkedCode.get(), JITCompilationMode::Baseline)) == JITWorklist::Compiled)
+        if (worklist->isCompiled(*m_vm, JITCompilationKey(m_unlinkedCode.get(), JITCompilationMode::Baseline)))
             return true;
     }
 #endif

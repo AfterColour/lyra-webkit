@@ -969,6 +969,7 @@ inspector/timeline/timeline-recording-multiple-targets.html [ Pass ]
 inspector/timeline/timeline-recording-stop-waiting.html [ Pass ]
 inspector/timeline/timeline-recording-programmatic-capture-breakpoints.html [ Pass ]
 inspector/timeline/timeline-recording-stop-waiting-late-events.html [ Pass ]
+inspector/timeline/timeline-clear-while-capturing.html [ Pass ]
 webkit.org/b/191539 http/tests/inspector/network/resource-security-connection.html [ Skip ]
 
 # Touch events are not enabled on Mac
@@ -1475,8 +1476,6 @@ webkit.org/b/206897 [ Debug ] imported/w3c/web-platform-tests/css/css-background
 webkit.org/b/206897 [ Debug ] imported/w3c/web-platform-tests/css/css-backgrounds/background-size/vector/tall--auto-32px--nonpercent-width-percent-height-viewbox.html [ Skip ]
 webkit.org/b/206897 [ Debug ] imported/w3c/web-platform-tests/css/css-backgrounds/background-size/vector/tall--auto-32px--nonpercent-width-omitted-height.html [ Skip ]
 
-webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-text-text-decorations.html [ ImageOnlyFailure ]
-
 webkit.org/b/206604 animations/animation-welcome-safari.html [ Pass Failure ]
 
 webkit.org/b/207062 imported/w3c/web-platform-tests/media-source/mediasource-replay.html [ Pass Failure ]
@@ -1702,6 +1701,8 @@ webkit.org/b/225421 imported/w3c/web-platform-tests/webaudio/the-audio-api/the-c
 
 webkit.org/b/225484 imported/w3c/web-platform-tests/css/css-animations/translation-animation-subpixel-offset.html [ Pass ImageOnlyFailure ]
 
+webkit.org/b/335046 imported/w3c/web-platform-tests/css/css-animations/inherited-animation-opacity.html [ Skip ]
+
 webkit.org/b/225528 [ arm64 ] http/wpt/fetch/fetch-response-body-stop-in-worker.html [ Pass Crash ]
 
 js/dom/Promise-reject-large-string.html [ DumpJSConsoleLogInStdErr ]
@@ -1777,6 +1778,11 @@ storage/indexeddb/structured-clone-image-data-display-p3.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/wide-gamut-canvas/2d.color.space.p3.convertToBlobp3.canvas.html [ Pass ]
 imported/w3c/web-platform-tests/webcodecs/videoFrame-createImageBitmap.any.worker.html [ Pass ]
 imported/w3c/web-platform-tests/webcodecs/videoFrame-drawImage.any.worker.html [ Pass ]
+
+# rec2100-* canvas color spaces are Cocoa only for now.
+fast/canvas/canvas-color-space-rec2100.html [ Pass ]
+inspector/canvas/context-attributes-color-space.html [ Pass ]
+storage/indexeddb/structured-clone-image-data-rec2100.html [ Pass ]
 
 # CoreGraphics clamps fills to [0, 1] in IOSurface-backed extended-range contexts on x86_64.
 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/pixel-manipulation/2d.imageData.put.basic.rgba.float16.html [ Failure ]
@@ -2042,6 +2048,8 @@ imported/w3c/web-platform-tests/svg/painting/reftests/marker-path-021.svg [ Imag
 imported/w3c/web-platform-tests/svg/painting/reftests/marker-path-022.svg [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/painting/reftests/marker-path-023.svg [ ImageOnlyFailure ]
 
+[ x86_64 ] imported/w3c/web-platform-tests/svg/coordinate-systems/viewBox-scaling-path-001.html [ ImageOnlyFailure ]
+
 webkit.org/b/269873 imported/w3c/web-platform-tests/webrtc-extensions/transfer-datachannel-service-worker.https.html [ Pass Failure ]
 
 # webkit.org/b/267869 Multiple queues experiencing sporadic 0.01% ImageOnlyFailures.
@@ -2296,8 +2304,6 @@ webkit.org/b/297609 compositing/backing/backing-store-attachment-empty-keyframe.
 
 webkit.org/b/298402 inspector/worker/dom-debugger-event-after-terminate-crash.html [ Pass Crash ]
 
-webkit.org/b/298476 gamepad/gamepad-visibility-1.html [ Crash ]
-
 webkit.org/b/299131 [ Release ] inspector/unit-tests/target-manager.html [ Pass Crash ]
 
 webkit.org/b/299322 imported/w3c/web-platform-tests/uievents/mouse/mouse_boundary_events_after_reappending_last_over_target.tentative.html [ Pass Failure ]
@@ -2535,6 +2541,9 @@ imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.an
 imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.sharedworker.html [ Skip ]
 imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.worker.html [ Skip ]
 
-# The input is too wide to fit the block ellipsis after it, and with no soft wrap opportunity before it, the whole line is displaced.
-# The test expects the input to stay with the ellipsis after it (https://github.com/w3c/csswg-drafts/issues/14448).
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-input-003.tentative.html [ ImageOnlyFailure ]
+# Crash inside system libxslt.
+webkit.org/b/334627 imported/w3c/web-platform-tests/xml/xslt/xslt-repeated-include-crash.html [ Skip ]
+
+imported/w3c/web-platform-tests/fullscreen/api/document-fullscreen-keyboard-lock-multiple-elements.window.html [ Skip ]
+
+webkit.org/b/337308 [ Debug ] imported/w3c/web-platform-tests/css/css-break/firefox-bug-2021187-crash.html [ Skip ]

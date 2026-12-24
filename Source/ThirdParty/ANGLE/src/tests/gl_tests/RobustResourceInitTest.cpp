@@ -7,6 +7,7 @@
 
 #include <array>
 
+#include "common/span.h"
 #include "common/unsafe_buffers.h"
 #include "test_utils/ANGLETest.h"
 
@@ -211,6 +212,16 @@ class RobustResourceInitTest : public ANGLETest<>
         forceNewDisplay();
     }
 
+    // How an EGLImage target stops using the image.
+    enum class ImageTargetRelease
+    {
+        Rebind,
+        Respecify,
+        Delete,
+    };
+
+    void testEGLImageTargetReleaseKeepsSourceData(ImageTargetRelease release);
+
     bool hasGLExtension()
     {
         return IsGLExtensionEnabled("GL_ANGLE_robust_resource_initialization");
@@ -330,6 +341,9 @@ class RobustResourceInitTestES31 : public RobustResourceInitTest
 {};
 
 class RobustResourceInitWithPaddingTest : public RobustResourceInitTest
+{};
+
+class RobustInitSplitPBOTest : public RobustResourceInitTestES3
 {};
 
 // Robust resource initialization is not based on hardware support or native extensions, check that
@@ -2438,6 +2452,447 @@ TEST_P(RobustResourceInitTestES3, DrawWithMippedTextureLastLevelInitWithTexImage
     }
 }
 
+// Tests that level 0 2D depth and depth-stencil textures are robustly initialized to 1.0 depth
+// and 0 stencil across all texels (including the last row and last pixel) when both the cached
+// depth init PBO path and splitLevel0PboFullSubImage2D workaround are active.
+TEST_P(RobustInitSplitPBOTest, DepthStencil2D)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    struct TestFormat
+    {
+        GLenum internalFormat;
+        GLenum format;
+        GLenum type;
+    };
+    constexpr TestFormat kFormats[] = {
+        {GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT},
+        {GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT},
+        {GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT},
+        {GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8},
+        {GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV},
+    };
+
+    struct TestSize
+    {
+        int width;
+        int height;
+    };
+    constexpr TestSize kSizes[] = {
+        {8, 8},
+        {8, 1},
+        {1, 8},
+        {1, 1},
+    };
+
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform highp sampler2D uDepthTex;
+out vec4 outColor;
+void main()
+{
+    float depth = texelFetch(uDepthTex, ivec2(gl_FragCoord.xy), 0).r;
+    if (abs(depth - 1.0) < 0.001)
+    {
+        outColor = vec4(0.0, 1.0, 0.0, 1.0);
+    }
+    else
+    {
+        outColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+})";
+
+    ANGLE_GL_PROGRAM(depthSampleProg, kVS, kFS);
+    glUseProgram(depthSampleProg);
+    GLint texLoc = glGetUniformLocation(depthSampleProg, "uDepthTex");
+    ASSERT_NE(texLoc, -1);
+    glUniform1i(texLoc, 0);
+
+    ANGLE_GL_PROGRAM(blueProg, essl1_shaders::vs::Simple(), essl1_shaders::fs::Blue());
+
+    // Keep a user pixel unpack buffer bound to verify that robust init restores the unpack
+    // buffer binding and unpack parameters after splitting the depth PBO upload.
+    constexpr size_t kUserPBOPixels = 64;
+    std::vector<GLColor> userPBOData(kUserPBOPixels, GLColor::yellow);
+    GLBuffer userPBO;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, userPBO);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, userPBOData.size() * sizeof(GLColor), userPBOData.data(),
+                 GL_STATIC_DRAW);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+
+    for (const TestFormat &fmt : kFormats)
+    {
+        GLTexture ds;
+        glBindTexture(GL_TEXTURE_2D, ds);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+        for (const TestSize &sz : kSizes)
+        {
+            GLTexture color;
+            glBindTexture(GL_TEXTURE_2D, color);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, sz.width, sz.height, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, nullptr);
+
+            GLFramebuffer fbo;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+            ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+            // Define (or respecify) level 0 with null data while no PBO is bound.
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            glBindTexture(GL_TEXTURE_2D, ds);
+            glTexImage2D(GL_TEXTURE_2D, 0, fmt.internalFormat, sz.width, sz.height, 0, fmt.format,
+                         fmt.type, nullptr);
+
+            // Bind the user PBO before triggering robust init on the depth texture.
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, userPBO);
+
+            // 1. Verify depth == 1.0 across all texels via shader texelFetch.
+            glDisable(GL_DEPTH_TEST);
+            glViewport(0, 0, sz.width, sz.height);
+            drawQuad(depthSampleProg, "aPosition", 0.0f);
+            ASSERT_GL_NO_ERROR();
+            EXPECT_PIXEL_RECT_EQ(0, 0, sz.width, sz.height, GLColor::green);
+
+            // Verify that the previously bound user pixel unpack buffer is still bound after
+            // depth robust initialization.
+            glBindTexture(GL_TEXTURE_2D, color);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, sz.width, sz.height, GL_RGBA, GL_UNSIGNED_BYTE,
+                            nullptr);
+            ASSERT_GL_NO_ERROR();
+            EXPECT_PIXEL_RECT_EQ(0, 0, sz.width, sz.height, GLColor::yellow);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+
+            // 2. If depth-stencil, verify stencil == 0 across all texels.
+            if (fmt.format == GL_DEPTH_STENCIL)
+            {
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                                       ds, 0);
+                ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+                glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+
+                glEnable(GL_STENCIL_TEST);
+                glStencilFunc(GL_EQUAL, 0, 0xFF);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+
+                drawQuad(blueProg, essl1_shaders::PositionAttrib(), 0.0f);
+                EXPECT_PIXEL_RECT_EQ(0, 0, sz.width, sz.height, GLColor::blue);
+                glDisable(GL_STENCIL_TEST);
+            }
+        }
+    }
+}
+
+// Tests that level 0 cube map depth textures are robustly initialized to 1.0 depth across all
+// faces and texels when splitLevel0PboFullSubImage2D is enabled.
+TEST_P(RobustInitSplitPBOTest, DepthCubeMap)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kSize = 8;
+
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLTexture depthCube;
+    glBindTexture(GL_TEXTURE_CUBE_MAP, depthCube);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
+         ++face)
+    {
+        glTexImage2D(face, 0, GL_DEPTH_COMPONENT24, kSize, kSize, 0, GL_DEPTH_COMPONENT,
+                     GL_UNSIGNED_INT, nullptr);
+    }
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+
+    ANGLE_GL_PROGRAM(greenProg, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+    glViewport(0, 0, kSize, kSize);
+
+    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
+         ++face)
+    {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, face, depthCube, 0);
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+        glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+
+        // Verify that every pixel of the face was initialized to depth 1.0. Use GL_LESS at z = 0.95
+        // rather than GL_EQUAL at z = 1.0 to avoid far-plane precision quirks on older Adreno GLES
+        // drivers (Pixel 4).
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_FALSE);
+        drawQuad(greenProg, essl1_shaders::PositionAttrib(), 0.95f);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_DEPTH_TEST);
+
+        ASSERT_GL_NO_ERROR();
+        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
+    }
+}
+
+// Tests that a non-zero mip level residing at native level 0 under virtualizeBaseLevelAndMipchain
+// is robustly initialized to 1.0 depth across all texels.
+TEST_P(RobustInitSplitPBOTest, DepthVirtualMip)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kSize = 16;
+
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform highp sampler2D uDepthTex;
+out vec4 outColor;
+void main()
+{
+    float depth = texelFetch(uDepthTex, ivec2(gl_FragCoord.xy), 0).r;
+    if (abs(depth - 1.0) < 0.001)
+    {
+        outColor = vec4(0.0, 1.0, 0.0, 1.0);
+    }
+    else
+    {
+        outColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+})";
+
+    ANGLE_GL_PROGRAM(depthSampleProg, kVS, kFS);
+    glUseProgram(depthSampleProg);
+    GLint texLoc = glGetUniformLocation(depthSampleProg, "uDepthTex");
+    ASSERT_NE(texLoc, -1);
+    glUniform1i(texLoc, 0);
+
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glActiveTexture(GL_TEXTURE0);
+    GLTexture depthTex;
+    glBindTexture(GL_TEXTURE_2D, depthTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, kSize, kSize, 0, GL_DEPTH_COMPONENT,
+                 GL_UNSIGNED_INT, nullptr);
+
+    // Verify via texelFetch rather than attaching to an FBO to work around an incorrect
+    // GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE status on the Pixel 4 during glCheckFramebufferStatus.
+    glDisable(GL_DEPTH_TEST);
+    glViewport(0, 0, kSize, kSize);
+    drawQuad(depthSampleProg, "aPosition", 0.0f);
+
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
+}
+
+// Tests that 2D array depth and depth-stencil textures are robustly initialized across all layers
+// when a single layer is attached to a framebuffer.
+TEST_P(RobustInitSplitPBOTest, Depth2DArray)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kSize   = 8;
+    constexpr int kLayers = 3;
+
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLTexture dsArray;
+    glBindTexture(GL_TEXTURE_2D_ARRAY, dsArray);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH24_STENCIL8, kSize, kSize, kLayers, 0,
+                 GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+
+    ANGLE_GL_PROGRAM(greenProg, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+    ANGLE_GL_PROGRAM(blueProg, essl1_shaders::vs::Simple(), essl1_shaders::fs::Blue());
+    glViewport(0, 0, kSize, kSize);
+
+    // Attach layer 1 first to trigger entire-level robust init, then verify all layers.
+    for (int i = 0; i < kLayers; ++i)
+    {
+        const int layer = (i + 1) % kLayers;
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, dsArray, 0, layer);
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+        glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_FALSE);
+        drawQuad(greenProg, essl1_shaders::PositionAttrib(), 0.95f);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_DEPTH_TEST);
+        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
+
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_EQUAL, 0, 0xFF);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        drawQuad(blueProg, essl1_shaders::PositionAttrib(), 0.0f);
+        glDisable(GL_STENCIL_TEST);
+        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::blue);
+    }
+    ASSERT_GL_NO_ERROR();
+}
+
+// Exercises repeated null-data depth texture respecification, robust initialization (both via FBO
+// attachment and shadow sampler), and sibling color CopyTexSubImage2D transfers.
+TEST_P(RobustInitSplitPBOTest, DepthRespecCopy)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 aPosition;
+out vec2 vUV;
+void main()
+{
+    vUV = aPosition.xy * 0.5 + 0.5;
+    gl_Position = aPosition;
+})";
+
+    constexpr char kShadowFS[] = R"(#version 300 es
+precision mediump float;
+uniform mediump sampler2DShadow uShadow;
+in vec2 vUV;
+out vec4 outColor;
+void main()
+{
+    outColor = vec4(texture(uShadow, vec3(vUV, 0.5)), 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(plainProg, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+    ANGLE_GL_PROGRAM(shadowProg, kVS, kShadowFS);
+    glUseProgram(shadowProg);
+    glUniform1i(glGetUniformLocation(shadowProg, "uShadow"), 0);
+
+    GLTexture colorAttachment;
+    glBindTexture(GL_TEXTURE_2D, colorAttachment);
+    const std::vector<GLColor> initialColor(256 * 256, GLColor::red);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 initialColor.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    GLTexture copyDst;
+    glBindTexture(GL_TEXTURE_2D, copyDst);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 initialColor.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    // Shadow-sampled null-defined depth texture.
+    GLTexture shadowTex;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, shadowTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 224, 224, 0, GL_DEPTH_COMPONENT,
+                 GL_UNSIGNED_INT, nullptr);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorAttachment, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glDisable(GL_DEPTH_TEST);
+    glViewport(0, 0, 224, 224);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(shadowProg, "aPosition", 0.5f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, 224, 224, GLColor::red);
+
+    // Repeated FBO depth attachment respecification + draw + sibling glCopyTexSubImage2D loop.
+    GLTexture depthTex;
+    glBindTexture(GL_TEXTURE_2D, depthTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    constexpr int kSizes[] = {256, 192, 160, 144, 120, 96, 80, 64};
+    for (int pass = 0; pass < 4; ++pass)
+    {
+        for (int s : kSizes)
+        {
+            // Keep color and depth attachment dimensions matched for backends like D3D11 that
+            // require identical render target sizes.
+            glBindTexture(GL_TEXTURE_2D, colorAttachment);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, s, s, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                   colorAttachment, 0);
+
+            glBindTexture(GL_TEXTURE_2D, depthTex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, s, s, 0, GL_DEPTH_COMPONENT,
+                         GL_UNSIGNED_INT, nullptr);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthTex, 0);
+            ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+            glViewport(0, 0, s, s);
+            glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_LESS);
+            glDepthMask(GL_FALSE);
+            drawQuad(plainProg, essl1_shaders::PositionAttrib(), 0.95f);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_DEPTH_TEST);
+
+            if (pass == 3)
+            {
+                EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+                EXPECT_PIXEL_COLOR_EQ(s - 1, s - 1, GLColor::green);
+            }
+
+            glBindTexture(GL_TEXTURE_2D, copyDst);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, s, s);
+            glFinish();
+        }
+    }
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, copyDst, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(0, 0, 256, 256, GLColor::green);
+
+    ASSERT_GL_NO_ERROR();
+}
+
 // Tests that drawing with an uninitialized mipped texture works as expected if the last call
 // initializes the mip it creates.  Using glCopyTexImage2D to initialize the mip.
 TEST_P(RobustResourceInitTestES3, DrawWithMippedTextureLastLevelInitWithCopyTexImage2D)
@@ -2696,6 +3151,107 @@ TEST_P(RobustResourceInitTestES3, RGBASwizzleUndefinedMipCachedThenInitialized)
     glUniform1f(lodLoc, 1.0f);
     drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(0, 0, 0, 255));
+    ASSERT_GL_NO_ERROR();
+}
+
+class RobustResourceInitSparseMipTest : public RobustResourceInitTestES3
+{
+  protected:
+    void expectOutOfRangeSafe(GLColor fetched)
+    {
+        EXPECT_TRUE(fetched == GLColor::transparentBlack || fetched == GLColor::black ||
+                    fetched == GLColor::blue)
+            << "Unexpected color: " << fetched;
+    }
+};
+
+// Test that texelFetch beyond an undefined gap mip level in a mutable texture cannot access
+// disconnected or undefined mip levels, and that filling the gap or calling glGenerateMipmap
+// afterward exposes the newly consistent mip levels.
+TEST_P(RobustResourceInitSparseMipTest, TexelFetchUndefinedGapMipLevel)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr char kTexelFetchFS[] = R"(#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform int uLod;
+out vec4 outColor;
+void main() {
+    outColor = texelFetch(uTex, ivec2(gl_FragCoord.xy), uLod);
+})";
+    ANGLE_GL_PROGRAM(prog, essl3_shaders::vs::Simple(), kTexelFetchFS);
+    glUseProgram(prog);
+    GLint lodLoc = glGetUniformLocation(prog, "uLod");
+    ASSERT_NE(-1, lodLoc);
+
+    constexpr GLsizei kWidth  = 64;
+    constexpr GLsizei kHeight = 64;
+    std::vector<GLColor> level0Pixels(kWidth * kHeight, GLColor::blue);
+    std::vector<GLColor> level1Pixels((kWidth / 2) * (kHeight / 2), GLColor::green);
+
+    // Define level 2 (null) and level 0 (blue), leaving level 1 undefined.
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA8, kWidth / 4, kHeight / 4, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 level0Pixels.data());
+
+    // Fetch level 0: returns defined blue data.
+    glUniform1i(lodLoc, 0);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+
+    // Fetch undefined level 1 and null-initialized level 2: must return zero or clamped level 0
+    // blue, never uninitialized memory.
+    glUniform1i(lodLoc, 1);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    expectOutOfRangeSafe(ReadColor(0, 0));
+
+    glUniform1i(lodLoc, 2);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    expectOutOfRangeSafe(ReadColor(0, 0));
+    ASSERT_GL_NO_ERROR();
+
+    // Now fill the gap at level 1 and make the texture mipmap-complete (levels 0..2), then verify
+    // texelFetch reads level 1 (green) and zero-initialized level 2 (transparent black).
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kWidth / 2, kHeight / 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 level1Pixels.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 2);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glUniform1i(lodLoc, 1);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    glUniform1i(lodLoc, 2);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
+
+    // Also verify glGenerateMipmap still generates levels > 0 after a single-level draw clamped
+    // native GL_TEXTURE_MAX_LEVEL.
+    std::vector<GLColor> alternatingPixels(kWidth * kHeight);
+    for (size_t i = 0; i < alternatingPixels.size(); ++i)
+    {
+        alternatingPixels[i] = (i % 2 == 0) ? GLColor::red : GLColor::blue;
+    }
+    GLTexture genMipTex;
+    glBindTexture(GL_TEXTURE_2D, genMipTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 alternatingPixels.data());
+    glUniform1i(lodLoc, 0);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glUniform1i(lodLoc, 1);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(128, 0, 128, 255), 2);
     ASSERT_GL_NO_ERROR();
 }
 
@@ -3091,11 +3647,9 @@ TEST_P(RobustResourceInitTestES3, RGBASwizzleBaseLevelStateChangeWithPBOUnpack)
     glUniform1f(lodLoc, 0.0f);
 
     std::vector<GLColor> red64(64 * 64, GLColor::red);
-    std::vector<GLColor> green64(64 * 64, GLColor::green);
     std::vector<GLColor> blue64(64 * 64, GLColor::blue);
     std::vector<GLColor> red32(32 * 32, GLColor::red);
     std::vector<GLColor> green32(32 * 32, GLColor::green);
-    std::vector<GLColor> red16(16 * 16, GLColor::red);
     std::vector<GLColor> green16(16 * 16, GLColor::green);
     std::vector<GLColor> blue16(16 * 16, GLColor::blue);
 
@@ -4229,8 +4783,8 @@ TEST_P(RobustResourceInitTestES3, MaskedStencilClearBuffer)
     maskedStencilClear(clearFunc);
 }
 
-// Test that clearing a depth-stencil buffer with clearBufferfi when depthMask is disabled
-TEST_P(RobustResourceInitTestES3, MaskedDepthClearBufferfi)
+// Test clearing a depth-stencil buffer with clearBufferfi when depthMask is disabled
+TEST_P(RobustResourceInitTestES3, DepthStencilMaskedDepthClearBufferfi)
 {
     ANGLE_SKIP_TEST_IF(!hasGLExtension());
 
@@ -4259,26 +4813,173 @@ TEST_P(RobustResourceInitTestES3, MaskedDepthClearBufferfi)
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    glClearBufferfi(GL_DEPTH_STENCIL, 0, 0.5f, 0);
+    glClearBufferfi(GL_DEPTH_STENCIL, 0, 0.5f, 0x29);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
 
-    glEnable(GL_DEPTH_TEST);
     glViewport(0, 0, kSize, kSize);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glStencilFunc(GL_EQUAL, 0xFF, 0x29);
 
     ANGLE_GL_PROGRAM(drawGreen, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
     ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
 
-    glDepthFunc(GL_GREATER);
-
     // Depth buffer should be robust-init to 1.0f
-    // 0.99f NDC maps to 0.995f depth should fail the depth test
     drawQuad(drawGreen, essl1_shaders::PositionAttrib(), 0.99f);
     ASSERT_GL_NO_ERROR();
-    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black) << "depth test GL_GREATER at 0.99f should fail";
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
 
     glDepthFunc(GL_EQUAL);
-    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 1.0f);  // 1.0f NDC maps to 1.0f depth
-    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red) << "depth should be initialized to 1.0f";
+    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 1.0f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+}
+
+// Test clearing a depth buffer with clearBufferfi when depthMask is disabled
+TEST_P(RobustResourceInitTestES3, DepthOnlyMaskedDepthClearBufferfi)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kSize = 16;
+
+    GLRenderbuffer depthBuffer;
+    glBindRenderbuffer(GL_RENDERBUFFER, depthBuffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, kSize, kSize);
+
+    GLTexture colorbuffer;
+    glBindTexture(GL_TEXTURE_2D, colorbuffer);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorbuffer, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthBuffer);
+
+    ASSERT_GL_NO_ERROR();
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glDepthMask(GL_FALSE);
+    glStencilMask(0xFF);
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glClearBufferfi(GL_DEPTH_STENCIL, 0, 0.5f, 0x29);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+
+    glViewport(0, 0, kSize, kSize);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+
+    ANGLE_GL_PROGRAM(drawGreen, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
+
+    // Depth buffer should be robust-init to 1.0f
+    drawQuad(drawGreen, essl1_shaders::PositionAttrib(), 0.99f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+
+    glDepthFunc(GL_EQUAL);
+    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 1.0f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+}
+
+// Test clearing a depth-stencil buffer with clearBufferfi when stencilMask is disabled
+TEST_P(RobustResourceInitTestES3, DepthStencilMaskedStencilClearBufferfi)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kSize = 16;
+
+    GLRenderbuffer depthStencilBuffer;
+    glBindRenderbuffer(GL_RENDERBUFFER, depthStencilBuffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, kSize, kSize);
+
+    GLTexture colorbuffer;
+    glBindTexture(GL_TEXTURE_2D, colorbuffer);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorbuffer, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                              depthStencilBuffer);
+
+    ASSERT_GL_NO_ERROR();
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glDepthMask(GL_TRUE);
+    glStencilMask(0x0);
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glClearBufferfi(GL_DEPTH_STENCIL, 0, 0.8f, 0x83);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+
+    glViewport(0, 0, kSize, kSize);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    // Stencil buffer should be robust-init to 0.0f
+    glStencilFunc(GL_EQUAL, 0xFF, 0x00);
+
+    ANGLE_GL_PROGRAM(drawGreen, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
+
+    drawQuad(drawGreen, essl1_shaders::PositionAttrib(), 0.59f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+
+    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.61f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+}
+
+// Test clearing a stencil buffer with clearBufferfi when stencilMask is disabled
+TEST_P(RobustResourceInitTestES3, StencilOnlyMaskedStencilClearBufferfi)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kSize = 16;
+
+    GLRenderbuffer stencilBuffer;
+    glBindRenderbuffer(GL_RENDERBUFFER, stencilBuffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, kSize, kSize);
+
+    GLTexture colorbuffer;
+    glBindTexture(GL_TEXTURE_2D, colorbuffer);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorbuffer, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                              stencilBuffer);
+
+    ASSERT_GL_NO_ERROR();
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glStencilMask(0x0);
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glClearBufferfi(GL_DEPTH_STENCIL, 0, 0.8f, 0x83);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+
+    glViewport(0, 0, kSize, kSize);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    // Stencil buffer should be robust-init to 0.0f
+    glStencilFunc(GL_EQUAL, 0xFF, 0x00);
+
+    ANGLE_GL_PROGRAM(drawGreen, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+
+    drawQuad(drawGreen, essl1_shaders::PositionAttrib(), 0.0f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
 }
 
 // Test that performing a partial clear on a packed depth-stencil resource does not bypass robust
@@ -5533,6 +6234,135 @@ TEST_P(RobustResourceInitTestES3, Texture2DArrayPartiallyCleared)
         }
     }
     checkNonZeroPixels3D(&texture, 0, 0, kSize, kSize, kClearLayer, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that redefining a 2D texture doesn't bypass robust resource initialization.
+TEST_P(RobustResourceInitTestES3, Texture2DRedefine)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kWidth  = 250;
+    constexpr int kHeight = 333;
+
+    // Define a texture with no data
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+
+    GLFramebuffer fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
+
+    // Redefine it incompatibly, still with no data
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth * 2, kHeight + kHeight / 2, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that redefining a 2D RGB texture doesn't bypass robust resource initialization.
+TEST_P(RobustResourceInitTestES3, Texture2DRedefineRGB)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kWidth  = 250;
+    constexpr int kHeight = 333;
+
+    // Define a texture with no data
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, kWidth, kHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+
+    // Redefine it incompatibly, still with no data
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, kWidth * 2, kHeight + kHeight / 2, 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that redefining a 2D multi-level RGB texture doesn't bypass robust resource initialization.
+TEST_P(RobustResourceInitTestES3, Texture2DRedefineRGBMultiLevelReadBack)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kWidth  = 250;
+    constexpr int kHeight = 333;
+
+    // Define a texture with no data
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, kWidth, kHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGB8, kWidth / 2, kHeight / 2, 0, GL_RGB, GL_UNSIGNED_BYTE,
+                 nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+
+    GLFramebuffer fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+
+    // Redefine it incompatibly, still with no data
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, kWidth * 2, kHeight + kHeight / 2, 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGB8, kWidth, (kHeight + kHeight / 2) / 2, 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that redefining a 2D multi-level RGB texture doesn't bypass robust resource initialization.
+TEST_P(RobustResourceInitTestES3, Texture2DRedefineRGBMultiLevelSample)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+
+    constexpr int kWidth  = 250;
+    constexpr int kHeight = 333;
+
+    // Define a texture with no data
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, kWidth, kHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGB8, kWidth / 2, kHeight / 2, 0, GL_RGB, GL_UNSIGNED_BYTE,
+                 nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+
+    ANGLE_GL_PROGRAM(drawTex, essl3_shaders::vs::Texture2DLod(), essl3_shaders::fs::Texture2DLod());
+    glUseProgram(drawTex);
+    const GLint lodLoc = glGetUniformLocation(drawTex, essl3_shaders::LodUniform());
+    ASSERT_NE(-1, lodLoc);
+
+    for (uint32_t mip = 0; mip < 2; ++mip)
+    {
+        glUniform1f(lodLoc, mip);
+        drawQuad(drawTex, essl3_shaders::PositionAttrib(), 0.0f);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+    }
+
+    // Redefine it incompatibly, still with no data
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, kWidth * 2, kHeight + kHeight / 2, 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGB8, kWidth, (kHeight + kHeight / 2) / 2, 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, nullptr);
+    for (uint32_t mip = 0; mip < 2; ++mip)
+    {
+        glUniform1f(lodLoc, mip);
+        drawQuad(drawTex, essl3_shaders::PositionAttrib(), 0.0f);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+    }
+
     ASSERT_GL_NO_ERROR();
 }
 
@@ -6993,7 +7823,7 @@ TEST_P(RobustResourceInitTestES3, LargeCompressedImage2DArray)
     static_assert(kSubImageByteSize % 8 == 0);
     for (size_t i = 0; i < kSubImageByteSize; i += 8)
     {
-        ANGLE_UNSAFE_TODO(memcpy(&subData[i], kRed_4x4_rgb_dxt1, sizeof(kRed_4x4_rgb_dxt1)));
+        Span(subData).subspan(i, sizeof(kRed_4x4_rgb_dxt1)).copy_from(Span(kRed_4x4_rgb_dxt1));
     }
     glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, kSubWidth, kSubHeight, kSubDepth,
                               GL_COMPRESSED_RGB_S3TC_DXT1_EXT, kSubImageByteSize, subData.data());
@@ -7206,6 +8036,80 @@ TEST_P(RobustResourceInitTest, SurfaceInitializedAfterSwap)
     }
 }
 
+// Test that multisampled 2D textures from ANGLE_texture_multisample are initialized.
+TEST_P(RobustResourceInitTestES3, Multisample2DTexture)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_ANGLE_texture_multisample"));
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE_ANGLE, texture);
+    glTexStorage2DMultisampleANGLE(GL_TEXTURE_2D_MULTISAMPLE_ANGLE, 4, GL_RGBA8, kWidth, kHeight,
+                                   false);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D_MULTISAMPLE_ANGLE, texture, 0);
+    ASSERT_GL_NO_ERROR();
+
+    GLTexture resolveTexture;
+    glBindTexture(GL_TEXTURE_2D, resolveTexture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kWidth, kHeight);
+
+    GLFramebuffer resolveFramebuffer;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFramebuffer);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, resolveTexture,
+                           0);
+    ASSERT_GL_NO_ERROR();
+
+    glBlitFramebuffer(0, 0, kWidth, kHeight, 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT,
+                      GL_NEAREST);
+    ASSERT_GL_NO_ERROR();
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFramebuffer);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::transparentBlack);
+}
+
+// Test that multisampled 2D texture arrays from ANGLE_texture_multisample are initialized.
+TEST_P(RobustResourceInitTestES3, Multisample2DTextureArray)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_ANGLE_texture_multisample"));
+
+    const GLsizei kLayers = 4;
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE_ARRAY_ANGLE, texture);
+    glTexStorage3DMultisampleANGLE(GL_TEXTURE_2D_MULTISAMPLE_ARRAY_ANGLE, 4, GL_RGBA8, kWidth,
+                                   kHeight, kLayers, false);
+
+    GLTexture resolveTexture;
+    glBindTexture(GL_TEXTURE_2D, resolveTexture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kWidth, kHeight);
+
+    GLFramebuffer resolveFramebuffer;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFramebuffer);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, resolveTexture,
+                           0);
+    ASSERT_GL_NO_ERROR();
+
+    for (GLsizei layerIndex = 0; layerIndex < kLayers; ++layerIndex)
+    {
+        GLFramebuffer framebuffer;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0,
+                                  layerIndex);
+
+        glBlitFramebuffer(0, 0, kWidth, kHeight, 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT,
+                          GL_NEAREST);
+        ASSERT_GL_NO_ERROR();
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFramebuffer);
+        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::transparentBlack);
+    }
+}
+
 // Test that multisampled 2D textures are initialized.
 TEST_P(RobustResourceInitTestES31, Multisample2DTexture)
 {
@@ -7213,12 +8117,13 @@ TEST_P(RobustResourceInitTestES31, Multisample2DTexture)
 
     GLTexture texture;
     glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, texture);
-    glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 2, GL_RGBA8, kWidth, kHeight, false);
+    glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 4, GL_RGBA8, kWidth, kHeight, false);
 
     GLFramebuffer framebuffer;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D_MULTISAMPLE,
                            texture, 0);
+    ASSERT_GL_NO_ERROR();
 
     GLTexture resolveTexture;
     glBindTexture(GL_TEXTURE_2D, resolveTexture);
@@ -7243,18 +8148,13 @@ TEST_P(RobustResourceInitTestES31, Multisample2DTexture)
 TEST_P(RobustResourceInitTestES31, Multisample2DTextureArray)
 {
     ANGLE_SKIP_TEST_IF(!hasGLExtension());
-
-    if (IsGLExtensionRequestable("GL_OES_texture_storage_multisample_2d_array"))
-    {
-        glRequestExtensionANGLE("GL_OES_texture_storage_multisample_2d_array");
-    }
-    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_texture_storage_multisample_2d_array"));
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_OES_texture_storage_multisample_2d_array"));
 
     const GLsizei kLayers = 4;
 
     GLTexture texture;
     glBindTexture(GL_TEXTURE_2D_MULTISAMPLE_ARRAY_OES, texture);
-    glTexStorage3DMultisampleOES(GL_TEXTURE_2D_MULTISAMPLE_ARRAY_OES, 2, GL_RGBA8, kWidth, kHeight,
+    glTexStorage3DMultisampleOES(GL_TEXTURE_2D_MULTISAMPLE_ARRAY_OES, 4, GL_RGBA8, kWidth, kHeight,
                                  kLayers, false);
 
     GLTexture resolveTexture;
@@ -7787,6 +8687,102 @@ TEST_P(RobustResourceInitTest, AttachToBoundReadFramebufferBypass)
     EXPECT_GL_NO_ERROR();
 }
 
+// An EGLImage target texture of a GL texture copies the source's init state when it is bound. The
+// source is then written. Tests that the target stopping to use the image keeps the source's data.
+void RobustResourceInitTest::testEGLImageTargetReleaseKeepsSourceData(ImageTargetRelease release)
+{
+    ANGLE_SKIP_TEST_IF(!hasGLExtension());
+    EGLWindow *window = getEGLWindow();
+    ANGLE_SKIP_TEST_IF(
+        !IsGLExtensionEnabled("GL_OES_EGL_image") ||
+        !IsEGLDisplayExtensionEnabled(window->getDisplay(), "EGL_KHR_image_base") ||
+        !IsEGLDisplayExtensionEnabled(window->getDisplay(), "EGL_KHR_gl_texture_2D_image"));
+    constexpr GLsizei kSize = 4;
+
+    GLTexture source;
+    glBindTexture(GL_TEXTURE_2D, source);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    EGLImageKHR image = eglCreateImageKHR(
+        window->getDisplay(), window->getContext(), EGL_GL_TEXTURE_2D_KHR,
+        reinterpret_cast<EGLClientBuffer>(static_cast<uintptr_t>(source.get())), nullptr);
+    ASSERT_EGL_SUCCESS();
+    ASSERT_NE(EGL_NO_IMAGE_KHR, image);
+
+    GLuint target = 0;
+    glGenTextures(1, &target);
+    glBindTexture(GL_TEXTURE_2D, target);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    ASSERT_GL_NO_ERROR();
+
+    std::vector<GLColor> red(kSize * kSize, GLColor::red);
+    glBindTexture(GL_TEXTURE_2D, source);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE, red.data());
+    ASSERT_GL_NO_ERROR();
+
+    GLTexture otherSource;
+    EGLImageKHR otherImage = EGL_NO_IMAGE_KHR;
+    switch (release)
+    {
+        case ImageTargetRelease::Rebind:
+            glBindTexture(GL_TEXTURE_2D, otherSource);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                         red.data());
+            otherImage = eglCreateImageKHR(
+                window->getDisplay(), window->getContext(), EGL_GL_TEXTURE_2D_KHR,
+                reinterpret_cast<EGLClientBuffer>(static_cast<uintptr_t>(otherSource.get())),
+                nullptr);
+            ASSERT_NE(EGL_NO_IMAGE_KHR, otherImage);
+            glBindTexture(GL_TEXTURE_2D, target);
+            glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, otherImage);
+            break;
+        case ImageTargetRelease::Respecify:
+            glBindTexture(GL_TEXTURE_2D, target);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                         nullptr);
+            break;
+        case ImageTargetRelease::Delete:
+            glDeleteTextures(1, &target);
+            target = 0;
+            break;
+    }
+    ASSERT_GL_NO_ERROR();
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
+
+    glDeleteTextures(1, &target);
+    eglDestroyImageKHR(window->getDisplay(), image);
+    if (otherImage != EGL_NO_IMAGE_KHR)
+    {
+        eglDestroyImageKHR(window->getDisplay(), otherImage);
+    }
+}
+
+// Tests that binding an EGLImage target texture of a GL texture to another image keeps the data
+// written to the source after the target was bound.
+TEST_P(RobustResourceInitTest, EGLImageTargetRebindKeepsSourceData)
+{
+    testEGLImageTargetReleaseKeepsSourceData(ImageTargetRelease::Rebind);
+}
+
+// Tests that respecifying an EGLImage target texture of a GL texture keeps the data written to the
+// source after the target was bound.
+TEST_P(RobustResourceInitTest, EGLImageTargetRespecifyKeepsSourceData)
+{
+    testEGLImageTargetReleaseKeepsSourceData(ImageTargetRelease::Respecify);
+}
+
+// Tests that deleting an EGLImage target texture of a GL texture keeps the data written to the
+// source after the target was bound.
+TEST_P(RobustResourceInitTest, EGLImageTargetDeleteKeepsSourceData)
+{
+    testEGLImageTargetReleaseKeepsSourceData(ImageTargetRelease::Delete);
+}
+
 // Tests that redefining a single face of a cube map does not discard the
 // data of other faces at the same level.
 TEST_P(RobustResourceInitTest, RedefineSiblingFace)
@@ -8194,33 +9190,14 @@ TEST_P(RobustResourceInitTestES3, InvalidateSliceOf3DSample)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     // Verify all slices; they should all be black except slice 3 that is still blue.
-    constexpr char kVS[] = R"(#version 300 es
-out vec2 texcoord;
-in vec4 position;
-
-void main()
-{
-    gl_Position = vec4(position.xy, 0.0, 1.0);
-    texcoord = (position.xy * 0.5) + 0.5;
-})";
-    constexpr char kFS[] = R"(#version 300 es
-precision highp float;
-uniform highp sampler3D tex3D;
-uniform float slice;
-in vec2 texcoord;
-out vec4 fragColor;
-void main()
-{
-    fragColor = texture(tex3D, vec3(texcoord, slice));
-})";
-    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Texture3D(), essl3_shaders::fs::Texture3D());
     glUseProgram(program);
-    const GLint sliceLoc = glGetUniformLocation(program, "slice");
+    const GLint sliceLoc = glGetUniformLocation(program, essl3_shaders::SliceUniform());
 
     for (uint32_t slice = 0; slice < kDepth; ++slice)
     {
         glUniform1f(sliceLoc, slice * (1.0 / kDepth) + (0.5 / kDepth));
-        drawQuad(program, "position", 0.5f);
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
         EXPECT_PIXEL_COLOR_EQ(0, 0, slice == 3 ? kSlice3Data[0] : GLColor::transparentBlack)
             << slice;
         ASSERT_GL_NO_ERROR();
@@ -8407,33 +9384,14 @@ TEST_P(RobustResourceInitTestES3, DrawToSliceOf3DSample)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     // Verify all slices; they should all be black except 1 pixel in slice 1 that is red.
-    constexpr char kVS[] = R"(#version 300 es
-out vec2 texcoord;
-in vec4 position;
-
-void main()
-{
-    gl_Position = vec4(position.xy, 0.0, 1.0);
-    texcoord = (position.xy * 0.5) + 0.5;
-})";
-    constexpr char kFS[] = R"(#version 300 es
-precision highp float;
-uniform highp sampler3D tex3D;
-uniform float slice;
-in vec2 texcoord;
-out vec4 fragColor;
-void main()
-{
-    fragColor = texture(tex3D, vec3(texcoord, slice));
-})";
-    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Texture3D(), essl3_shaders::fs::Texture3D());
     glUseProgram(program);
-    const GLint sliceLoc = glGetUniformLocation(program, "slice");
+    const GLint sliceLoc = glGetUniformLocation(program, essl3_shaders::SliceUniform());
 
     for (uint32_t slice = 0; slice < kDepth; ++slice)
     {
         glUniform1f(sliceLoc, slice * (1.0 / kDepth) + (0.5 / kDepth));
-        drawQuad(program, "position", 0.5f);
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
         if (slice == 1)
         {
             EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
@@ -8873,20 +9831,67 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
     ES3_METAL().enable(Feature::EmulateDontCareLoadWithRandomClear),
     ES3_METAL().enable(Feature::AllocateNonZeroTextures),
     ES2_METAL().enable(Feature::AllocateNonZeroTextures),
-    ES2_VULKAN().enable(Feature::AllocateNonZeroMemory),
-    ES3_WEBGPU());
+    ES2_VULKAN().enable(Feature::AllocateNonZeroMemory));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(RobustResourceInitTestES3);
 ANGLE_INSTANTIATE_TEST_ES3_AND(RobustResourceInitTestES3,
                                ES3_METAL().enable(Feature::EmulateDontCareLoadWithRandomClear),
                                ES3_METAL().enable(Feature::AllocateNonZeroTextures),
-                               ES3_VULKAN().enable(Feature::AllocateNonZeroMemory),
-                               ES3_WEBGPU());
+                               ES3_VULKAN().enable(Feature::AllocateNonZeroMemory));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(RobustResourceInitSparseMipTest);
+ANGLE_INSTANTIATE_TEST_ES3_AND(
+    RobustResourceInitSparseMipTest,
+    ES3_OPENGL().enable(Feature::ClampTextureMaxLevelToConsistentMipChain),
+    ES3_OPENGLES().enable(Feature::ClampTextureMaxLevelToConsistentMipChain));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(RobustResourceInitWithInvalidationTest);
 ANGLE_INSTANTIATE_TEST_ES3_AND(RobustResourceInitWithInvalidationTest,
-                               ES3_OPENGL().enable(Feature::DoubleClearForRobustInit),
-                               ES3_OPENGLES().enable(Feature::DoubleClearForRobustInit));
+                               ES3_OPENGL().enable(Feature::DoubleClear),
+                               ES3_OPENGLES().enable(Feature::DoubleClear));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(RobustInitSplitPBOTest);
+// All four explicit configurations force TextureGL::initializeContentsImpl() onto the cached
+// ContextGL::getDepthInitPBO() upload path across platforms:
+// - Enabling DisableClearTexImageForRobustInit prevents OpenGL 4.4+ / GL_EXT_clear_texture drivers
+//   from taking the glClearTexImage early return before reaching the PBO upload path.
+// - Disabling AllowClearForRobustResourceInit and UploadTextureDataInChunks prevents Apple drivers
+//   from taking the FBO clear early return or the 2D chunked client-memory fallback instead of
+//   getDepthInitPBO().
+// The first pair of configurations mirrors the full PowerVR workaround set by also enabling
+// VirtualizeBaseLevelAndMipchain and Readback3DDepthStencilPbosDuringUpload, exercising virtualized
+// non-zero mip levels stored at native level 0 (nlt.level == 0) and the GetDepthOneFilledBuffer()
+// client-memory fallback for 3D / 2D array depth-stencil textures. The second pair disables
+// VirtualizeBaseLevelAndMipchain so non-virtualized native targets (such as splitting PBO uploads
+// directly to GL_TEXTURE_CUBE_MAP_POSITIVE_X..NEGATIVE_Z faces rather than virtualized 1-level 2D
+// companion textures) are also covered on both desktop OpenGL and OpenGL ES.
+ANGLE_INSTANTIATE_TEST_ES3_AND(RobustInitSplitPBOTest,
+                               ES3_OPENGL()
+                                   .enable(Feature::SplitLevel0PboFullSubImage2D)
+                                   .enable(Feature::DisableClearTexImageForRobustInit)
+                                   .enable(Feature::VirtualizeBaseLevelAndMipchain)
+                                   .enable(Feature::Readback3DDepthStencilPbosDuringUpload)
+                                   .disable(Feature::AllowClearForRobustResourceInit)
+                                   .disable(Feature::UploadTextureDataInChunks),
+                               ES3_OPENGLES()
+                                   .enable(Feature::SplitLevel0PboFullSubImage2D)
+                                   .enable(Feature::DisableClearTexImageForRobustInit)
+                                   .enable(Feature::VirtualizeBaseLevelAndMipchain)
+                                   .enable(Feature::Readback3DDepthStencilPbosDuringUpload)
+                                   .disable(Feature::AllowClearForRobustResourceInit)
+                                   .disable(Feature::UploadTextureDataInChunks),
+                               ES3_OPENGL()
+                                   .enable(Feature::SplitLevel0PboFullSubImage2D)
+                                   .enable(Feature::DisableClearTexImageForRobustInit)
+                                   .disable(Feature::VirtualizeBaseLevelAndMipchain)
+                                   .disable(Feature::AllowClearForRobustResourceInit)
+                                   .disable(Feature::UploadTextureDataInChunks),
+                               ES3_OPENGLES()
+                                   .enable(Feature::SplitLevel0PboFullSubImage2D)
+                                   .enable(Feature::DisableClearTexImageForRobustInit)
+                                   .disable(Feature::VirtualizeBaseLevelAndMipchain)
+                                   .disable(Feature::AllowClearForRobustResourceInit)
+                                   .disable(Feature::UploadTextureDataInChunks));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(RobustResourceInitTestES31);
 ANGLE_INSTANTIATE_TEST_ES31_AND(RobustResourceInitTestES31,

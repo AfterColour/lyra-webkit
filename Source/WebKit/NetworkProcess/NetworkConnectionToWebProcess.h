@@ -60,6 +60,7 @@
 #include <WebCore/PushSubscriptionIdentifier.h>
 #include <WebCore/RTCDataChannelIdentifier.h>
 #include <WebCore/RegistrableDomain.h>
+#include <WebCore/ScriptExecutionContextIdentifier.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/WebSocketIdentifier.h>
 #include <WebCore/WebTransportConnectionInfo.h>
@@ -70,6 +71,8 @@
 #include <wtf/RefCounted.h>
 #include <wtf/SHA1.h>
 #include <wtf/URLHash.h>
+#include <wtf/UniqueRef.h>
+#include <wtf/Variant.h>
 
 #if ENABLE(IPC_TESTING_API)
 #include "IPCTester.h"
@@ -107,6 +110,7 @@ enum class ShouldPartitionCookie : bool;
 struct ClientOrigin;
 struct Cookie;
 struct CookieStoreGetOptions;
+struct NetworkClientSettings;
 struct PolicyContainer;
 struct RequestStorageAccessResult;
 struct SameSiteInfo;
@@ -142,6 +146,7 @@ struct MessageBatchIdentifierType;
 struct NetworkProcessConnectionParameters;
 struct NetworkResourceLoadParameters;
 struct PreconnectRequest;
+struct ProfiledScriptSource;
 struct WebTransportSessionIdentifierType;
 
 using WebTransportSessionIdentifier = AtomicObjectIdentifier<WebTransportSessionIdentifierType>;
@@ -197,6 +202,10 @@ public:
     // std::nullopt means the process may host documents from any site.
     void setHostedDomains(std::optional<HashSet<WebCore::RegistrableDomain>>&& domains) { m_hostedDomains = WTF::move(domains); }
     bool hostsDomain(const WebCore::RegistrableDomain&) const;
+#if ENABLE(IPC_TESTING_API) && ENABLE(SCRIPT_SOURCE_PROFILING)
+    bool isKeepingProfiledScriptsForTesting() const { return m_isKeepingProfiledScriptsForTesting; }
+    void keepProfiledScriptForTesting(String&& json);
+#endif
     bool mayHostAnyDomain() const { return !m_hostedDomains; }
 
     PAL::SessionID sessionID() const { return m_sessionID; }
@@ -215,6 +224,9 @@ public:
         WebCore::SecurityOriginData origin;
     };
     void recordLocalNetworkAccessFrame(WebCore::FrameIdentifier, LocalNetworkAccessFrameRecord&&);
+
+    void addPendingClientSettings(WTF::UUID resultingClientIdentifier, WebCore::NetworkClientSettings&&);
+    void removePendingClientSettings(WTF::UUID resultingClientIdentifier);
     std::optional<LocalNetworkAccessFrameRecord> localNetworkAccessFrameRecord(WebCore::FrameIdentifier, std::optional<WebCore::FrameIdentifier> parentFrameID) const;
 
     void didCleanupResourceLoader(NetworkResourceLoader&);
@@ -330,6 +342,10 @@ private:
     void didFinishPreconnection(WebCore::ResourceLoaderIdentifier preconnectionIdentifier, const WebCore::ResourceError&);
     NODELETE NetworkStorageSession* storageSession();
 
+    void documentCommitted(WTF::UUID resultingClientIdentifier, WTF::UUID documentIdentifier);
+    void documentDestroyed(WTF::UUID identifier);
+    void clientSettingsForTesting(WTF::UUID documentIdentifier, CompletionHandler<void(std::optional<WebCore::SecurityOriginData>&&, WebCore::PolicyContainer&&)>&&);
+
     // IPC::Connection::Client
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
     void didReceiveSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&) override;
@@ -354,6 +370,9 @@ private:
     void isResourceLoadFinished(WebCore::ResourceLoaderIdentifier, CompletionHandler<void(bool)>&&);
 #if ENABLE(IPC_TESTING_API)
     void takeInvalidMessageStringForTesting(CompletionHandler<void(String&&)>&&);
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    void profiledScriptSourcesForTesting(CompletionHandler<void(String&&)>&&);
+#endif
 #if PLATFORM(COCOA)
     void webProcessAuditTokenForTesting(CompletionHandler<void(Vector<uint32_t>&&)>&&);
 #endif
@@ -447,6 +466,10 @@ private:
 #if ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
     void checkInWebProcess(const CoreIPCAuditToken&);
 #endif
+#endif
+
+#if HAVE(IMAGEIO_CODEC_COMPARISON_TELEMETRY_HANDLER)
+    void sendImageIOCodecComparisonTelemetry(String&& eventName, Vector<KeyValuePair<String, Variant<bool, int64_t, double, String>>>&& payload);
 #endif
 
 #if USE(LIBWEBRTC)
@@ -564,15 +587,25 @@ private:
     const String& paymentCoordinatorSourceApplicationBundleIdentifier(const WebPaymentCoordinatorProxy&) final;
     const String& paymentCoordinatorSourceApplicationSecondaryIdentifier(const WebPaymentCoordinatorProxy&) final;
     Ref<PaymentAuthorizationPresenter> paymentCoordinatorAuthorizationPresenter(WebPaymentCoordinatorProxy&, PKPaymentRequest *) final;
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    RefPtr<PaymentAuthorizationPresenter> paymentCoordinatorDelegatedWebCheckoutPresenter(WebPaymentCoordinatorProxy&, const URL& originatingURL, const Vector<URL>& linkIconURLs) final;
+#endif
     void paymentCoordinatorAddMessageReceiver(WebPaymentCoordinatorProxy&, IPC::ReceiverName, IPC::MessageReceiver&) final;
     void paymentCoordinatorRemoveMessageReceiver(WebPaymentCoordinatorProxy&, IPC::ReceiverName) final;
     void getPaymentCoordinatorEmbeddingUserAgent(WebPageProxyIdentifier, CompletionHandler<void(const String&)>&&) final;
     CocoaWindow *paymentCoordinatorPresentingWindow(const WebPaymentCoordinatorProxy&) const final;
         std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebPaymentMessages() const final;
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    bool paymentCoordinatorHostAppHasWebBrowserEntitlement(const WebPaymentCoordinatorProxy&) final;
+#endif
 #endif // ENABLE(APPLE_PAY_REMOTE_UI)
 
 #if ENABLE(CONTENT_EXTENSIONS)
     void shouldOffloadIFrameForHost(const String& host, CompletionHandler<void(bool)>&&);
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    void profileScriptSources(Vector<ProfiledScriptSource>&&);
 #endif
 
     const Ref<IPC::Connection> m_connection;
@@ -587,6 +620,8 @@ private:
     Vector<ResourceNetworkActivityTracker> m_networkActivityTrackers;
     HashMap<WebCore::PageIdentifier, NetworkActivityTracker::CompletionCode> m_lastRootActivityCompletionCodesForTesting;
     HashMap<WebCore::FrameIdentifier, LocalNetworkAccessFrameRecord> m_localNetworkAccessFrameRecords;
+    HashMap<WebCore::ScriptExecutionContextIdentifier, UniqueRef<WebCore::NetworkClientSettings>> m_pendingClientSettings;
+    HashMap<WebCore::ScriptExecutionContextIdentifier, UniqueRef<WebCore::NetworkClientSettings>> m_clientSettings;
 
     HashMap<WebCore::ResourceLoaderIdentifier, std::unique_ptr<WebCore::NetworkLoadInformation>> m_networkLoadInformationByID;
     HashSet<WebCore::DeferredFetchIdentifier> m_deferredFetchQuotaReservations;
@@ -607,6 +642,7 @@ private:
 #endif
 
     bool m_captureExtraNetworkLoadMetricsEnabled { false };
+    bool m_isClosed { false };
 
     WeakPtr<WebSWServerConnection> m_swConnection;
     RefPtr<WebSWServerToContextConnection> m_swContextConnection;
@@ -632,6 +668,10 @@ private:
     HashCountedSet<BlobURLKey> m_blobURLHandles;
     SharedPreferencesForWebProcess m_sharedPreferencesForWebProcess;
     std::optional<HashSet<WebCore::RegistrableDomain>> m_hostedDomains;
+#if ENABLE(IPC_TESTING_API) && ENABLE(SCRIPT_SOURCE_PROFILING)
+    bool m_isKeepingProfiledScriptsForTesting { false };
+    Vector<String> m_profiledScriptsForTesting;
+#endif
     const ProcessCrossOriginIsolation m_crossOriginIsolation;
 #if PLATFORM(COCOA)
     const std::optional<audit_token_t> m_webProcessAuditToken;

@@ -28,6 +28,7 @@
 #if PLATFORM(COCOA)
 
 #import "CocoaImage.h"
+#import "WebKitSharedExportMacros.h"
 #import <wtf/Forward.h>
 #import <wtf/RetainPtr.h>
 
@@ -40,10 +41,11 @@ namespace WebKit {
 RetainPtr<CocoaImage> fallbackIconForFile(NSURL *file);
 RetainPtr<CocoaImage> iconForImageFile(NSURL *file);
 RetainPtr<CocoaImage> iconForVideoFile(NSURL *file);
-RetainPtr<CocoaImage> iconForFiles(const Vector<String>& filenames);
+WEBKIT_SHARED_EXPORT RetainPtr<CocoaImage> iconForFiles(const Vector<String>& filenames);
 
 #if ENABLE(ATTACHMENT_ELEMENT)
-void iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title, const WebCore::FloatSize&, float scale, CompletionHandler<void(RetainPtr<CGImageRef>&&)>&&);
+enum class IncludeDownloadVariant : bool { No, Yes };
+WEBKIT_SHARED_EXPORT void iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title, const WebCore::FloatSize&, float scale, IncludeDownloadVariant, CompletionHandler<void(RetainPtr<CGImageRef>&& icon, RetainPtr<CGImageRef>&& downloadIcon)>&&);
 #endif
 
 }

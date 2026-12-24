@@ -26,12 +26,14 @@
 #include "config.h"
 #include "GPUBuffer.h"
 
-#include "EventLoop.h"
+#if ENABLE(WEBGPU)
+
 #include "GPUDevice.h"
 #include "JSDOMConvertNull.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSGPUBufferMapState.h"
 #include "ScriptExecutionContext.h"
+#include "TaskSource.h"
 #include <wtf/Borrow.h>
 
 namespace WebCore {
@@ -101,7 +103,7 @@ void GPUBuffer::mapAsync(ScriptExecutionContext& scriptExecutionContext, GPUMapM
         RefPtr context = weakContext;
         if (!context)
             return;
-        protect(context->eventLoop())->queueTask(TaskSource::WebGPU, [promise = WTF::move(promise), protectedThis = WTF::move(protectedThis), offset, size, success] mutable {
+        context->queueTask(TaskSource::WebGPU, [promise = WTF::move(promise), protectedThis = WTF::move(protectedThis), offset, size, success] mutable {
             if (!protectedThis->m_pendingMapPromise) {
                 if (protectedThis->m_destroyed)
                     promise.reject(Exception { ExceptionCode::OperationError, "buffer destroyed during mapAsync"_s });
@@ -264,7 +266,7 @@ void GPUBuffer::internalUnmap(ScriptExecutionContext& scriptExecutionContext)
     m_mapState = GPUBufferMapState::Unmapped;
 
     for (auto& arrayBufferAndOffset : borrow(m_arrayBuffers)) {
-        auto& arrayBuffer = arrayBufferAndOffset.buffer;
+        RefPtr arrayBuffer = arrayBufferAndOffset.buffer;
         if (arrayBuffer && arrayBuffer->data() && arrayBuffer->byteLength()) {
             m_backing->copyFrom(arrayBuffer->span(), arrayBufferAndOffset.offset);
             JSC::ArrayBufferContents emptyBuffer;
@@ -294,3 +296,5 @@ void GPUBuffer::destroy(ScriptExecutionContext& scriptExecutionContext)
 }
 
 }
+
+#endif // ENABLE(WEBGPU)

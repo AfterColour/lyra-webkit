@@ -138,6 +138,7 @@ void ColorInputType::setPopupIsVisible(bool visible)
         return;
     Style::PseudoClassChangeInvalidation styleInvalidation(*protect(element()), CSSSelector::PseudoClass::Open, visible);
     m_popupIsVisible = visible;
+    protect(element())->invalidateRendererState();
 }
 
 const AtomString& ColorInputType::formControlType() const
@@ -212,6 +213,9 @@ void ColorInputType::setValue(const String& value, bool valueChanged, TextFieldE
 
 void ColorInputType::attributeChanged(const QualifiedName& name)
 {
+    if (name == alphaAttr || name == colorspaceAttr)
+        updateColorSwatch();
+
     if (name == valueAttr) {
         updateColorSwatch();
 
@@ -301,6 +305,8 @@ void ColorInputType::endColorChooser()
 
 void ColorInputType::updateColorSwatch()
 {
+    protect(element())->invalidateRendererState();
+
     RefPtr colorSwatch = shadowColorSwatch();
     if (!colorSwatch)
         return;

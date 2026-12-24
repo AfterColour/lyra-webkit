@@ -38,6 +38,7 @@
 #include "WebCorePersistentCoders.h"
 #include <WebCore/HTTPStatusCodes.h>
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/persistence/PersistentCoders.h>
 
@@ -90,7 +91,7 @@ void BackgroundFetch::match(const RetrieveRecordsOptions& options, MatchBackgrou
     WebCore::CacheQueryOptions queryOptions { options.ignoreSearch, options.ignoreMethod, options.ignoreVary };
 
     Vector<Ref<Record>> records;
-    for (auto& record : m_records) {
+    for (Ref record : m_records) {
         if (options.request.url().isNull() || record->isMatching(options.request, queryOptions))
             records.append(record);
     }
@@ -104,7 +105,7 @@ void BackgroundFetch::pause()
         return;
 
     m_pausedFlag = true;
-    for (auto& record : m_records)
+    for (Ref record : m_records)
         record->pause();
 
     doStore([](auto) { });
@@ -116,7 +117,7 @@ void BackgroundFetch::resume(const CreateLoaderCallback& createLoaderCallback)
         return;
 
     m_pausedFlag = false;
-    for (auto& record : m_records)
+    for (Ref record : m_records)
         record->complete(createLoaderCallback);
 
     doStore([](auto) { });
@@ -130,7 +131,7 @@ bool BackgroundFetch::abort()
     m_abortFlag = true;
     m_isActive = false;
 
-    for (auto& record : m_records)
+    for (Ref record : m_records)
         record->abort();
 
     updateBackgroundFetchStatus(BackgroundFetchResult::Failure, BackgroundFetchFailureReason::Aborted);
@@ -140,7 +141,7 @@ bool BackgroundFetch::abort()
 void BackgroundFetch::perform(const CreateLoaderCallback& createLoaderCallback)
 {
     m_currentDownloadSize = 0;
-    for (auto& record : m_records)
+    for (Ref record : m_records)
         record->complete(createLoaderCallback);
 }
 
@@ -259,11 +260,11 @@ BackgroundFetch::Record::Record(BackgroundFetch& fetch, BackgroundFetchRequest&&
 BackgroundFetch::Record::~Record()
 {
     auto callbacks = std::exchange(m_responseCallbacks, { });
-    for (auto& callback : callbacks)
+    for (auto& callback : borrow(callbacks))
         callback(makeUnexpected(ExceptionData { ExceptionCode::TypeError, "Record is gone"_s }));
 
     auto bodyCallbacks = std::exchange(m_responseBodyCallbacks, { });
-    for (auto& callback : bodyCallbacks)
+    for (auto& callback : borrow(bodyCallbacks))
         callback(makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, { }, "Record is gone"_s }));
 }
 
@@ -302,11 +303,11 @@ void BackgroundFetch::Record::abort()
     m_isAborted = true;
 
     auto callbacks = std::exchange(m_responseCallbacks, { });
-    for (auto& callback : callbacks)
+    for (auto& callback : borrow(callbacks))
         callback(makeUnexpected(ExceptionData { ExceptionCode::AbortError, "Background fetch was aborted"_s }));
 
     auto bodyCallbacks = std::exchange(m_responseBodyCallbacks, { });
-    for (auto& callback : bodyCallbacks)
+    for (auto& callback : borrow(bodyCallbacks))
         callback(makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, { }, "Background fetch was aborted"_s, ResourceError::Type::Cancellation }));
 
     if (RefPtr loader = m_loader) {
@@ -370,7 +371,7 @@ void BackgroundFetch::Record::didReceiveResponse(ResourceResponse&& response)
         m_response = response;
 
     auto callbacks = std::exchange(m_responseCallbacks, { });
-    for (auto& callback : callbacks)
+    for (auto& callback : borrow(callbacks))
         callback(ResourceResponse { m_response });
     if (RefPtr fetch = m_fetch.get())
         fetch->storeResponse(m_index, shouldClearResponseBody, WTF::move(response));
@@ -384,7 +385,7 @@ void BackgroundFetch::Record::didReceiveResponseBodyChunk(const SharedBuffer& da
 
     if (!m_responseBodyCallbacks.isEmpty()) {
         RefPtr buffer = SharedBuffer::create(data.span());
-        for (auto& callback : m_responseBodyCallbacks)
+        for (auto& callback : borrow(m_responseBodyCallbacks))
             callback(buffer.copyRef());
     }
 }
@@ -394,11 +395,11 @@ void BackgroundFetch::Record::didFinish(const ResourceError& error)
     setAsCompleted();
 
     auto callbacks = std::exchange(m_responseCallbacks, { });
-    for (auto& callback : callbacks)
+    for (auto& callback : borrow(callbacks))
         callback(makeUnexpected(ExceptionData { ExceptionCode::TypeError, "Fetch failed"_s }));
 
     auto bodyCallbacks = std::exchange(m_responseBodyCallbacks, { });
-    for (auto& callback : bodyCallbacks) {
+    for (auto& callback : borrow(bodyCallbacks)) {
         if (!error.isNull())
             callback(makeUnexpected(error));
         else
@@ -478,7 +479,7 @@ void BackgroundFetch::doStore(CompletionHandler<void(BackgroundFetchStore::Store
     encoder << m_pausedFlag;
 
     encoder << (uint64_t)m_records.size();
-    for (auto& record : m_records) {
+    for (auto& record : borrow(m_records)) {
         encoder << record->request().internalRequest;
         encoder << record->request().options;
         encoder << record->request().guard;

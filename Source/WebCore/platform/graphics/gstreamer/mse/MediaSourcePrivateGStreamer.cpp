@@ -106,7 +106,7 @@ void MediaSourcePrivateGStreamer::handleLogMessage(const WTFLogChannel& channel,
         return;
 
     // Parse "foo::bar(hexidentifier) "
-    auto& signature = values[0].value;
+    StringView signature { values[0].value };
     auto leftParenthesisIndex = signature.reverseFind('(');
     if (leftParenthesisIndex == notFound)
         return;
@@ -135,7 +135,7 @@ void MediaSourcePrivateGStreamer::handleLogMessage(const WTFLogChannel& channel,
     else {
         auto methodNameSeparatorIndex = signature.reverseFind(':');
         if (methodNameSeparatorIndex != notFound)
-            methodName = signature.substring(methodNameSeparatorIndex + 1, leftParenthesisIndex - methodNameSeparatorIndex - 1);
+            methodName = signature.substring(methodNameSeparatorIndex + 1, leftParenthesisIndex - methodNameSeparatorIndex - 1).toString();
     }
 
     auto message = builder.toString();
@@ -144,7 +144,7 @@ void MediaSourcePrivateGStreamer::handleLogMessage(const WTFLogChannel& channel,
 #if GST_CHECK_VERSION(1, 22, 0)
     SAFE_GST_DEBUG_LOG_ID_LITERAL(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, makeUTF8CString(identifierString), makeUTF8CString(message));
 #else
-    SAFE_GST_DEBUG_LOG(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, nullptr, "%s: %s", makeUTF8CString(identifierString), makeUTF8CString(message));
+    SAFE_GST_DEBUG_LOG(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, nullptr, "%s: %s", identifierString, message);
 #endif
 }
 #endif // !RELEASE_LOG_DISABLED && !defined(GST_DISABLE_GST_DEBUG)

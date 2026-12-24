@@ -52,6 +52,14 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(AXTextMarkerRange);
 
 using namespace Accessibility;
 
+#if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
+// A <br> ends a line and a paragraph whatever its role, e.g. <br role="presentation">.
+static bool isLineBreakElement(const AXCoreObject& object)
+{
+    return object.isLineBreak() || object.hasElementName(ElementName::HTML_br);
+}
+#endif
+
 static std::optional<AXID> nodeID(AXObjectCache& cache, Node* node)
 {
     if (RefPtr object = cache.getOrCreate(node))
@@ -98,7 +106,7 @@ TextMarkerData::TextMarkerData(AXObjectCache& cache, const CharacterOffset& char
 
     auto visiblePosition = cache.visiblePositionFromCharacterOffset(characterOffsetParam);
     treeID = cache.treeID().toUInt64();
-    auto optionalObjectID = nodeID(cache, characterOffsetParam.node.get());
+    auto optionalObjectID = nodeID(cache, protect(characterOffsetParam.node).get());
     objectID = optionalObjectID ? optionalObjectID->toUInt64() : 0;
     auto position = visiblePosition.deepEquivalent();
     offset = !visiblePosition.isNull() ? std::max(position.deprecatedEditingOffset(), 0) : 0;
@@ -553,8 +561,9 @@ String listMarkerTextOnSameLine(const AXTextMarker& marker)
         if (RefPtr listMarker = findUnignoredDescendant(*listItemAncestor, /* includeSelf */ false, [] (const auto& descendant) {
             return descendant.role() == AccessibilityRole::ListMarker;
         })) {
-            auto lineID = AXTextMarker { *listItemAncestor, 0 }.toTextRunMarker().lineID();
-            if (lineID && lineID == marker.lineID())
+            // Only the list item's first text position is adjacent to the marker. A zero offset alone isn't enough:
+            // in <li>Hello <b>World</b></li>, "World" also starts at offset 0 of its own object, on the marker's line.
+            if (AXTextMarker { *listItemAncestor, 0 }.toTextRunMarker().hasSameObjectAndOffset(marker))
                 return listMarker->listMarkerText();
         }
     }
@@ -563,31 +572,35 @@ String listMarkerTextOnSameLine(const AXTextMarker& marker)
 
 // Traverses from m_start to m_end, collecting all text along the way. See the declaration.
 template<typename AppendFunction>
-void AXTextMarkerRange::forEachTextPiece(IncludeListMarkerText includeListMarkerText, IncludeImageAltText includeImageAltText, NOESCAPE const AppendFunction& append) const
+void AXTextMarkerRange::forEachTextPiece(IncludeListMarkerText includeListMarkerText, IncludeImageAltText includeImageAltText, IncludeARIAHiddenText includeARIAHiddenText, NOESCAPE const AppendFunction& append) const
 {
     auto markers = toValidTextRunMarkers();
     if (!markers)
         return;
     auto& [start, end] = *markers;
 
+    // A range with no text of its own, like a caret at the start of a list item, gets no list marker text either.
+    String pendingListMarkerText = includeListMarkerText == IncludeListMarkerText::Yes ? listMarkerTextOnSameLine(start) : String();
+
     // auxiliaryTextForObject needs the most recently emitted character to avoid doubling newlines.
     char16_t lastEmittedCharacter = 0;
     auto emit = [&] (StringView text) {
         if (text.isEmpty())
             return;
+        if (!pendingListMarkerText.isEmpty()) {
+            String listMarkerText = std::exchange(pendingListMarkerText, { });
+            append(listMarkerText);
+        }
         lastEmittedCharacter = text[text.length() - 1];
         append(text);
     };
-
-    if (includeListMarkerText == IncludeListMarkerText::Yes) {
-        String listMarkerText = listMarkerTextOnSameLine(start);
-        emit(listMarkerText);
-    }
 
     // An ignored replaced element (an <img alt=""> say) contributes no character, as TextIterator and
     // auxiliaryTextForObject both have it.
     auto emitRunText = [&] (AXIsolatedObject& object, StringView text) {
         if (object.isReplacedElementForTextEmission() && object.isIgnored())
+            return;
+        if (includeARIAHiddenText == IncludeARIAHiddenText::No && object.isAXHidden())
             return;
         emit(text);
     };
@@ -636,14 +649,21 @@ unsigned AXTextMarkerRange::length(IncludeListMarkerText includeListMarkerText) 
     AX_ASSERT(!isMainThread());
 
     unsigned length = 0;
-    forEachTextPiece(includeListMarkerText, IncludeImageAltText::No, [&] (StringView piece) {
+    forEachTextPiece(includeListMarkerText, IncludeImageAltText::No, IncludeARIAHiddenText::Yes, [&](StringView piece) {
         length += piece.length();
     });
     return length;
 }
 #endif // ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 
-String AXTextMarkerRange::toString(IncludeListMarkerText includeListMarkerText, IncludeImageAltText includeImageAltText) const
+static bool isInARIAHiddenSubtree(Node& node)
+{
+    CheckedPtr cache = protect(node.document())->existingAXObjectCache();
+    RefPtr object = cache ? cache->getOrCreate(node) : nullptr;
+    return object && object->isAXHidden();
+}
+
+String AXTextMarkerRange::toString(IncludeListMarkerText includeListMarkerText, IncludeImageAltText includeImageAltText, IncludeARIAHiddenText includeARIAHiddenText) const
 {
 #if !ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     UNUSED_PARAM(includeListMarkerText);
@@ -652,7 +672,7 @@ String AXTextMarkerRange::toString(IncludeListMarkerText includeListMarkerText, 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     if (!isMainThread()) {
         StringBuilder result;
-        forEachTextPiece(includeListMarkerText, includeImageAltText, [&] (StringView piece) {
+        forEachTextPiece(includeListMarkerText, includeImageAltText, includeARIAHiddenText, [&](StringView piece) {
             result.append(piece);
         });
         return result.toString();
@@ -676,6 +696,8 @@ String AXTextMarkerRange::toString(IncludeListMarkerText includeListMarkerText, 
         RefPtr node = it.node();
         // non-zero length means textual node, zero length means replaced node (AKA "attachments" in AX)
         if (it.text().length()) {
+            if (includeARIAHiddenText == IncludeARIAHiddenText::No && node && isInARIAHiddenSubtree(*node))
+                continue;
             // If this is in a list item, we need to add the text for the list marker
             // because an outside list marker box does not have a Node equivalent and thus does not appear
             // when iterating text.
@@ -688,7 +710,7 @@ String AXTextMarkerRange::toString(IncludeListMarkerText includeListMarkerText, 
                 builder.append(objectReplacementCharacter);
         }
     }
-    return builder.toString().isolatedCopy();
+    return builder.toString();
 }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1054,7 +1076,7 @@ bool AXTextMarker::atLineBoundaryForDirection(AXDirection direction, const AXTex
     RefPtr nextObjectWithRuns = findObjectWithRuns(*isolatedObject(), direction);
     // If the next object is a line break, it will often have the same line index as the previous static text
     // (even though it is a newline). In this case, advance one object to check the next line index.
-    if (nextObjectWithRuns && nextObjectWithRuns->isLineBreak())
+    if (nextObjectWithRuns && isLineBreakElement(*nextObjectWithRuns))
         nextObjectWithRuns = findObjectWithRuns(*nextObjectWithRuns, direction);
 
     auto* nextRuns = nextObjectWithRuns ? nextObjectWithRuns->textRuns() : nullptr;
@@ -1471,7 +1493,7 @@ AXTextMarker AXTextMarker::findMarker(AXDirection direction, CoalesceObjectBreak
     }
 
     // If the BR isn't in an editable ancestor, we shouldn't be including it (in most cases of findMarker).
-    bool shouldSkipBR = ignoreBRs == IgnoreBRs::Yes && object && object->role() == AccessibilityRole::LineBreak && !object->editableAncestor();
+    bool shouldSkipBR = ignoreBRs == IgnoreBRs::Yes && object && isLineBreakElement(*object) && !object->editableAncestor();
     bool isWithinRunBounds = ((direction == AXDirection::Next && offset() < runs->totalLength()) || (direction == AXDirection::Previous && offset()));
     if (!shouldSkipBR && isWithinRunBounds) {
         if (runs->containsOnlyASCII || forceSingleOffsetMovement == ForceSingleOffsetMovement::Yes) {
@@ -1480,7 +1502,7 @@ AXTextMarker AXTextMarker::findMarker(AXDirection direction, CoalesceObjectBreak
             return AXTextMarker { treeID(), objectID(), direction == AXDirection::Next ? offset() + 1 : offset() - 1 };
         }
 
-        CachedTextBreakIterator iterator(runs->toStringView(), { }, TextBreakIterator::CaretMode { }, nullAtom());
+        CachedTextBreakIterator iterator(runs->toStringView(), { }, TextBreakIterator::CaretMode { }, nullptr);
         unsigned newOffset = direction == AXDirection::Next ? iterator.following(offset()).value_or(offset() + 1) : iterator.preceding(offset()).value_or(offset() - 1);
         return AXTextMarker { treeID(), objectID(), newOffset };
     }
@@ -1615,12 +1637,12 @@ AXTextMarker AXTextMarker::findLine(AXDirection direction, AXTextUnitBoundary bo
             // Stop before a line break ending the line being measured: one the caller didn't ask for,
             // or a collapsed trailing newline, which leaves the empty final line to be reported as a
             // zero-length line of its own.
-            if ((currentObject->role() == AccessibilityRole::LineBreak && includeTrailingLineBreak == IncludeTrailingLineBreak::No)
+            if ((isLineBreakElement(*currentObject) && includeTrailingLineBreak == IncludeTrailingLineBreak::No)
                 || offsetOfCollapsedTrailingNewline(*currentObject, nextRuns) == std::optional<unsigned> { 0 })
                 break;
 
             if (direction == AXDirection::Next && boundary == AXTextUnitBoundary::End
-                && currentObject->role() == AccessibilityRole::LineBreak && nextRuns
+                && isLineBreakElement(*currentObject) && nextRuns
                 && nextRuns->containingBlock != currentRuns->containingBlock) {
                 // A <br> terminates the line the content before it sits on, so it belongs to the line
                 // being measured even though its lineID (containing block + line index) differs:
@@ -1689,7 +1711,7 @@ AXTextMarker AXTextMarker::findParagraph(AXDirection direction, AXTextUnitBounda
         bool isContainingBlockBoundary = currentRuns && previousRuns && currentRuns->containingBlock != previousRuns->containingBlock;
         // Don't bother computing isEditBoundary if isContainingBlockBoundary since we only need one or the other below.
         bool isEditBoundary = !isContainingBlockBoundary && previousObject && currentObject && !!previousObject->editableAncestor() != !!currentObject->editableAncestor();
-        if (!currentObject || !currentRuns || currentObject->role() == AccessibilityRole::LineBreak || isContainingBlockBoundary || isEditBoundary)
+        if (!currentObject || !currentRuns || isLineBreakElement(*currentObject) || isContainingBlockBoundary || isEditBoundary)
             return { *previousObject, direction == AXDirection::Next ? previousRuns->totalLength() : 0, origin };
     }
     return { };
@@ -1805,7 +1827,7 @@ AXTextMarker AXTextMarker::findWordOrSentence(AXDirection direction, bool findWo
             }
 
             // We only stop at line breaks when finding words, as for sentences, the text break iterator needs to find the next sentence boundary, which isn't necessarily at a break.
-            bool shouldStopAtLineBreaks = findWord && currentObject->role() == AccessibilityRole::LineBreak && !currentObject->editableAncestor();
+            bool shouldStopAtLineBreaks = findWord && isLineBreakElement(*currentObject) && !currentObject->editableAncestor();
 
             // Also stop when we hit the border of an editable object.
             if (shouldStopAtLineBreaks || lastObjectIsEditable != !!currentObject->editableAncestor())
@@ -1836,7 +1858,7 @@ AXTextMarker AXTextMarker::previousParagraphStart() const
     // Like previousParagraphStartCharacterOffset, advance one if the object is a line break.
     RefPtr currentObject = isolatedObject();
     if (RefPtr adjacentObject = adjacentMarker.isolatedObject(); currentObject && adjacentObject) {
-        if (currentObject->role() != AccessibilityRole::LineBreak && adjacentObject->role() == AccessibilityRole::LineBreak)
+        if (!isLineBreakElement(*currentObject) && isLineBreakElement(*adjacentObject))
             adjacentMarker = adjacentMarker.findMarker(AXDirection::Previous, CoalesceObjectBreaks::No, IgnoreBRs::No);
     }
 
@@ -1850,7 +1872,7 @@ AXTextMarker AXTextMarker::nextParagraphEnd() const
     // Like nextParagraphEndCharacterOffset, advance one if the object is a line break.
     RefPtr currentObject = isolatedObject();
     if (RefPtr adjacentObject = adjacentMarker.isolatedObject(); currentObject && adjacentObject) {
-        if (currentObject->role() != AccessibilityRole::LineBreak && adjacentObject->role() == AccessibilityRole::LineBreak)
+        if (!isLineBreakElement(*currentObject) && isLineBreakElement(*adjacentObject))
             adjacentMarker = adjacentMarker.findMarker(AXDirection::Next, CoalesceObjectBreaks::No, IgnoreBRs::No);
     }
 
@@ -2109,6 +2131,10 @@ RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection
     // rendering its value) would emit text TextIterator never emits, so document text walks stop at
     // that boundary. Traversals within a shadow tree are unaffected.
     auto canDescendFrom = [&] (const AXCoreObject& object, const AXCoreObject& child) {
+        // An element with role="img" has presentational children, so it's a single stop in the text, represented by
+        // its object replacement character. The text inside native images (e.g. from an image overlay) is still emitted.
+        if (object.isImage() && object.isReplacedElementForTextEmission() && !object.hasElementName(ElementName::HTML_img))
+            return false;
         if (enterUserAgentShadowContent == EnterUserAgentShadowContent::Yes)
             return true;
         return !child.isInUserAgentShadowTree() || object.isInUserAgentShadowTree();
@@ -2125,7 +2151,7 @@ RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection
                     //
                     // We also don't want to descend into non-image replaced elements (e.g. <audio>), which can have user-agent shadow tree markup.
                     // This matches TextIterator behavior, and prevents us from emitting incorrect text.
-                    if (canDescendFrom(object, children[0].get()))
+                    if (canDescendFrom(object, protect(children[0]).get()))
                         return downcast<AXIsolatedObject>(children[0].ptr());
                 }
             }
@@ -2165,7 +2191,7 @@ RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection
                 return nullptr;
 
             const auto& children = sibling->childrenIncludingIgnored(/* updateChildrenIfNeeded */ true);
-            if (children.size() && canDescendFrom(*sibling, children.last().get()))
+            if (children.size() && canDescendFrom(*sibling, protect(children.last()).get()))
                 return downcast<AXIsolatedObject>(sibling->deepestLastChildIncludingIgnored(/* updateChildrenIfNeeded */ true));
             return downcast<AXIsolatedObject>(WTF::move(sibling));
         }

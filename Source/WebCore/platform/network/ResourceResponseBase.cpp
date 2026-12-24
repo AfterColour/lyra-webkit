@@ -33,10 +33,12 @@
 #include "HTTPParsers.h"
 #include "HTTPStatusCodes.h"
 #include "IPAddressSpace.h"
+#include "MIMEType.h"
 #include "MIMETypeRegistry.h"
 #include "ParsedContentRange.h"
 #include "ResourceResponse.h"
 #include "WebCorePersistentCoders.h"
+#include <wtf/CrossThreadCopier.h>
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -54,8 +56,8 @@ bool isScriptAllowedByNosniff(const ResourceResponse& response)
 {
     if (!response.isNosniff())
         return true;
-    String mimeType = extractMIMETypeFromMediaType(response.httpHeaderField(HTTPHeaderName::ContentType));
-    return MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType);
+    auto mimeType = extractMIMEType(response.httpHeaderFields());
+    return mimeType && MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType->essence());
 }
 
 ResourceResponseBase::ResourceResponseBase() = default;
@@ -86,6 +88,7 @@ ResourceResponseBase::ResourceResponseBase(std::optional<ResourceResponseData>&&
     , m_usedLegacyTLS(data ? data->usedLegacyTLS : UsedLegacyTLS::No)
     , m_wasPrivateRelayed(data ? data->wasPrivateRelayed : WasPrivateRelayed::No)
     , m_proxyName(data ? WTF::move(data->proxyName) : String { })
+    , m_resolvedCNAMEChain(data ? WTF::move(data->resolvedCNAMEChain) : Vector<String> { })
     , m_isRedirected(data ? data->isRedirected : false)
     , m_isRangeRequested(data ? data->isRangeRequested : false)
     , m_requestIncludesCredentials(data ? data->requestIncludesCredentials : IncludesCredentials::Yes)
@@ -100,57 +103,56 @@ ResourceResponseBase::ResourceResponseBase(std::optional<ResourceResponseData>&&
 ResourceResponseData ResourceResponseData::isolatedCopy() const
 {
     ResourceResponseData result;
-    result.url = url.isolatedCopy();
-    result.mimeType = mimeType.isolatedCopy();
+    result.url = url;
+    result.mimeType = mimeType;
     result.expectedContentLength = expectedContentLength;
-    result.textEncodingName = textEncodingName.isolatedCopy();
+    result.textEncodingName = textEncodingName;
     result.httpStatusCode = httpStatusCode;
-    result.httpStatusText = httpStatusText.isolatedCopy();
-    result.httpVersion = httpVersion.isolatedCopy();
-    result.httpHeaderFields = httpHeaderFields.isolatedCopy();
-    if (networkLoadMetrics)
-        result.networkLoadMetrics = networkLoadMetrics->isolatedCopy();
+    result.httpStatusText = httpStatusText;
+    result.httpVersion = httpVersion;
+    result.httpHeaderFields = httpHeaderFields;
+    result.networkLoadMetrics = networkLoadMetrics;
     result.source = source;
     result.type = type;
     result.tainting = tainting;
     result.isRedirected = isRedirected;
     result.usedLegacyTLS = usedLegacyTLS;
     result.wasPrivateRelayed = wasPrivateRelayed;
-    result.proxyName = proxyName.isolatedCopy();
+    result.proxyName = proxyName;
     result.isRangeRequested = isRangeRequested;
-    if (certificateInfo)
-        result.certificateInfo = certificateInfo->isolatedCopy();
+    result.certificateInfo = certificateInfo;
     result.ipAddressSpace = ipAddressSpace;
     result.requestIncludesCredentials = requestIncludesCredentials;
+    result.resolvedCNAMEChain = resolvedCNAMEChain;
     return result;
 }
 
 ResourceResponseData ResourceResponseBase::crossThreadData() const
 {
     CrossThreadData data;
-    data.url = url().isolatedCopy();
-    data.mimeType = mimeType().isolatedCopy();
+    data.url = url();
+    data.mimeType = mimeType();
     data.expectedContentLength = expectedContentLength();
-    data.textEncodingName = textEncodingName().isolatedCopy();
+    data.textEncodingName = textEncodingName();
     data.httpStatusCode = httpStatusCode();
-    data.httpStatusText = httpStatusText().isolatedCopy();
-    data.httpVersion = httpVersion().isolatedCopy();
+    data.httpStatusText = httpStatusText();
+    data.httpVersion = httpVersion();
 
-    data.httpHeaderFields = httpHeaderFields().isolatedCopy();
+    data.httpHeaderFields = httpHeaderFields();
     if (m_networkLoadMetrics)
-        data.networkLoadMetrics = m_networkLoadMetrics->isolatedCopy();
+        data.networkLoadMetrics = *m_networkLoadMetrics;
     data.source = m_source;
     data.type = m_type;
     data.tainting = m_tainting;
     data.isRedirected = m_isRedirected;
     data.usedLegacyTLS = m_usedLegacyTLS;
     data.wasPrivateRelayed = m_wasPrivateRelayed;
-    data.proxyName = m_proxyName.isolatedCopy();
+    data.proxyName = m_proxyName;
     data.isRangeRequested = m_isRangeRequested;
-    if (m_certificateInfo)
-        data.certificateInfo = m_certificateInfo->isolatedCopy();
+    data.certificateInfo = m_certificateInfo;
     data.ipAddressSpace = m_ipAddressSpace;
     data.requestIncludesCredentials = m_requestIncludesCredentials;
+    data.resolvedCNAMEChain = m_resolvedCNAMEChain;
 
     return data;
 }
@@ -184,6 +186,7 @@ ResourceResponse ResourceResponseBase::fromCrossThreadData(CrossThreadData&& dat
     response.m_certificateInfo = WTF::move(data.certificateInfo);
     response.m_ipAddressSpace = data.ipAddressSpace;
     response.m_requestIncludesCredentials = data.requestIncludesCredentials;
+    response.m_resolvedCNAMEChain = WTF::move(data.resolvedCNAMEChain);
     return response;
 }
 
@@ -943,7 +946,8 @@ std::optional<ResourceResponseData> ResourceResponseBase::getResponseData() cons
         m_isRangeRequested,
         std::optional<CertificateInfo> { m_certificateInfo },
         m_ipAddressSpace,
-        m_requestIncludesCredentials
+        m_requestIncludesCredentials,
+        Vector<String> { m_resolvedCNAMEChain }
     } };
 }
 
@@ -1086,7 +1090,8 @@ std::optional<WebCore::ResourceResponseData> Coder<WebCore::ResourceResponseData
         flags.contains(PersistedResponseFlag::IsRangeRequested),
         WTF::move(*certificateInfo),
         *ipAddressSpace,
-        flags.contains(PersistedResponseFlag::RequestIncludesCredentials) ? WebCore::IncludesCredentials::Yes : WebCore::IncludesCredentials::No
+        flags.contains(PersistedResponseFlag::RequestIncludesCredentials) ? WebCore::IncludesCredentials::Yes : WebCore::IncludesCredentials::No,
+        { }
     };
 }
 

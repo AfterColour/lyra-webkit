@@ -229,6 +229,7 @@ MediaSource::~MediaSource()
 #endif
 
     m_detachable = false;
+    m_isBeingDestroyed = true;
 
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     if (!isMainThread()) {
@@ -264,8 +265,9 @@ void MediaSource::didLogMessage(const WTFLogChannel&, WTFLogLevel, std::optional
 
 #endif
 
-void MediaSource::setPrivate(RefPtr<MediaSourcePrivate>&& mediaSourcePrivate)
+void MediaSource::setPrivate(RefPtr<MediaSourcePrivate>&& mediaSourcePrivateMoveIn)
 {
+    RefPtr mediaSourcePrivate = WTF::move(mediaSourcePrivateMoveIn);
     m_client->setMediaSourcePrivate(mediaSourcePrivate.get());
     m_private = WTF::move(mediaSourcePrivate);
 }
@@ -1016,7 +1018,7 @@ bool MediaSource::isTypeSupported(ScriptExecutionContext& context, const String&
         return *cached;
 
     MediaPlayer::SupportsType supported;
-    callOnMainThreadAndWait([&supported, parameters = crossThreadCopy(parameters)] {
+    callOnMainThreadAndWait([&supported, parameters] {
         supported = MediaPlayer::supportsType(parameters);
     });
 
@@ -1236,7 +1238,7 @@ void MediaSource::onReadyStateChange(ReadyState oldState, ReadyState newState)
         // We need to force the recalculation of the buffered range as its value depends
         // on the readyState.
         // https://w3c.github.io/media-source/#htmlmediaelement-extensions-buffered
-        for (auto& sourceBuffer : m_sourceBuffers.get())
+        for (Ref sourceBuffer : m_sourceBuffers.get())
             sourceBuffer->setMediaSourceEnded(true);
     }
     if (newState == ReadyState::Ended || (newState == ReadyState::Open && oldState == ReadyState::Ended))
@@ -1299,6 +1301,9 @@ ExceptionOr<Ref<SourceBufferPrivate>> MediaSource::createSourceBufferPrivate(con
 
 void MediaSource::scheduleEvent(const AtomString& eventName)
 {
+    if (m_isBeingDestroyed)
+        return;
+
     DEBUG_LOG(LOGIDENTIFIER, "scheduling '", eventName, "'");
 
     queueTaskToDispatchEvent(*this, TaskSource::MediaElement, Event::create(eventName, Event::CanBubble::No, Event::IsCancelable::No));

@@ -138,6 +138,7 @@
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/TopExceptionScope.h>
 #include <pal/crypto/CryptoDigest.h>
+#include <wtf/Borrow.h>
 #include <wtf/Function.h>
 #include <wtf/Stopwatch.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -287,12 +288,12 @@ void InspectorDOMAgent::willDestroyFrontendAndBackend(Inspector::DisconnectReaso
     reset();
 }
 
-Vector<Document*> InspectorDOMAgent::documents()
+Vector<Ref<Document>> InspectorDOMAgent::documents()
 {
     if (!m_document)
         return { };
 
-    Vector<Document*> result;
+    Vector<Ref<Document>> result;
     for (RefPtr<Frame> frame = protect(m_document)->frame(); frame; frame = frame->tree().traverseNext()) {
         RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
         if (!localFrame)
@@ -300,7 +301,7 @@ Vector<Document*> InspectorDOMAgent::documents()
         RefPtr document = localFrame->document();
         if (!document)
             continue;
-        result.append(document.get());
+        result.append(document.releaseNonNull());
     }
     return result;
 }
@@ -491,7 +492,7 @@ Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::Node>> Inspecto
     reset();
     m_document = document;
 
-    auto root = buildObjectForNode(m_document.get(), 2);
+    auto root = buildObjectForNode(protect(m_document).get(), 2);
 
     if (m_nodeToFocus)
         focusNode();
@@ -631,7 +632,7 @@ Inspector::CommandResult<Ref<JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>>> I
 
     auto assignedNodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
     if (const auto* weakAssignedNodes = slotElement->assignedNodes()) {
-        for (const auto& weakAssignedNode : *weakAssignedNodes) {
+        for (const auto& weakAssignedNode : borrow(*weakAssignedNodes)) {
             if (RefPtr assignedNode = weakAssignedNode.get()) {
                 auto assignedNodeId = pushNodePathToFrontend(errorString, assignedNode.get());
                 if (!assignedNodeId)
@@ -989,7 +990,7 @@ Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<String>>> InspectorDOMAgent
     auto list = JSON::ArrayOf<String>::create();
 
     for (auto& event : eventNames().allEventNames())
-        list->addItem(event);
+        list->addItem(event.impl());
 
     return list;
 }
@@ -1030,11 +1031,12 @@ Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::DOM::E
     };
 
     Vector<EventListenerInfo> eventInformation;
+    Borrow borrowedAncestors { ancestors };
     for (size_t i = ancestors.size(); i; --i) {
-        auto& ancestor = ancestors[i - 1];
+        auto& ancestor = borrowedAncestors[i - 1];
         for (auto& eventType : ancestor->eventTypes()) {
             EventListenerVector filteredListeners;
-            for (auto& listener : ancestor->eventListeners(eventType)) {
+            for (auto& listener : borrow(ancestor->eventListeners(eventType))) {
                 if (listener->callback().type() == EventListener::JSEventListenerType)
                     filteredListeners.append(listener);
             }
@@ -1074,7 +1076,7 @@ Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::DOM::E
 
     // Get Capturing Listeners (in this order)
     size_t eventInformationLength = eventInformation.size();
-    for (auto& info : eventInformation) {
+    for (auto& info : borrow(eventInformation)) {
         for (auto& listener : info.eventListeners) {
             if (listener->useCapture())
                 addListener(listener, info);
@@ -1082,8 +1084,9 @@ Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::DOM::E
     }
 
     // Get Bubbling Listeners (reverse order)
+    Borrow borrowedEventInformation { eventInformation };
     for (size_t i = eventInformationLength; i; --i) {
-        const EventListenerInfo& info = eventInformation[i - 1];
+        const EventListenerInfo& info = borrowedEventInformation[i - 1];
         for (auto& listener : info.eventListeners) {
             if (!listener->useCapture())
                 addListener(listener, info);
@@ -1150,8 +1153,9 @@ Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::AccessibilityPr
     return buildObjectForAccessibilityProperties(*node);
 }
 
-Inspector::Protocol::ErrorStringOr<std::tuple<String /* searchId */, int /* resultCount */>> InspectorDOMAgent::performSearch(const String& query, RefPtr<JSON::Array>&& nodeIds, std::optional<bool>&& caseSensitive)
+Inspector::Protocol::ErrorStringOr<std::tuple<String /* searchId */, int /* resultCount */>> InspectorDOMAgent::performSearch(const String& query, RefPtr<JSON::Array>&& nodeIdsMoveIn, std::optional<bool>&& caseSensitive)
 {
+    const RefPtr nodeIds = WTF::move(nodeIdsMoveIn);
     Inspector::Protocol::ErrorString errorString;
 
     // FIXME: <https://webkit.org/b/316549> Search works with node granularity - number of matches within node is not calculated.
@@ -1172,7 +1176,7 @@ Inspector::Protocol::ErrorStringOr<std::tuple<String /* searchId */, int /* resu
     } else {
         // There's no need to iterate the frames tree because
         // the search helper will go inside the frame owner elements.
-        finder.performSearch(m_document.get());
+        finder.performSearch(protect(m_document).get());
     }
 
     auto searchId = generateInspectorObjectIdentifierString();
@@ -1196,7 +1200,7 @@ Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::DOM::N
 
     auto nodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
     for (int i = fromIndex; i < toIndex; ++i)
-        nodeIds->addItem(pushNodePathToFrontend((it->value)[i].get()));
+        nodeIds->addItem(pushNodePathToFrontend(protect((it->value)[i]).get()));
     return nodeIds;
 }
 
@@ -1448,16 +1452,27 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightSelector(co
     if (!document)
         return makeUnexpected("Missing document of frame for given frameId"_s);
 
-    auto selectorList = CSSSelectorParser::parseSelectorList(selectorString, CSSParserContext(*document));
-    if (!selectorList)
+    auto nodes { nodesMatchingSelectorForHighlight(*document, selectorString) };
+    if (!nodes)
         return { };
 
-    SelectorChecker selectorChecker(*document);
+    protect(overlay())->highlightNodeList(StaticNodeList::create(WTF::move(*nodes)), *highlightConfig, WTF::move(gridOverlayConfig), WTF::move(flexOverlayConfig), showRulers && *showRulers);
+
+    return { };
+}
+
+std::optional<Vector<Ref<Node>>> InspectorDOMAgent::nodesMatchingSelectorForHighlight(Document& document, const String& selectorString)
+{
+    auto selectorList = CSSSelectorParser::parseSelectorList(selectorString, CSSParserContext(document));
+    if (!selectorList)
+        return std::nullopt;
+
+    SelectorChecker selectorChecker(document);
 
     Vector<Ref<Node>> nodeList;
     HashSet<Ref<Node>> seenNodes;
 
-    for (Ref descendant : composedTreeDescendants(*document)) {
+    for (Ref descendant : composedTreeDescendants(document)) {
         RefPtr descendantElement = dynamicDowncast<Element>(descendant);
         if (!descendantElement)
             continue;
@@ -1505,9 +1520,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightSelector(co
         }
     }
 
-    protect(overlay())->highlightNodeList(StaticNodeList::create(WTF::move(nodeList)), *highlightConfig, WTF::move(gridOverlayConfig), WTF::move(flexOverlayConfig), showRulers && *showRulers);
-
-    return { };
+    return nodeList;
 }
 
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNode(std::optional<Inspector::Protocol::DOM::NodeId>&& nodeId, const Inspector::Protocol::Runtime::RemoteObjectId& objectId, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
@@ -1545,8 +1558,9 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNode(std::o
     return { };
 }
 
-Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNodeList(Ref<JSON::Array>&& nodeIds, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
+Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNodeList(Ref<JSON::Array>&& nodeIdsMoveIn, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
 {
+    const Ref nodeIds = WTF::move(nodeIdsMoveIn);
     Inspector::Protocol::ErrorString errorString;
 
     Vector<Ref<Node>> nodes;
@@ -1764,6 +1778,16 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::setInspectedNode(Ins
     return { };
 }
 
+Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::clearInspectedNode()
+{
+    m_inspectedNode = nullptr;
+
+    if (RefPtr commandLineAPIHost = downcast<WebInjectedScriptManager>(m_injectedScriptManager).commandLineAPIHost())
+        commandLineAPIHost->clearInspectedObject();
+
+    return { };
+}
+
 Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::Runtime::RemoteObject>> InspectorDOMAgent::resolveNode(Inspector::Protocol::DOM::NodeId nodeId, const String& objectGroup)
 {
     Inspector::Protocol::ErrorString errorString;
@@ -1884,7 +1908,7 @@ static String computeContentSecurityPolicySHA256Hash(const Element& element)
     const PAL::TextEncoding& encodingToUse = documentEncoding.isValid() ? documentEncoding : PAL::UTF8Encoding();
     auto content = encodingToUse.encode(TextNodeTraversal::contentsAsString(element), PAL::UnencodableHandling::Entities);
     auto cryptoDigest = PAL::Crypto::CryptoDigest::create(PAL::Crypto::CryptoDigest::Algorithm::SHA_256);
-    cryptoDigest->addBytes(content.span());
+    cryptoDigest->addBytes(borrow(content)->span());
     auto digest = cryptoDigest->computeHash();
     return makeString("sha256-"_s, base64Encoded(digest));
 }
@@ -2003,8 +2027,8 @@ Ref<JSON::ArrayOf<String>> InspectorDOMAgent::buildArrayForElementAttributes(Ele
         return attributesValue;
     for (auto& attribute : element->attributes()) {
         // Add attribute pair
-        attributesValue->addItem(attribute.name().toString());
-        attributesValue->addItem(attribute.value());
+        attributesValue->addItem(attribute.name().toString().releaseImpl());
+        attributesValue->addItem(attribute.value().impl());
     }
     return attributesValue;
 }
@@ -2149,7 +2173,7 @@ void InspectorDOMAgent::processAccessibilityChildren(AXCoreObject& axObject, JSO
     if (!children.size())
         return;
 
-    for (const auto& childObject : children) {
+    for (const auto& childObject : borrow(children)) {
         if (RefPtr childNode = childObject->node())
             childNodeIds.addItem(pushNodePathToFrontend(childNode.get()));
         else
@@ -2243,7 +2267,7 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildO
             auto controlledElements = axObject->elementsFromAttribute(aria_controlsAttr);
             if (controlledElements.size()) {
                 controlledNodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
-                for (auto& controlledElement : controlledElements) {
+                for (auto& controlledElement : borrow(controlledElements)) {
                     if (auto controlledElementId = pushNodePathToFrontend(controlledElement.ptr()))
                         controlledNodeIds->addItem(controlledElementId);
                 }
@@ -2283,7 +2307,7 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildO
             auto flowedElements = axObject->elementsFromAttribute(aria_flowtoAttr);
             if (flowedElements.size()) {
                 flowedNodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
-                for (auto& flowedElement : flowedElements) {
+                for (auto& flowedElement : borrow(flowedElements)) {
                     if (auto flowedElementId = pushNodePathToFrontend(flowedElement.ptr()))
                         flowedNodeIds->addItem(flowedElementId);
                 }
@@ -2328,16 +2352,16 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildO
                     // @aria-relevant="all" is exposed as ["additions","removals","text"], in order.
                     // This order is controlled in WebCore and expected in WebInspectorUI.
                     if (values.contains("all"_s)) {
-                        liveRegionRelevant->addItem(ariaRelevantAdditions);
-                        liveRegionRelevant->addItem(ariaRelevantRemovals);
-                        liveRegionRelevant->addItem(ariaRelevantText);
+                        liveRegionRelevant->addItem(ariaRelevantAdditions.impl());
+                        liveRegionRelevant->addItem(ariaRelevantRemovals.impl());
+                        liveRegionRelevant->addItem(ariaRelevantText.impl());
                     } else {
                         if (values.contains(AtomString { ariaRelevantAdditions }))
-                            liveRegionRelevant->addItem(ariaRelevantAdditions);
+                            liveRegionRelevant->addItem(ariaRelevantAdditions.impl());
                         if (values.contains(AtomString { ariaRelevantRemovals }))
-                            liveRegionRelevant->addItem(ariaRelevantRemovals);
+                            liveRegionRelevant->addItem(ariaRelevantRemovals.impl());
                         if (values.contains(AtomString { ariaRelevantText }))
-                            liveRegionRelevant->addItem(ariaRelevantText);
+                            liveRegionRelevant->addItem(ariaRelevantText.impl());
                     }
                 }
 
@@ -2355,7 +2379,7 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildO
                 auto ownedElements = axObject->elementsFromAttribute(aria_ownsAttr);
                 if (ownedElements.size()) {
                     ownedNodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
-                    for (auto& ownedElement : ownedElements) {
+                    for (auto& ownedElement : borrow(ownedElements)) {
                         if (auto ownedElementId = pushNodePathToFrontend(ownedElement.ptr()))
                             ownedNodeIds->addItem(ownedElementId);
                     }
@@ -2382,7 +2406,7 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildO
             auto selectedChildren = axObject->selectedChildren();
             if (selectedChildren.size()) {
                 selectedChildNodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
-                for (auto& selectedChildObject : selectedChildren) {
+                for (auto& selectedChildObject : borrow(selectedChildren)) {
                     if (RefPtr selectedChildNode = selectedChildObject->node()) {
                         if (auto selectedChildNodeId = pushNodePathToFrontend(selectedChildNode.get()))
                             selectedChildNodeIds->addItem(selectedChildNodeId);
@@ -2737,7 +2761,7 @@ void InspectorDOMAgent::styleAttributeInvalidated(const Vector<Element*>& elemen
 {
     auto nodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
     Ref agents = m_instrumentingAgents.get();
-    for (auto& element : elements) {
+    for (auto& element : borrow(elements)) {
         auto id = boundNodeId(element);
         if (!id)
             continue;
@@ -2875,7 +2899,7 @@ void InspectorDOMAgent::willRemoveEventListener(EventTarget& target, const AtomS
         return;
 
     bool listenerExists = false;
-    for (auto& item : node->eventListeners(eventType)) {
+    for (auto& item : borrow(node->eventListeners(eventType))) {
         if (item->callback() == listener && item->useCapture() == capture) {
             listenerExists = true;
             break;
@@ -2993,11 +3017,11 @@ RefPtr<Node> InspectorDOMAgent::nodeForPath(const String& path)
 
 Node* InspectorDOMAgent::nodeForObjectId(const Inspector::Protocol::Runtime::RemoteObjectId& objectId)
 {
-    auto injectedScript = m_injectedScriptManager->injectedScriptForObjectId(objectId);
+    auto injectedScript = m_injectedScriptManager->injectedScriptForObjectId(objectId.impl());
     if (injectedScript.hasNoValue())
         return nullptr;
 
-    return scriptValueAsNode(injectedScript.findObjectById(objectId));
+    return scriptValueAsNode(injectedScript.findObjectById(objectId.impl()));
 }
 
 Inspector::Protocol::ErrorStringOr<Inspector::Protocol::DOM::NodeId> InspectorDOMAgent::pushNodeByPathToFrontend(const String& path)
@@ -3027,7 +3051,7 @@ RefPtr<Inspector::Protocol::Runtime::RemoteObject> InspectorDOMAgent::resolveNod
     if (injectedScript.hasNoValue())
         return nullptr;
 
-    return injectedScript.wrapObject(nodeAsScriptValue(globalObject, node), objectGroup);
+    return injectedScript.wrapObject(nodeAsScriptValue(globalObject, node), objectGroup.impl());
 }
 
 Node* InspectorDOMAgent::scriptValueAsNode(JSC::JSValue value)

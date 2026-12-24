@@ -28,6 +28,7 @@
 #include "ExplicitGridTrackSizes.h"
 #include "GridContainerBaselines.h"
 #include "GridTypeAliases.h"
+#include "LogicalGridItem.h"
 #include "TrackPositions.h"
 #include <WebCore/LayoutIntegrationUtils.h>
 #include <WebCore/LayoutState.h>
@@ -44,6 +45,7 @@ class PlacedGridItem;
 class UnplacedGridItem;
 
 struct AutoRepeatConstraint;
+struct AxisConstraint;
 struct GridAreaLines;
 struct GridLayoutConstraints;
 
@@ -99,11 +101,10 @@ struct GridDefinition {
 };
 
 // Static classification of how much grid-sizing work is required to compute
-// the grid's intrinsic widths. Set once per GridFormattingContext before
-// either the min-content or max-content scenario runs.
+// the grid's intrinsic widths.
 enum class IntrinsicWidthSizingPath : uint8_t {
-    ColumnsOnly, // No item's inline contribution depends on the item's own block size.
-    NeedsFullSizing, // At least one item's inline contribution depends on the item's own block size.
+    ColumnsOnly,
+    NeedsFullSizing,
 };
 
 class GridFormattingContext {
@@ -112,19 +113,20 @@ public:
 
     GridFormattingContext(const ElementBox& gridBox, LayoutState&);
 
-    GridLayoutResult layout(GridLayoutConstraints);
+    GridLayoutResult layout(const LogicalGridItems&, GridLayoutConstraints);
+
+    static LayoutUnit usedAutoBlockContentSize(LayoutUnit blockContentSize, const AxisConstraint& blockAxisConstraint);
 
     struct IntrinsicWidths {
         LayoutUnit minimum;
         LayoutUnit maximum;
     };
 
-    IntrinsicWidths computeIntrinsicWidths(const AutoRepeatConstraint& inlineAxisAutoRepeatConstraint, const AutoRepeatConstraint& blockAxisAutoRepeatConstraint);
-    IntrinsicWidthSizingPath intrinsicWidthSizingPath() const { return m_intrinsicWidthSizingPath; }
+    IntrinsicWidths computeIntrinsicWidths(const LogicalGridItems&, const AutoRepeatConstraint& inlineAxisAutoRepeatConstraint, const AutoRepeatConstraint& blockAxisAutoRepeatConstraint);
 
-    PlacedGridItems constructPlacedGridItems(const GridAreas&) const;
+    PlacedGridItems constructPlacedGridItems(const LogicalGridItems&, const GridAreas&) const;
 
-    const ElementBox& root() const { return m_gridBox; }
+    const ElementBox& root() const LIFETIME_BOUND { return m_gridBox; }
 
     const IntegrationUtils& integrationUtils() const LIFETIME_BOUND { return m_integrationUtils; }
 
@@ -133,19 +135,16 @@ public:
     const WritingMode writingMode() const { return m_gridBox->style().writingMode(); }
 
 private:
-    IntrinsicWidthSizingPath classifyIntrinsicWidthSizingPath() const;
+    IntrinsicWidthSizingPath classifyIntrinsicWidthSizingPath(const LogicalGridItems&) const;
 
     const LayoutState& layoutState() const LIFETIME_BOUND { return m_globalLayoutState; }
     BoxGeometry& geometryForGridItem(const ElementBox&) LIFETIME_BOUND;
     void setGridItemGeometries(const GridItemRects&);
     GridContainerBaselines computeGridContainerBaselines(const PlacedGridItems&, const GridItemRects&) const;
 
-    const Style::ComputedStyle& gridContainerStyle() const LIFETIME_BOUND { return m_gridBox->style(); }
-
     const CheckedRef<const ElementBox> m_gridBox;
     const CheckedRef<LayoutState> m_globalLayoutState;
     const IntegrationUtils m_integrationUtils;
-    const IntrinsicWidthSizingPath m_intrinsicWidthSizingPath;
 };
 
 } // namespace WebCore::Layout

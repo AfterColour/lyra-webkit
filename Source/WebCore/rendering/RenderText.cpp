@@ -56,6 +56,7 @@
 #include "SVGElementTypeHelpers.h"
 #include "SelectionGeometry.h"
 #include "Settings.h"
+#include "StyleChangeInvalidation.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "SurrogatePairAwareTextIterator.h"
 #include "Text.h"
@@ -63,7 +64,6 @@
 #include "TextTransform.h"
 #include "TextUtil.h"
 #include "VisiblePosition.h"
-#include "WidthIterator.h"
 #include <wtf/BitSet.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SortedArrayMap.h>
@@ -280,6 +280,9 @@ String capitalize(const String& string, const AtomString& locale)
 
 String capitalize(const String& string, char32_t previousCharacter, const AtomString& locale)
 {
+    if (string.isEmpty())
+        return string;
+
     int32_t length = string.length();
     Ref stringImpl = *string.impl();
 
@@ -363,7 +366,8 @@ static LayoutRect selectionRectForTextBox(const InlineIterator::TextBox& textBox
 
     bool isCaretCase = rangeStart == rangeEnd;
 
-    auto [clampedStart, clampedEnd] = textBox.selectableRange().clamp(rangeStart, rangeEnd);
+    auto visibleContent = textBox.visibleContent();
+    auto [clampedStart, clampedEnd] = visibleContent.selectableRange.clamp(rangeStart, rangeEnd);
 
     if (clampedStart >= clampedEnd) {
         if (isCaretCase) {
@@ -390,17 +394,18 @@ static LayoutRect selectionRectForTextBox(const InlineIterator::TextBox& textBox
 
     auto lineBox = textBox.lineBox();
     auto lineRect = lineExtent == LineExtent::Selection ? LineSelection::logicalRect(lineBox) : lineBox.contentAreaLogicalRectAdjustedForAdjacentLineBoxes();
-    auto selectionRect = LayoutRect { 0, lineRect.y(), textBox.logicalWidth(), lineRect.height() };
+    auto& textRect = visibleContent.logicalRect;
+    auto selectionRect = LayoutRect { 0, lineRect.y(), textRect.width(), lineRect.height() };
 
-    auto textRun = textBox.textRun();
+    auto& textRun = visibleContent.textRun;
     if (clampedStart || clampedEnd != textRun.length())
         textBox.fontCascade().adjustSelectionRectForText(textBox.renderer().canUseSimplifiedTextMeasuring(), textRun, selectionRect, clampedStart, clampedEnd);
 
     if (!textBox.writingMode().isLogicalLeftLineLeft())
-        selectionRect.setX(textBox.logicalWidth() - selectionRect.maxX());
-    selectionRect.move(textBox.logicalLeftIgnoringInlineDirection(), 0);
+        selectionRect.setX(textRect.width() - selectionRect.maxX());
+    selectionRect.move(textRect.x(), 0);
 
-    return snappedSelectionRect(selectionRect, textBox.logicalRightIgnoringInlineDirection(), textBox.writingMode());
+    return snappedSelectionRect(selectionRect, textRect.maxX(), textBox.writingMode());
 }
 
 static unsigned offsetForPositionInRun(const InlineIterator::TextBox& textBox, float x)
@@ -496,7 +501,7 @@ void RenderText::inheritStyleFromParent()
     auto mayHaveFirstLineStyle = parentRenderer->layoutBox().mayHaveFirstLineStyle();
     setMayHaveFirstLineStyle(mayHaveFirstLineStyle);
     // Measuring depends on the first-line font. It can change with the parent style or with a move to another parent,
-    // which doesn't send styleDidChange.
+    // which doesn't run StyleChangeInvalidation::invalidateTextAfterChange().
     if (mayHaveFirstLineStyle)
         LayoutIntegration::BoxTreeUpdater::updateSimplifiedMeasuring(*this);
 }
@@ -531,7 +536,7 @@ void RenderText::displayContentsParentStyleDidChange(const Style::ComputedStyle&
     auto diff = Style::difference(oldStyle, protect(style()));
     // Inline layout has simpler paths for text that inherits from its parent box.
     bool needsLineLayoutInvalidation = didChangeStyleSource || diff == Style::DifferenceResult::Layout;
-    if (needsLineLayoutInvalidation && LayoutIntegration::BoxTreeUpdater::isInLiveFormattingContext(*this)) {
+    if (needsLineLayoutInvalidation && LayoutIntegration::LineLayout::containing(*this)) {
         if (CheckedPtr container = LayoutIntegration::LineLayout::blockContainer(*this))
             container->invalidateLineLayout(RenderBlockFlow::InvalidationReason::ContentChange);
     }
@@ -541,14 +546,17 @@ void RenderText::displayContentsParentStyleDidChange(const Style::ComputedStyle&
     repaint();
     if (diff == Style::DifferenceResult::Overflow)
         protect(parent())->setNeedsLayoutForOverflowChange();
-    styleDidChange(diff, &oldStyle);
+    StyleChangeInvalidation::invalidateTextAfterChange(*this, diff, oldStyle);
+    // Accessibility reads the properties of display: contents text from its own style, see AccessibilityObject::style().
+    if (CheckedPtr cache = document().existingAXObjectCache())
+        cache->onStyleChange(*this, diff, &oldStyle, protect(style()));
 }
 
 void RenderText::layoutBoxContentDidChange()
 {
     // Content in a live inline formatting context changes only together with its inline items. LineLayout::updateTextContent
     // updates it, or the line layout goes away and its teardown does.
-    if (!parent() || LayoutIntegration::BoxTreeUpdater::isInLiveFormattingContext(*this)) {
+    if (!parent() || LayoutIntegration::LineLayout::containing(*this)) {
         m_layoutBoxContentNeedsUpdate = true;
         return;
     }
@@ -559,60 +567,6 @@ void RenderText::updateLayoutBoxContent()
 {
     m_layoutBoxContentNeedsUpdate = false;
     LayoutIntegration::BoxTreeUpdater::updateContent(*this);
-}
-
-void RenderText::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    // There is no need to ever schedule repaints from a style change of a text run, since
-    // we already did this for the parent of the text run.
-    // We do have to schedule layouts, though, since a style change can force us to
-    // need to relayout.
-    if (diff == Style::DifferenceResult::Layout)
-        setNeedsLayoutAndInvalidateContentLogicalWidths();
-
-    CheckedRef newStyle = style();
-    if (!oldStyle || oldStyle->fontCascade().useBackslashAsYenSymbol() != newStyle->fontCascade().useBackslashAsYenSymbol())
-        m_useBackslashAsYenSymbol = computeUseBackslashAsYenSymbol();
-
-    auto needsRenderedTextUpdateOnly = [&] {
-        if (!oldStyle)
-            return m_useBackslashAsYenSymbol || !newStyle->textTransform().isNone() || newStyle->textSecurity() != TextSecurity::None;
-        if (oldStyle->fontCascade().useBackslashAsYenSymbol() != newStyle->fontCascade().useBackslashAsYenSymbol())
-            return true;
-        if (oldStyle->textTransform() != newStyle->textTransform())
-            return true;
-        if (oldStyle->textSecurity() != newStyle->textSecurity())
-            return true;
-        return !newStyle->textTransform().isNone() && oldStyle->usedLocale() != newStyle->usedLocale();
-    };
-    if (needsRenderedTextUpdateOnly())
-        updateRenderedText();
-    else if (!oldStyle) {
-        // The box is new, so no inline items refer to its content yet.
-        updateLayoutBoxContent();
-    } else {
-        auto fontChanged = !oldStyle->fontCascadeEqual(newStyle);
-        // Measuring depends on the font and white-space collapsing, and on the first-line font, see inheritStyleFromParent(). It
-        // follows them even while live content waits for its inline items to change.
-        if (fontChanged || oldStyle->collapseWhiteSpace() != newStyle->collapseWhiteSpace())
-            LayoutIntegration::BoxTreeUpdater::updateSimplifiedMeasuring(*this);
-        // The secure text disc depends on the font.
-        if (fontChanged && newStyle->textSecurity() != TextSecurity::None)
-            layoutBoxContentDidChange();
-        auto combinedTextMayHaveChanged = oldStyle->textCombine() != newStyle->textCombine()
-            || (newStyle->textCombine() != TextCombine::None && (fontChanged || oldStyle->writingMode() != newStyle->writingMode()));
-        if (combinedTextMayHaveChanged && LayoutIntegration::BoxTreeUpdater::updateCombinedText(*this) && LayoutIntegration::BoxTreeUpdater::isInLiveFormattingContext(*this)) {
-            // Combined text is a single inline item.
-            if (CheckedPtr container = LayoutIntegration::LineLayout::blockContainer(*this))
-                container->invalidateLineLayout(RenderBlockFlow::InvalidationReason::ContentChange);
-        }
-    }
-
-    // Accessibility reads the non-inherited properties of text from the parent.
-    if (CheckedPtr cache = document().existingAXObjectCache())
-        cache->onStyleChange(*this, diff, oldStyle, protect(parent()->style()));
-
-    setHorizontalWritingMode(newStyle->writingMode().isHorizontal());
 }
 
 void RenderText::willBeDestroyed()
@@ -638,16 +592,6 @@ void RenderText::boundingRects(Vector<LayoutRect>& rects, const LayoutPoint& acc
         rect.moveBy(accumulatedOffset);
         rects.append(rect);
     }
-}
-
-Vector<IntRect> RenderText::absoluteRectsForRange(unsigned start, unsigned end, bool useSelectionHeight, bool* wasFixed) const
-{
-    OptionSet<RenderObject::BoundingRectBehavior> behavior;
-    if (useSelectionHeight)
-        behavior.add(RenderObject::BoundingRectBehavior::UseSelectionHeight);
-    return absoluteQuadsForRange(start, end, behavior, wasFixed).map([](auto& quad) {
-        return quad.enclosingBoundingBox();
-    });
 }
 
 // This function is similar in spirit to addLineBoxRects, but returns rectangles
@@ -720,16 +664,9 @@ static std::optional<IntRect> ellipsisRectForTextBox(const InlineIterator::TextB
     if (!lineBox.hasEllipsis())
         return { };
 
-    auto selectableRange = textBox.selectableRange();
-    if (!selectableRange.truncation)
-        return { };
-
-    auto ellipsisStartPosition = std::max<unsigned>(start - selectableRange.start, 0);
-    auto ellipsisEndPosition = std::min<unsigned>(end - selectableRange.start, selectableRange.length);
-    // The ellipsis should be considered to be selected if the end of
-    // the selection is past the beginning of the truncation and the
-    // beginning of the selection is before or at the beginning of the truncation.
-    if (ellipsisEndPosition < *selectableRange.truncation && ellipsisStartPosition > *selectableRange.truncation)
+    // The ellipsis stands for the hidden part of truncated text.
+    auto hiddenRange = textBox.hiddenRange();
+    if (!hiddenRange || start > hiddenRange->start + hiddenRange->length || end < hiddenRange->start)
         return { };
 
     return IntRect { lineBox.ellipsisVisualRect(InlineIterator::LineBox::AdjustedForSelection::Yes) };
@@ -803,9 +740,11 @@ static Vector<LayoutRect> characterRects(const InlineIterator::TextBox& run, uns
     }
 
     auto lineRect = run.lineBox().contentAreaLogicalRectAdjustedForAdjacentLineBoxes();
-    auto selectionRect = LayoutRect { run.logicalLeftIgnoringInlineDirection(), lineRect.y(), run.logicalWidth(), lineRect.height() };
-    return run.fontCascade().characterSelectionRectsForText(run.textRun(), selectionRect, clampedStart, clampedEnd).map([&](auto& characterRect) {
-        return snappedSelectionRect(characterRect, run.logicalRightIgnoringInlineDirection(), run.writingMode());
+    auto visibleContent = run.visibleContent();
+    auto& textRect = visibleContent.logicalRect;
+    auto selectionRect = LayoutRect { textRect.x(), lineRect.y(), textRect.width(), lineRect.height() };
+    return run.fontCascade().characterSelectionRectsForText(visibleContent.textRun, selectionRect, clampedStart, clampedEnd).map([&](auto& characterRect) {
+        return snappedSelectionRect(characterRect, textRect.maxX(), run.writingMode());
     });
 }
 
@@ -1086,26 +1025,6 @@ bool RenderText::containsOnlyCollapsibleWhitespace() const
     if (text().is8Bit())
         return WebCore::containsOnlyCollapsibleWhitespace(text().span8(), style());
     return WebCore::containsOnlyCollapsibleWhitespace(text().span16(), style());
-}
-
-// FIXME: merge this with isCSSSpace somehow
-template<typename CharacterType> NODELETE static inline bool containsOnlyPossiblyCollapsibleWhitespace(std::span<const CharacterType> characters)
-{
-    for (auto character : characters) {
-        if (!(character == '\n' || character == ' ' || character == '\t'))
-            return false;
-    }
-    return true;
-}
-
-bool RenderText::containsOnlyCSSWhitespace(unsigned from, unsigned length) const
-{
-    ASSERT(from <= text().length());
-    ASSERT(length <= text().length());
-    ASSERT(from + length <= text().length());
-    if (text().is8Bit())
-        return containsOnlyPossiblyCollapsibleWhitespace(text().span8().subspan(from, length));
-    return containsOnlyPossiblyCollapsibleWhitespace(text().span16().subspan(from, length));
 }
 
 Vector<std::pair<unsigned, unsigned>> RenderText::contentRangesBetweenOffsetsForType(DocumentMarkerType type, unsigned startOffset, unsigned endOffset) const
@@ -1402,21 +1321,20 @@ void RenderText::secureText(char16_t maskingCharacter)
 
 static void invalidateLineLayoutPathOnContentChangeIfNeeded(RenderText& renderer, std::optional<size_t> offset, size_t oldLength)
 {
-    auto* container = LayoutIntegration::LineLayout::blockContainer(renderer);
+    CheckedPtr container = LayoutIntegration::LineLayout::blockContainer(renderer);
     if (!container)
         return;
 
-    auto* inlineLayout = container->inlineLayout();
-    if (!inlineLayout)
-        return;
+    {
+        CheckedPtr inlineLayout = container->inlineLayout();
+        if (!inlineLayout)
+            return;
 
-    if (LayoutIntegration::LineLayout::shouldInvalidateLineLayoutAfterContentChange(*container, renderer, *inlineLayout)) {
-        container->invalidateLineLayout(RenderBlockFlow::InvalidationReason::ContentChange);
-        return;
+        if (!LayoutIntegration::LineLayout::shouldInvalidateLineLayoutAfterContentChange(*container, renderer, *inlineLayout) && inlineLayout->updateTextContent(renderer, offset, oldLength))
+            return;
     }
 
-    if (!inlineLayout->updateTextContent(renderer, offset, oldLength))
-        container->invalidateLineLayout(RenderBlockFlow::InvalidationReason::ContentChange);
+    container->invalidateLineLayout(RenderBlockFlow::InvalidationReason::ContentChange);
 }
 
 void RenderText::setTextInternal(const String& text, bool force)
@@ -1658,13 +1576,13 @@ int RenderText::previousOffset(int current) const
     if (m_containsOnlyASCII || text().is8Bit())
         return current - 1;
 
-    CachedTextBreakIterator iterator(text(), { }, TextBreakIterator::CaretMode { }, nullAtom());
+    CachedTextBreakIterator iterator(text(), { }, TextBreakIterator::CaretMode { }, nullptr);
     return iterator.preceding(current).value_or(current - 1);
 }
 
 int RenderText::previousOffsetForBackwardDeletion(int current) const
 {
-    CachedTextBreakIterator iterator(text(), { }, TextBreakIterator::DeleteMode { }, nullAtom());
+    CachedTextBreakIterator iterator(text(), { }, TextBreakIterator::DeleteMode { }, nullptr);
     return iterator.preceding(current).value_or(0);
 }
 
@@ -1673,7 +1591,7 @@ int RenderText::nextOffset(int current) const
     if (m_containsOnlyASCII || text().is8Bit())
         return current + 1;
 
-    CachedTextBreakIterator iterator(text(), { }, TextBreakIterator::CaretMode { }, nullAtom());
+    CachedTextBreakIterator iterator(text(), { }, TextBreakIterator::CaretMode { }, nullptr);
     return iterator.following(current).value_or(current + 1);
 }
 

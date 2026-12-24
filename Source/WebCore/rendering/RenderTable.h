@@ -54,6 +54,7 @@ class RenderTable : public RenderBlock {
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTable);
     friend class Paint::TableHitTester;
     friend class Paint::TablePainter;
+    friend class StyleChangeInvalidation;
 public:
     RenderTable(Type, Element&, UniqueRef<Style::ComputedStyle>&&);
     RenderTable(Type, Document&, UniqueRef<Style::ComputedStyle>&&);
@@ -159,6 +160,7 @@ public:
     inline LayoutUnit paddingEnd() const override;
 
     inline LayoutUnit bordersPaddingAndSpacingInRowDirection() const;
+    inline LayoutUnit borderAndPaddingLogicalWidthForContentBoxSizing() const;
 
     // Return the first column or column-group.
     NODELETE RenderTableCol* firstColumn() const;
@@ -221,7 +223,6 @@ public:
     bool foregroundIsKnownToBeOpaqueInRect(const LayoutRect&, unsigned) const override { return false; }
 
 protected:
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) final;
     void simplifiedNormalFlowLayout() final;
 
     ASCIILiteral renderName() const override { return "RenderTable"_s; }
@@ -253,7 +254,7 @@ protected:
 
     void addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions> = { }) final;
 
-    void adjustBorderBoxRectForPainting(LayoutRect&) override;
+    void adjustBorderBoxRectForPainting(LayoutRect&) const override;
 
     void recalcCollapsedBordersForPainting() const;
     void recalcSections() const;
@@ -312,6 +313,17 @@ protected:
     mutable LayoutUnit m_columnOffsetTop { -1 };
     mutable LayoutUnit m_columnOffsetHeight { -1 };
     unsigned m_recursiveSectionMovedWithPaginationLevel { 0 };
+
+private:
+    void setBorderSpacing(LayoutUnit horizontal, LayoutUnit vertical)
+    {
+        ASSERT(horizontal >= 0);
+        ASSERT(vertical >= 0);
+        m_hSpacing = horizontal;
+        m_vSpacing = vertical;
+    }
+    bool hasTableLayout() const { return !!m_tableLayout; }
+    void setTableLayout(std::unique_ptr<TableLayout>&&);
 };
 
 } // namespace WebCore

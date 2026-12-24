@@ -159,7 +159,6 @@ Ref<WebsiteDataStoreConfiguration> WebsiteDataStoreConfiguration::copy() const
     copy->m_allLoadsBlockedByDeviceManagementRestrictionsForTesting = this->m_allLoadsBlockedByDeviceManagementRestrictionsForTesting;
     copy->m_boundInterfaceIdentifier = this->m_boundInterfaceIdentifier;
     copy->m_allowsCellularAccess = this->m_allowsCellularAccess;
-    copy->m_legacyTLSEnabled = this->m_legacyTLSEnabled;
     copy->m_dataConnectionServiceType = this->m_dataConnectionServiceType;
     copy->m_ipAddressSpaceOverridesForTesting = this->m_ipAddressSpaceOverridesForTesting;
     copy->m_testingSessionEnabled = this->m_testingSessionEnabled;
@@ -208,66 +207,6 @@ Ref<WebsiteDataStoreConfiguration> WebsiteDataStoreConfiguration::copy() const
 WebPushD::WebPushDaemonConnectionConfiguration WebsiteDataStoreConfiguration::webPushDaemonConnectionConfiguration() const
 {
     return { { }, { }, m_webPushPartitionString, m_identifier };
-}
-
-WebsiteDataStoreConfiguration::Directories WebsiteDataStoreConfiguration::Directories::isolatedCopy() const &
-{
-    return {
-        crossThreadCopy(alternativeServicesDirectory),
-        crossThreadCopy(cacheStorageDirectory),
-        crossThreadCopy(cookieStorageFile),
-        crossThreadCopy(deviceIdHashSaltsStorageDirectory),
-#if ENABLE(ENCRYPTED_MEDIA)
-        crossThreadCopy(mediaKeysHashSaltsStorageDirectory),
-#endif
-        crossThreadCopy(generalStorageDirectory),
-        crossThreadCopy(hstsStorageDirectory),
-        crossThreadCopy(indexedDBDatabaseDirectory),
-        crossThreadCopy(isolatedSitesDirectory),
-        crossThreadCopy(javaScriptConfigurationDirectory),
-        crossThreadCopy(localStorageDirectory),
-        crossThreadCopy(mediaCacheDirectory),
-        crossThreadCopy(mediaKeysStorageDirectory),
-        crossThreadCopy(networkCacheDirectory),
-        crossThreadCopy(resourceLoadStatisticsDirectory),
-        crossThreadCopy(searchFieldHistoryDirectory),
-        crossThreadCopy(serviceWorkerRegistrationDirectory),
-        crossThreadCopy(webSQLDatabaseDirectory),
-#if ENABLE(CONTENT_EXTENSIONS)
-        crossThreadCopy(resourceMonitorThrottlerDirectory),
-#endif
-        crossThreadCopy(enhancedSecurityDirectory),
-    };
-}
-
-WebsiteDataStoreConfiguration::Directories WebsiteDataStoreConfiguration::Directories::isolatedCopy() &&
-{
-    return {
-        crossThreadCopy(WTF::move(alternativeServicesDirectory)),
-        crossThreadCopy(WTF::move(cacheStorageDirectory)),
-        crossThreadCopy(WTF::move(cookieStorageFile)),
-        crossThreadCopy(WTF::move(deviceIdHashSaltsStorageDirectory)),
-#if ENABLE(ENCRYPTED_MEDIA)
-        crossThreadCopy(WTF::move(mediaKeysHashSaltsStorageDirectory)),
-#endif
-        crossThreadCopy(WTF::move(generalStorageDirectory)),
-        crossThreadCopy(WTF::move(hstsStorageDirectory)),
-        crossThreadCopy(WTF::move(indexedDBDatabaseDirectory)),
-        crossThreadCopy(WTF::move(isolatedSitesDirectory)),
-        crossThreadCopy(WTF::move(javaScriptConfigurationDirectory)),
-        crossThreadCopy(WTF::move(localStorageDirectory)),
-        crossThreadCopy(WTF::move(mediaCacheDirectory)),
-        crossThreadCopy(WTF::move(mediaKeysStorageDirectory)),
-        crossThreadCopy(WTF::move(networkCacheDirectory)),
-        crossThreadCopy(WTF::move(resourceLoadStatisticsDirectory)),
-        crossThreadCopy(WTF::move(searchFieldHistoryDirectory)),
-        crossThreadCopy(WTF::move(serviceWorkerRegistrationDirectory)),
-        crossThreadCopy(WTF::move(webSQLDatabaseDirectory)),
-#if ENABLE(CONTENT_EXTENSIONS)
-        crossThreadCopy(WTF::move(resourceMonitorThrottlerDirectory)),
-#endif
-        crossThreadCopy(WTF::move(enhancedSecurityDirectory)),
-    };
 }
 
 } // namespace WebKit

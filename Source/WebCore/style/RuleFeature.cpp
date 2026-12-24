@@ -344,6 +344,7 @@ struct RuleFeatureSet::RecursiveCollectionContext {
     // matching :has() arg simples — invariant "has-bearer is an ancestor of changed element"
     // does not hold. Treat as scope-breaking.
     bool hasInNonSubjectCompoundOfLogical { false };
+    bool changedElementCanBeSubject { false };
 };
 
 void RuleFeatureSet::collectFeaturesFromSelector(SelectorFeatures& selectorFeatures, const CSSSelector& selector, MatchElement matchElement)
@@ -419,19 +420,28 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
                 idsMatchingAncestorsInRules.add(selector->value());
             else if (matchElement.hasRelation || matchElement.relation != MatchElement::Relation::Subject)
                 selectorFeatures.ids.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
-        } else if (selector->match() == CSSSelector::Match::Class || selector->isEquivalentToClassSelector())
+        } else if (selector->match() == CSSSelector::Match::Class || selector->match() == CSSSelector::Match::ClassPrefix || selector->isEquivalentToClassSelector()) {
             selectorFeatures.classes.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
-        else if (selector->isAttributeSelector()) {
+            if (context.changedElementCanBeSubject)
+                classesAffectingHost.add(selector->value());
+            if (selector->match() == CSSSelector::Match::ClassPrefix)
+                hasClassPrefixRules = true;
+        } else if (selector->isAttributeSelector()) {
             attributeLowercaseLocalNamesInRules.add(selector->attribute().localNameLowercase());
             attributeLocalNamesInRules.add(selector->attribute().localName());
             selectorFeatures.attributes.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
+            if (context.changedElementCanBeSubject)
+                attributesAffectingHost.add(selector->attribute().localNameLowercase());
         } else if (selector->match() == CSSSelector::Match::PseudoElement) {
             // Don't put anything here as selectors that differ by pseudo-element only are collected only once.
             // Pseudo-elements are handled in collectPseudoElementFeatures.
         } else if (selector->match() == CSSSelector::Match::PseudoClass) {
             bool isLogicalCombination = isLogicalCombinationPseudoClass(selector->pseudoClass());
-            if (!isLogicalCombination)
+            if (!isLogicalCombination) {
                 selectorFeatures.pseudoClasses.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
+                if (context.changedElementCanBeSubject)
+                    pseudoClassesAffectingHost.add(selector->pseudoClass());
+            }
         }
 
         collectHasPseudoClassFeatureIfNeeded();
@@ -444,7 +454,7 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
             for (auto& subSelector : *selectorList) {
                 auto subResult = computeSubSelectorMatchElement(matchElement, *selector, subSelector);
 
-                RecursiveCollectionContext subContext { subResult, subSelectorIsNegation, context.outerCompoundSelectors, context.hasPseudoClass, context.isNestedInLogicalCombination, crossedScopeBreakingCombinator, context.hasInNonSubjectCompoundOfLogical };
+                RecursiveCollectionContext subContext { subResult, subSelectorIsNegation, context.outerCompoundSelectors, context.hasPseudoClass, context.isNestedInLogicalCombination, crossedScopeBreakingCombinator, context.hasInNonSubjectCompoundOfLogical, context.changedElementCanBeSubject };
 
                 // When entering a logical combination (not :has() itself), record the outer compound
                 // so nested :has() can use it for scope selector extraction. Only do this for
@@ -460,6 +470,7 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
 
                 if (selector->isHasPseudoClass()) {
                     subContext.hasPseudoClass = selector;
+                    subContext.changedElementCanBeSubject = false;
                     // If :has() is inside a :is()/:not() argument and the walk has crossed a
                     // combinator before reaching :has(), :has() sits in an ancestor compound
                     // of that argument's subject. The has-bearer is then ancestral to the
@@ -469,8 +480,13 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
                 }
 
                 // As in computeSubSelectorMatchElement(), the :has() context doesn't apply inside :host().
-                if (selector->isHostPseudoClass())
+                // The host is only the subject in the subject compound or as the has-bearer of :host:has().
+                if (selector->isHostPseudoClass()) {
+                    subContext.changedElementCanBeSubject = context.hasPseudoClass ? matchElement.hasRelation == MatchElement::HasRelation::HostDescendant : matchElement.relation == MatchElement::Relation::Subject;
                     subContext.hasPseudoClass = nullptr;
+                }
+                if (selector->match() == CSSSelector::Match::PseudoElement && selector->pseudoElement() == CSSSelector::PseudoElement::Slotted)
+                    subContext.changedElementCanBeSubject = true;
 
                 recursivelyCollectFeaturesFromSelector(selectorFeatures, subSelector, subContext);
             }
@@ -583,7 +599,7 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
         return scopeSources.isEmpty() ? CSSSelectorList { } : CSSSelectorParser::makeHasScopeSelector(scopeSources);
     };
 
-    auto addToMap = [&]<typename HostAffectingNames>(auto& map, auto& entries, HostAffectingNames hostAffectingNames) {
+    auto addToMap = [&](auto& map, auto& entries) {
         for (auto& entry : entries) {
             auto& [selector, matchElement, isNegation, scopeSources] = entry;
             auto& name = selector->value();
@@ -599,16 +615,11 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
                 { },
                 scopeSelectorFromSources(scopeSources)
             });
-
-            if constexpr (!std::is_same_v<std::nullptr_t, HostAffectingNames>) {
-                if (matchElement.relation == MatchElement::Relation::Host)
-                    hostAffectingNames->add(name);
-            }
         }
     };
 
-    addToMap(idRules, selectorFeatures.ids, nullptr);
-    addToMap(classRules, selectorFeatures.classes, &classesAffectingHost);
+    addToMap(idRules, selectorFeatures.ids);
+    addToMap(classRules, selectorFeatures.classes);
 
     for (auto& entry : selectorFeatures.attributes) {
         auto& [selector, matchElement, isNegation, scopeSources] = entry;
@@ -623,9 +634,6 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
             CSSSelectorList::makeCopyingSimpleSelector(*selector),
             scopeSelectorFromSources(scopeSources)
         });
-
-        if (matchElement.relation == MatchElement::Relation::Host)
-            attributesAffectingHost.add(selector->attribute().localNameLowercase());
     }
 
     for (auto& entry : selectorFeatures.pseudoClasses) {
@@ -642,8 +650,6 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
             scopeSelectorFromSources(scopeSources)
         });
 
-        if (matchElement.relation == MatchElement::Relation::Host)
-            pseudoClassesAffectingHost.add(selector->pseudoClass());
         pseudoClasses.add(selector->pseudoClass());
     }
 
@@ -721,6 +727,7 @@ void RuleFeatureSet::add(const RuleFeatureSet& other)
     usesFirstLineRules = usesFirstLineRules || other.usesFirstLineRules;
     usesFirstLetterRules = usesFirstLetterRules || other.usesFirstLetterRules;
     hasStartingStyleRules = hasStartingStyleRules || other.hasStartingStyleRules;
+    hasClassPrefixRules = hasClassPrefixRules || other.hasClassPrefixRules;
     usesHasPseudoClass = usesHasPseudoClass || other.usesHasPseudoClass;
 }
 
@@ -744,6 +751,7 @@ void RuleFeatureSet::clear()
     usesFirstLineRules = false;
     usesFirstLetterRules = false;
     hasStartingStyleRules = false;
+    hasClassPrefixRules = false;
 }
 
 void RuleFeatureSet::shrinkToFit()

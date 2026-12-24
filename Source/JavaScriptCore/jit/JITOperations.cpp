@@ -988,12 +988,10 @@ JSC_DEFINE_JIT_OPERATION(operationHasPrivateNameMegamorphic, EncodedJSValue, (En
 
     bool found = baseObject->hasPrivateField(globalObject, uid);
     Structure* structure = baseObject->structure();
-    if (!structure->propertyAccessesAreCacheable()) [[unlikely]] {
-        if (propertyCache->considerRepatchingCacheMegamorphic(vm))
-            repatchInBySlowPathCall(callFrame->codeBlock(), *propertyCache, InByKind::PrivateName);
-    } else if (found)
-        vm.megamorphicCache()->initAsHasHit(structure->id(), uid);
-    else if (!structure->isDictionary()) // A dictionary can gain the private name without changing its Structure.
+    if (found) {
+        if (!structure->isUncacheableDictionary()) [[likely]]
+            vm.megamorphicCache()->initAsHasHit(structure->id(), uid);
+    } else if (!structure->isDictionary()) // A dictionary can gain the private name without changing its Structure.
         vm.megamorphicCache()->initAsHasMiss(structure->id(), uid);
 
     OPERATION_RETURN(scope, JSValue::encode(jsBoolean(found)));
@@ -1232,7 +1230,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByMegamorphicReallocating, void, (VM* vmPoi
 
     Structure* oldStructure = WTF::opaque(baseObject->structure());
     Structure* newStructure = WTF::opaque(entry->m_newStructureID.decode());
-    PropertyOffset offset = entry->m_offset;
+    PropertyOffset offset = entry->offset();
 
     ASSERT(oldStructure == entry->m_oldStructureID.decode());
     Butterfly* newButterfly = baseObject->allocateMoreOutOfLineStorage(vm, oldStructure->outOfLineCapacity(), newStructure->outOfLineCapacity());
@@ -3929,7 +3927,7 @@ static ALWAYS_INLINE JSValue getPrivateNameMegamorphic(JSGlobalObject* globalObj
     RETURN_IF_EXCEPTION(scope, { });
 
     ASSERT(slot.slotBase() == baseObject);
-    if (baseObject->structure()->propertyAccessesAreCacheable() && slot.isCacheableValue() && slot.cachedOffset() <= MegamorphicCache::maxOffset) [[likely]]
+    if (!baseObject->structure()->isUncacheableDictionary() && slot.isCacheableValue() && slot.cachedOffset() <= MegamorphicCache::maxOffset) [[likely]]
         vm.megamorphicCache()->initAsHit(baseObject->structureID(), uid, baseObject, slot.cachedOffset(), /* ownProperty */ true);
 
     RELEASE_AND_RETURN(scope, slot.getValue(globalObject, identifier));
@@ -4514,7 +4512,7 @@ JSC_DEFINE_JIT_OPERATION(operationResolveRope, StringImpl*, (JSGlobalObject* glo
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, string->value(globalObject)->impl());
+    OPERATION_RETURN(scope, string->value(globalObject)->get());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationResolveRopeString, JSString*, (JSGlobalObject* globalObject, JSRopeString* string))
@@ -4560,7 +4558,7 @@ JSC_DEFINE_JIT_OPERATION(operationSwitchStringWithUnknownKeyType, char*, (JSGlob
             auto value = string->value(globalObject);
             OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
 
-            result = linkedTable.ctiForValue(unlinkedTable, value.data.impl()).taggedPtr();
+            result = linkedTable.ctiForValue(unlinkedTable, value->get()).taggedPtr();
         }
     } else
         result = linkedTable.ctiDefault().taggedPtr();

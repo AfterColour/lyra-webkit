@@ -28,6 +28,7 @@
 #include "CSSKeywordValue.h"
 #include "CSSPropertyNames.h"
 #include "CSSValue.h"
+#include "CSSValueTypeSwitch.h"
 #include "CompositeOperation.h"
 #include "ComputedStyleDependencies.h"
 #include "Element.h"
@@ -42,6 +43,7 @@
 #include "StyleTranslate.h"
 #include "TransformOperations.h"
 #include "TranslateTransformOperation.h"
+#include <wtf/Borrow.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/ZippedRange.h>
 
@@ -97,7 +99,7 @@ void BlendingKeyframes::insert(BlendingKeyframe&& keyframe)
     bool inserted = false;
     size_t i = 0;
     for (; i < m_keyframes.size(); ++i) {
-        if (m_keyframes[i].offset() > keyframe.offset()) {
+        if (borrow(m_keyframes)[i].offset() > keyframe.offset()) {
             // insert before
             m_keyframes.insert(i, WTF::move(keyframe));
             inserted = true;
@@ -108,14 +110,15 @@ void BlendingKeyframes::insert(BlendingKeyframe&& keyframe)
     if (!inserted)
         m_keyframes.append(WTF::move(keyframe));
 
-    auto& insertedKeyframe = m_keyframes[i];
-    for (auto& property : insertedKeyframe.properties())
+    Borrow keyframes { m_keyframes };
+    for (auto& property : keyframes[i].properties())
         m_properties.add(property);
 }
 
 bool BlendingKeyframes::hasImplicitKeyframes() const
 {
-    return size() && (m_keyframes[0].offset() || m_keyframes[size() - 1].offset() != 1);
+    Borrow keyframes { m_keyframes };
+    return size() && (keyframes[0].offset() || keyframes[size() - 1].offset() != 1);
 }
 
 bool BlendingKeyframes::hasImplicitKeyframeForProperty(AnimatableCSSProperty property) const
@@ -204,7 +207,7 @@ void BlendingKeyframes::fillImplicitKeyframes(const KeyframeEffect& effect, cons
         return false;
     };
 
-    for (auto& keyframe : m_keyframes) {
+    for (auto& keyframe : borrow(m_keyframes)) {
         if (keyframe.offset() <= 0) {
             for (auto property : keyframe.properties())
                 zeroKeyframeExplicitProperties.add(property);
@@ -247,7 +250,7 @@ void BlendingKeyframes::fillImplicitKeyframes(const KeyframeEffect& effect, cons
     HashSet<AnimatableCSSProperty> oneKeyframeExplicitProperties;
     BlendingKeyframe* implicitOneKeyframe = nullptr;
 
-    for (auto& keyframe : m_keyframes) {
+    for (auto& keyframe : borrow(m_keyframes)) {
         if (keyframe.offset() >= 1) {
             for (auto property : keyframe.properties())
                 oneKeyframeExplicitProperties.add(property);
@@ -282,7 +285,7 @@ bool BlendingKeyframes::containsDirectionAwareProperty() const
 bool BlendingKeyframes::usesContainerUnits() const
 {
     for (auto& keyframe : m_keyframes) {
-        if (keyframe.style()->isContainerDependent())
+        if (keyframe.dependsOnContainer())
             return true;
     }
     return false;
@@ -291,7 +294,7 @@ bool BlendingKeyframes::usesContainerUnits() const
 bool BlendingKeyframes::usesViewportUnits() const
 {
     for (auto& keyframe : m_keyframes) {
-        if (keyframe.style()->usesViewportUnits())
+        if (keyframe.usesViewportUnits())
             return true;
     }
     return false;
@@ -300,7 +303,7 @@ bool BlendingKeyframes::usesViewportUnits() const
 bool BlendingKeyframes::usesTreeCountingFunctions() const
 {
     for (auto& keyframe : m_keyframes) {
-        if (keyframe.style()->useTreeCountingFunctions())
+        if (keyframe.usesTreeCountingFunctions())
             return true;
     }
     return false;
@@ -342,31 +345,36 @@ void BlendingKeyframes::updatePropertiesMetadata(const StyleProperties& properti
         if (!m_containsSubstitutionFunctions && cssValue->hasSubstitutionFunctions())
             m_containsSubstitutionFunctions = true;
 
-        if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(cssValue)) {
-            auto propertyID = propertyReference.id();
-            auto valueId = keywordValue->valueID();
+        switchOnType(*cssValue,
+            [&](const CSSKeywordValue& keywordValue) {
+                auto propertyID = propertyReference.id();
+                auto valueId = keywordValue.valueID();
 
-            // FIXME: All these should search inside complex values or be set during style resolution
-            if (valueId == CSSValueID::Inherit)
-                m_propertiesSetToInherit.add(propertyID);
-            else if (valueId == CSSValueID::Currentcolor)
-                m_propertiesSetToCurrentColor.add(propertyID);
-            else if (!m_usesRelativeFontWeight && propertyID == CSSPropertyID::FontWeight && (valueId == CSSValueID::Bolder || valueId == CSSValueID::Lighter))
-                m_usesRelativeFontWeight = true;
-        } else if (RefPtr primitiveValue = dynamicDowncast<CSSPrimitiveValue>(cssValue)) {
-            auto propertyID = propertyReference.id();
+                // FIXME: All these should search inside complex values or be set during style resolution
+                if (valueId == CSSValueID::Inherit)
+                    m_propertiesSetToInherit.add(propertyID);
+                else if (valueId == CSSValueID::Currentcolor)
+                    m_propertiesSetToCurrentColor.add(propertyID);
+                else if (!m_usesRelativeFontWeight && propertyID == CSSPropertyID::FontWeight && (valueId == CSSValueID::Bolder || valueId == CSSValueID::Lighter))
+                    m_usesRelativeFontWeight = true;
+            },
+            [&](const CSSPrimitiveValue&) {
+                auto propertyID = propertyReference.id();
 
-            if (Style::AnchorPositionEvaluator::propertyAllowsAnchorFunction(propertyID) || Style::AnchorPositionEvaluator::propertyAllowsAnchorSizeFunction(propertyID)) {
-                auto dependencies = cssValue->computedStyleDependencies();
-                if (dependencies.anchorFunctions)
-                    m_usesAnchorFunctions = true;
-            }
-        } else if (RefPtr customPropertyValue = dynamicDowncast<CSSCustomPropertyValue>(cssValue)) {
-            if (customPropertyValue->tryCSSWideKeyword() == CSSWideKeyword::Inherit)
-                m_propertiesSetToInherit.add(customPropertyValue->name());
-            else if (customPropertyValue->isCurrentColor())
-                m_propertiesSetToCurrentColor.add(customPropertyValue->name());
-        }
+                if (Style::AnchorPositionEvaluator::propertyAllowsAnchorFunction(propertyID) || Style::AnchorPositionEvaluator::propertyAllowsAnchorSizeFunction(propertyID)) {
+                    auto dependencies = cssValue->computedStyleDependencies();
+                    if (dependencies.anchorFunctions)
+                        m_usesAnchorFunctions = true;
+                }
+            },
+            [&](const CSSCustomPropertyValue& customPropertyValue) {
+                if (customPropertyValue.tryCSSWideKeyword() == CSSWideKeyword::Inherit)
+                    m_propertiesSetToInherit.add(customPropertyValue.name());
+                else if (customPropertyValue.isCurrentColor())
+                    m_propertiesSetToCurrentColor.add(customPropertyValue.name());
+            },
+            [](const CSSValue&) { }
+        );
     }
 }
 
@@ -400,7 +408,7 @@ void BlendingKeyframes::analyzeKeyframe(const BlendingKeyframe& keyframe)
 
     auto analyzeExplicitlyInheritedKeyframeProperty = [&] {
         if (!m_hasExplicitlyInheritedKeyframeProperty)
-            m_hasExplicitlyInheritedKeyframeProperty = style->hasExplicitlyInheritedProperties();
+            m_hasExplicitlyInheritedKeyframeProperty = keyframe.hasExplicitlyInheritedProperties();
     };
 
     auto analyzeKeyframeForExplicitProperties = [&] {
@@ -437,7 +445,7 @@ void BlendingKeyframes::analyzeKeyframe(const BlendingKeyframe& keyframe)
 
 void BlendingKeyframes::updatedComputedOffsets(NOESCAPE const Function<double(const BlendingKeyframe::Offset&)>& callback)
 {
-    for (auto& keyframe : m_keyframes)
+    for (auto& keyframe : borrow(m_keyframes))
         keyframe.setComputedOffset(callback(keyframe.specifiedOffset()));
 
     std::ranges::stable_sort(m_keyframes, [](double a, double b) {
@@ -451,7 +459,7 @@ void BlendingKeyframes::updatedComputedOffsets(NOESCAPE const Function<double(co
 
 bool BlendingKeyframes::hasKeyframeWithUnresolvedComputedOffset() const
 {
-    for (auto& keyframe : m_keyframes) {
+    for (auto& keyframe : borrow(m_keyframes)) {
         if (std::isnan(keyframe.offset()))
             return true;
     }
@@ -482,6 +490,10 @@ BlendingKeyframe::BlendingKeyframe(const BlendingKeyframe& source)
     , m_compositeOperation(source.m_compositeOperation)
     , m_containsDirectionAwareProperty(source.m_containsDirectionAwareProperty)
     , m_hasPropertiesWithRevertRuleOrLayer(source.m_hasPropertiesWithRevertRuleOrLayer)
+    , m_usesTreeCountingFunctions(source.m_usesTreeCountingFunctions)
+    , m_dependsOnContainer(source.m_dependsOnContainer)
+    , m_usesViewportUnits(source.m_usesViewportUnits)
+    , m_hasExplicitlyInheritedProperties(source.m_hasExplicitlyInheritedProperties)
 {
 }
 

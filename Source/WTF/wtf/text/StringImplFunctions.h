@@ -33,6 +33,7 @@
 #include <tuple>
 #include <utility>
 #include <wtf/Forward.h>
+#include <wtf/TypeTraits.h>
 #include <wtf/text/AtomStringImpl.h>
 #include <wtf/text/IntegerToStringConversion.h>
 #include <wtf/text/StringView.h>
@@ -191,6 +192,12 @@ template<StringImplPointerLike T> inline UTF8CString makeUTF8CString(const T& st
 {
     return makeUTF8CString(StringView { toStringImplPointer(string) }, mode);
 }
+
+// The conversions that printf-style logging and formatting macros apply to a StringImpl and to pointers and smart
+// pointers to one. See wtf/Assertions.h.
+template<PrintfStorageObject T> requires std::is_convertible_v<T*, const StringImpl*> inline UTF8CString printfStorage(const T& string) { return makeUTF8CString(StringView { string }); }
+template<PrintfStorageObject T> requires StringImplPointerLike<T> inline UTF8CString printfStorage(const T& string) { return makeUTF8CString(string); }
+template<PrintfStorageScalar T> requires StringImplPointerLike<T> inline UTF8CString printfStorage(T string) { return makeUTF8CString(string); }
 
 template<StringImplPointerLike T> inline std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(const T& string, ConversionMode mode = ConversionMode::Lenient)
 {
@@ -610,20 +617,6 @@ template<StringImplPointerLike T> inline float toFloat(const T& string, bool* ok
     return Detail::toFloat(impl, ok);
 }
 
-template<StringImplPointerLike T> [[nodiscard]] inline RefPtr<StringImpl> isolatedCopy(const T& string)
-{
-    auto* impl = toStringImplPointer(string);
-    if (!impl)
-        return nullptr;
-    return impl->isolatedCopy();
-}
-
-// Strings can be shared across threads, so there is no need to copy a temporary.
-[[nodiscard]] inline RefPtr<StringImpl> isolatedCopy(RefPtr<StringImpl>&& string)
-{
-    return WTF::move(string);
-}
-
 template<StringImplPointerLike T> inline RefPtr<AtomStringImpl> toExistingAtomString(const T& string)
 {
     auto* impl = toStringImplPointer(string);
@@ -763,6 +756,13 @@ template<StringImplPointerLike T> inline RetainPtr<NSString> createNSString(cons
     return @"";
 }
 
+// Constrained to RefPtr<StringImpl> exactly, so that types that convert to both String and RefPtr<StringImpl>, like
+// ASCIILiteral, keep using makeNSArrayElement(const String&).
+template<typename T> requires std::same_as<T, RefPtr<StringImpl>> inline RetainPtr<id> makeNSArrayElement(const T& vectorElement)
+{
+    return createNSString(vectorElement);
+}
+
 // Used in a small number of places where the long standing behavior has been "nil if empty".
 template<StringImplPointerLike T> inline RetainPtr<NSString> nsStringNilIfEmpty(const T& string)
 {
@@ -797,11 +797,13 @@ template<StringImplPointerLike T> inline void show(const T& string)
 #endif
 
 // Compares strings by content (atoms by identity), and containers of them element-wise.
+// std::expected is excluded from the operator== overload because MSVC STL's operator== is unconstrained,
+// so checking the constraint is a hard error when the contained types have a deleted operator==.
 
 template<typename T> concept ContentEqualsUsesIdentity = StringImplPointerLike<T> && std::is_convertible_v<StringImplPointeeType<T>*, const UniquedStringImpl*>;
 
 template<StringImplPointerLike T> bool contentEquals(const T&, const T&);
-template<typename T> requires (!StringImplPointerLike<T> && requires(const T& value) { { value == value } -> std::convertible_to<bool>; })
+template<typename T> requires (!StringImplPointerLike<T> && !IsExpected<T>::value && requires(const T& value) { { value == value } -> std::convertible_to<bool>; })
 bool contentEquals(const T&, const T&);
 template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
 bool contentEquals(const Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>&, const Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>&);
@@ -848,7 +850,7 @@ template<StringImplPointerLike T> inline bool contentEquals(const T& a, const T&
         return equal(a, b);
 }
 
-template<typename T> requires (!StringImplPointerLike<T> && requires(const T& value) { { value == value } -> std::convertible_to<bool>; })
+template<typename T> requires (!StringImplPointerLike<T> && !IsExpected<T>::value && requires(const T& value) { { value == value } -> std::convertible_to<bool>; })
 inline bool contentEquals(const T& a, const T& b)
 {
     return a == b;

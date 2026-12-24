@@ -162,12 +162,13 @@ void HighlightRegistry::setHighlightVisibility(HighlightVisibility highlightVisi
 
 static const AtomString& annotationHighlightKey()
 {
-    static MainThreadNeverDestroyed<const AtomString> key { "annotationHighlightKey"_s };
+    static NeverDestroyed<const AtomString> key { "annotationHighlightKey"_s };
     return key.get();
 }
 
-void HighlightRegistry::addAnnotationHighlightWithRange(Ref<StaticRange>&& value)
+void HighlightRegistry::addAnnotationHighlightWithRange(Ref<StaticRange>&& valueMoveIn)
 {
+    const Ref value = WTF::move(valueMoveIn);
     auto& key = annotationHighlightKey();
     if (RefPtr highlight = m_map.get(key)) {
         highlight->addToSetLike(value);

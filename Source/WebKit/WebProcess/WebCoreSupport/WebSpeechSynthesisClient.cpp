@@ -78,6 +78,7 @@ WebCore::SpeechSynthesisClientObserver* WebSpeechSynthesisClient::corePageObserv
 
 void WebSpeechSynthesisClient::resetState()
 {
+    m_speakingUtterance = nullptr;
     if (RefPtr page = m_page.get())
         page->send(Messages::WebPageProxy::SpeechSynthesisResetState());
 }
@@ -97,6 +98,7 @@ void WebSpeechSynthesisClient::speak(RefPtr<WebCore::PlatformSpeechSynthesisUtte
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis || protectedThis->m_speakGeneration != generation)
             return;
+        protectedThis->m_speakingUtterance = nullptr;
         if (RefPtr observer = protectedThis->corePageObserver())
             observer->didFinishSpeaking();
     };
@@ -112,6 +114,7 @@ void WebSpeechSynthesisClient::speak(RefPtr<WebCore::PlatformSpeechSynthesisUtte
     if (!page)
         return;
 
+    m_speakingUtterance = utterance;
     page->sendWithAsyncReply(Messages::WebPageProxy::SpeechSynthesisSetFinishedCallback(), WTF::move(finishedCompletionHandler));
     page->sendWithAsyncReply(Messages::WebPageProxy::SpeechSynthesisSpeak(utterance->text(), utterance->lang(), utterance->volume(), utterance->rate(), utterance->pitch(), utterance->startTime(), voiceURI, name, lang, localService, isDefault), WTF::move(startedCompletionHandler));
 }
@@ -119,6 +122,7 @@ void WebSpeechSynthesisClient::speak(RefPtr<WebCore::PlatformSpeechSynthesisUtte
 void WebSpeechSynthesisClient::cancel()
 {
     ++m_speakGeneration;                     // (WebCore ends the current utterance itself)
+    m_speakingUtterance = nullptr;
     if (RefPtr page = m_page.get())
         page->send(Messages::WebPageProxy::SpeechSynthesisCancel());
 }

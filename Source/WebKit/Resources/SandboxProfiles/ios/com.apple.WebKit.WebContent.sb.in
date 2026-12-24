@@ -28,8 +28,10 @@
 (allow dynamic-code-generation)
 (with-filter (lockdown-mode)
     (deny dynamic-code-generation))
+#if PLATFORM(WATCHOS) || PLATFORM(APPLETV)
 (with-filter (enhanced-security)
     (deny dynamic-code-generation))
+#endif
 
 (with-filter (mac-policy-name "Sandbox")
     (allow system-mac-syscall (mac-syscall-number 5 65)))
@@ -63,6 +65,11 @@
 #if ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
 (with-filter (require-not (process-attribute is-apple-signed-executable))
     (allow file-read* file-write*
+        (container-subpath "tmp")))
+(with-filter (process-attribute is-apple-signed-executable)
+    (allow file-read*
+        (container-subpath "tmp"))
+    (allow file-write* (with telemetry-backtrace)
         (container-subpath "tmp")))
 #else
 (allow file-read* file-write* (with telemetry) (with report)

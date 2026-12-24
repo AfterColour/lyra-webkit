@@ -20,6 +20,7 @@
 
 #include "config.h"
 #include "GStreamerCommon.h"
+#include "LegacySchemeRegistry.h"
 
 #if USE(GSTREAMER)
 
@@ -50,7 +51,6 @@
 #include <wtf/FileSystem.h>
 #include <wtf/HashMap.h>
 #include <wtf/MainThread.h>
-#include <wtf/MallocSpan.h>
 #include <wtf/MediaTime.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/PrintStream.h>
@@ -162,6 +162,11 @@ bool getVideoSizeAndFormatFromCaps(const GstCaps* caps, WebCore::IntSize& size, 
     if (!areEncryptedCaps(caps) && (!gst_structure_has_name(structure, "video/x-raw") || gst_structure_has_field(structure, "format"))) {
         if (!GST_VIDEO_INFO_WIDTH(&info) && !gst_video_info_from_caps(&info, caps))
             return false;
+
+        if (!GST_VIDEO_INFO_WIDTH(&info) || !GST_VIDEO_INFO_HEIGHT(&info)) {
+            GST_WARNING("Missing width or height in %" GST_PTR_FORMAT, caps);
+            return false;
+        }
 
         if (GST_VIDEO_INFO_FPS_N(&info))
             gst_util_fraction_to_double(GST_VIDEO_INFO_FPS_N(&info), GST_VIDEO_INFO_FPS_D(&info), &frameRate);
@@ -330,10 +335,12 @@ bool isProtocolAllowed(const WTF::URL& url)
     };
 
     auto protocol = url.protocol();
-    bool isAllowed = !protocol.isEmpty() && (allowedProtocols->contains<StringViewHashTranslator>(protocol) || isProtocolAllowedByEnvironment(protocol));
+    bool isAllowed = !protocol.isEmpty() && (allowedProtocols->contains<StringViewHashTranslator>(protocol)
+        || isProtocolAllowedByEnvironment(protocol)
+        || LegacySchemeRegistry::schemeIsHandledBySchemeHandler(protocol));
 
-    GST_DEBUG("URL: %s", makeUTF8CString(url.string()));
-    GST_DEBUG("Requested protocol: %s (allowed: %s)", makeUTF8CString(protocol), isAllowed ? "yes" : "no");
+    GST_DEBUG("URL: %s", url.string());
+    GST_DEBUG("Requested protocol: %s (allowed: %s)", protocol, isAllowed ? "yes" : "no");
 
     return isAllowed;
 }
@@ -450,26 +457,6 @@ Vector<String> extractGStreamerOptionsFromCommandLine()
     return options;
 }
 
-bool ensureGStreamerInitializedNonWebProcess()
-{
-    RELEASE_ASSERT(!isInWebProcess());
-
-    static std::once_flag onceFlag;
-    static bool isGStreamerInitialized;
-    std::call_once(onceFlag, [] {
-#if OS(ANDROID)
-        gst_registry_fork_set_enabled(FALSE);
-#endif
-
-        GUniqueOutPtr<GError> error;
-        isGStreamerInitialized = gst_init_check(nullptr, nullptr, &error.outPtr());
-        ASSERT_WITH_MESSAGE(isGStreamerInitialized, "GStreamer initialization failed: %s", error ? error->message : "unknown error occurred");
-        GST_DEBUG_CATEGORY_INIT(webkit_gst_common_debug, "webkitcommon", 0, "WebKit Common utilities");
-    });
-
-    return isGStreamerInitialized;
-}
-
 #if OS(WINDOWS)
 static Lock s_pluginWarmUpLock;
 static std::array<bool, 2> s_arePluginsLoaded WTF_GUARDED_BY_LOCK(s_pluginWarmUpLock);
@@ -507,11 +494,35 @@ bool callWhenGStreamerPluginsAreLoaded(GStreamerPluginsFor purpose, Function<voi
 }
 #endif
 
+#if OS(WINDOWS)
+// Lyra: capture runs in the GPU process (GStreamerRemoteCapture), which may not take the web process' path below.
+bool ensureGStreamerInitializedNonWebProcess()
+{
+    RELEASE_ASSERT(!isInWebProcess());
+
+    static std::once_flag onceFlag;
+    static bool isGStreamerInitialized;
+    std::call_once(onceFlag, [] {
+        GUniqueOutPtr<GError> error;
+        isGStreamerInitialized = gst_init_check(nullptr, nullptr, &error.outPtr());
+        ASSERT_WITH_MESSAGE(isGStreamerInitialized, "GStreamer initialization failed: %s", error ? error->message : "unknown error occurred");
+        GST_DEBUG_CATEGORY_INIT(webkit_gst_common_debug, "webkitcommon", 0, "WebKit Common utilities");
+    });
+
+    return isGStreamerInitialized;
+}
+#endif
+
 bool ensureGStreamerInitialized()
 {
+#if OS(WINDOWS)
+    if (isInGPUProcess())
+        return ensureGStreamerInitializedNonWebProcess();
+#endif
+
     // WARNING: Please note this function can be called from any thread, for instance when creating
     // a WebCodec element from a JS Worker.
-    RELEASE_ASSERT(isInWebProcess());
+    RELEASE_ASSERT(isInWebProcess() || !isInAuxiliaryProcess());
     static std::once_flag onceFlag;
     static bool isGStreamerInitialized;
     std::call_once(onceFlag, [] {
@@ -787,7 +798,7 @@ void WebCoreLogObserver::didLogMessage(const WTFLogChannel& channel, WTFLogLevel
     const char* file = location ? location->file : __FILE__;
     const char* function = location ? location->function : __FUNCTION__;
     int line = location ? location->line : __LINE__;
-    SAFE_GST_DEBUG_LOG(debugCategory(), gstDebugLevel, file, function, line, nullptr, "%s", makeUTF8CString(logString));
+    SAFE_GST_DEBUG_LOG(debugCategory(), gstDebugLevel, file, function, line, nullptr, "%s", logString);
 #else
     UNUSED_PARAM(channel);
     UNUSED_PARAM(level);
@@ -1150,42 +1161,38 @@ GstAudioInfo* GstMappedAudioBuffer::info()
     return &m_buffer.info;
 }
 
-template<typename T> Vector<std::span<T>> GstMappedAudioBuffer::samples(size_t offset) const
+template<typename T> Vector<Vector<T>> GstMappedAudioBuffer::samples(size_t frameOffset) const
 {
     RELEASE_ASSERT(m_isValid);
     if (!m_isValid)
-        return Vector<std::span<T>> { };
+        return { };
 
-    auto planeCount = static_cast<uint32_t>(GST_AUDIO_INFO_CHANNELS(&m_buffer.info));
-    auto planeSizeTotal = m_buffer.n_samples * GST_AUDIO_INFO_BPS(&m_buffer.info);
+    RELEASE_ASSERT(static_cast<size_t>(GST_AUDIO_INFO_BPS(&m_buffer.info)) == sizeof(T));
+    size_t channelCount = GST_AUDIO_INFO_CHANNELS(&m_buffer.info);
+    size_t frameCount = m_buffer.n_samples;
+    frameOffset = std::min(frameOffset, frameCount);
+    auto planes = unsafeMakeSpan(m_buffer.planes, GST_AUDIO_BUFFER_N_PLANES(&m_buffer));
 
+    // FIXME: PlatformRawAudioData::copyTo() could convert the samples straight from the mapped buffer instead of copying them here first.
     if (GST_AUDIO_INFO_LAYOUT(&m_buffer.info) == GST_AUDIO_LAYOUT_INTERLEAVED) {
-        auto planeSizeInBytes = (m_buffer.n_samples - offset) * GST_AUDIO_INFO_BPS(&m_buffer.info);
-        Vector<std::span<T>> result(ReserveCapacityTag { }, planeCount);
-        for (uint32_t i = 0; i < planeCount; i++) {
-            auto plane = MallocSpan<T>::malloc(planeSizeInBytes);
-            result.append(plane.leakSpan());
-        }
-
-        auto inputSpan = unsafeMakeSpan(reinterpret_cast<T*>(m_buffer.planes[0]), planeSizeTotal * planeCount);
-        for (uint32_t s = offset; s < m_buffer.n_samples; s++) {
-            for (uint32_t c = 0; c < planeCount; c++)
-                result[c][s - offset] = inputSpan[s * planeCount + c];
-        }
-        return result;
+        auto samples = unsafeMakeSpan(static_cast<const T*>(planes[0]), frameCount * channelCount);
+        return Vector<Vector<T>>(channelCount, [&](size_t channel) {
+            return Vector<T>(frameCount - frameOffset, [&](size_t frame) {
+                return samples[(frameOffset + frame) * channelCount + channel];
+            });
+        });
     }
 
     RELEASE_ASSERT(GST_AUDIO_INFO_LAYOUT(&m_buffer.info) == GST_AUDIO_LAYOUT_NON_INTERLEAVED);
-    return Vector<std::span<T>> { planeCount, [&](auto index) {
-        auto totalData = unsafeMakeSpan(reinterpret_cast<T*>(m_buffer.planes[index]), planeSizeTotal);
-        return totalData.subspan(offset);
-    } };
+    return Vector<Vector<T>>(channelCount, [&](size_t channel) {
+        return Vector<T>(unsafeMakeSpan(static_cast<const T*>(planes[channel]), frameCount).subspan(frameOffset));
+    });
 }
 
-template Vector<std::span<uint8_t>> GstMappedAudioBuffer::samples(size_t) const;
-template Vector<std::span<int16_t>> GstMappedAudioBuffer::samples(size_t) const;
-template Vector<std::span<int32_t>> GstMappedAudioBuffer::samples(size_t) const;
-template Vector<std::span<float>> GstMappedAudioBuffer::samples(size_t) const;
+template Vector<Vector<uint8_t>> GstMappedAudioBuffer::samples(size_t) const;
+template Vector<Vector<int16_t>> GstMappedAudioBuffer::samples(size_t) const;
+template Vector<Vector<int32_t>> GstMappedAudioBuffer::samples(size_t) const;
+template Vector<Vector<float>> GstMappedAudioBuffer::samples(size_t) const;
 
 static GQuark customMessageHandlerQuark()
 {
@@ -1438,7 +1445,7 @@ GstElement* /* (transfer floating) */ createAutoAudioSink(const String& role)
             GUniquePtr<GstStructure> properties(gstStructureNew("stream-properties", "media.role", G_TYPE_STRING, makeUTF8CString(*role)));
             g_object_set(object, "stream-properties", properties.get(), nullptr);
 IGNORE_WARNINGS_BEGIN("cast-align")
-            GST_DEBUG("Set media.role as %s on %" GST_PTR_FORMAT, makeUTF8CString(*role), GST_ELEMENT_CAST(object));
+            GST_DEBUG("Set media.role as %s on %" GST_PTR_FORMAT, *role, GST_ELEMENT_CAST(object));
 IGNORE_WARNINGS_END
         }
 #if USE(GLIB)
@@ -1447,7 +1454,7 @@ IGNORE_WARNINGS_END
             g_object_set(object, "client-name", makeUTF8CString(clientName).legacyCStringPointer(), nullptr);
         }
 #endif
-    }), role.isolatedCopy().releaseImpl().leakRef(), static_cast<GClosureNotify>([](gpointer userData, GClosure*) {
+    }), String { role }.releaseImpl().leakRef(), static_cast<GClosureNotify>([](gpointer userData, GClosure*) {
         if (auto* roleImpl = reinterpret_cast<StringImpl*>(userData))
             roleImpl->deref();
     }), static_cast<GConnectFlags>(0));
@@ -1792,7 +1799,7 @@ static std::optional<RefPtr<JSON::Value>> gstStructureValueToJSON(const GValue* 
         auto resultValue = jsonObject->asObject();
         if (!resultValue)
             return nullptr;
-        auto bigIntValue = JSON::Value::create(makeString(g_value_get_uint64(value)));
+        auto bigIntValue = JSON::Value::create(makeString(g_value_get_uint64(value)).releaseImpl());
         resultValue->setValue("$biguint"_s, bigIntValue->asValue().releaseNonNull());
         return resultValue;
     }
@@ -1802,13 +1809,13 @@ static std::optional<RefPtr<JSON::Value>> gstStructureValueToJSON(const GValue* 
         auto resultValue = jsonObject->asObject();
         if (!resultValue)
             return nullptr;
-        auto bigIntValue = JSON::Value::create(makeString(g_value_get_int64(value)));
+        auto bigIntValue = JSON::Value::create(makeString(g_value_get_int64(value)).releaseImpl());
         resultValue->setValue("$bigint"_s, bigIntValue->asValue().releaseNonNull());
         return resultValue;
     }
 
     if (valueType == G_TYPE_STRING)
-        return JSON::Value::create(String(byteCast<char8_t>(unsafeSpan(g_value_get_string(value)))))->asValue();
+        return JSON::Value::create(String(byteCast<char8_t>(unsafeSpan(g_value_get_string(value)))).releaseImpl())->asValue();
 
     GST_WARNING("Unhandled GValue type: %s", G_VALUE_TYPE_NAME(value));
     return { };
@@ -1823,7 +1830,7 @@ static RefPtr<JSON::Value> gstStructureToJSON(const GstStructure* structure)
 
     gstStructureForeach(structure, [&](auto id, auto value) -> bool {
         if (auto jsonValue = gstStructureValueToJSON(value))
-            resultValue->setValue(gstIdToString(id), jsonValue->releaseNonNull());
+            resultValue->setValue(gstIdToString(id).releaseImpl(), jsonValue->releaseNonNull());
         return TRUE;
     });
     return resultValue;

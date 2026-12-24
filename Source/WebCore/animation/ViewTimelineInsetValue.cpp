@@ -30,6 +30,7 @@
 #include "Document.h"
 #include "StylePrimitiveNumericTypes+TypedCSSOMConversions.h"
 #include "StyleViewTimelineInsetItem.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
@@ -49,7 +50,7 @@ static std::optional<Style::ViewTimelineInsetItem::Offset> convertToInsetOffset(
 
 static std::optional<Style::ViewTimelineInsetItem::Offset> convertToInsetOffset(Ref<CSSOMKeywordValue>&& keywordValue)
 {
-    if (keywordValue->value() == "auto"_s)
+    if (Ref { WTF::move(keywordValue) }->value() == "auto"_s)
         return Style::ViewTimelineInsetItem::Offset { CSS::Keyword::Auto { } };
     return std::nullopt;
 }
@@ -74,14 +75,15 @@ std::optional<Style::ViewTimelineInsetItem> validateViewTimelineInset(ViewTimeli
             if (!numberOfInsets || numberOfInsets > 2)
                 return std::nullopt;
 
-            auto start = convertToInsetOffset(WTF::move(sequence[0]));
+            Borrow insets { sequence };
+            auto start = convertToInsetOffset(WTF::move(insets[0]));
             if (!start)
                 return std::nullopt;
 
             if (numberOfInsets == 1)
                 return Style::ViewTimelineInsetItem { WTF::move(*start) };
 
-            auto end = convertToInsetOffset(WTF::move(sequence[1]));
+            auto end = convertToInsetOffset(WTF::move(insets[1]));
             if (!end)
                 return std::nullopt;
 

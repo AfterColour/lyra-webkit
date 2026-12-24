@@ -27,6 +27,7 @@
 
 #include <WebCore/InlineIteratorBox.h>
 #include <WebCore/RenderText.h>
+#include <WebCore/TextRun.h>
 
 namespace WebCore::InlineIterator {
 
@@ -46,10 +47,21 @@ public:
     unsigned length() const;
 
     TextBoxSelectableRange selectableRange() const;
+    // The part of truncated text (see text-overflow) that is hidden.
+    std::optional<TextBoxSelectableRange> hiddenRange() const;
 
     NODELETE const FontCascade& fontCascade() const;
 
     TextRun textRun(TextRunMode = TextRunMode::Painting) const;
+
+    // The content that is visible, with the run, the selectable range and the rect that measure it together: all of it,
+    // or only the visible part of truncated text (see text-overflow). In editing mode, the run leaves out the hyphen.
+    struct VisibleContent {
+        TextRun textRun;
+        TextBoxSelectableRange selectableRange;
+        FloatRect logicalRect; // Ignoring inline direction, like logicalRectIgnoringInlineDirection().
+    };
+    VisibleContent visibleContent(TextRunMode = TextRunMode::Painting) const;
 
     const RenderText& renderer() const { return downcast<RenderText>(Box::renderer()); }
 
@@ -107,6 +119,9 @@ inline TextBoxSelectableRange TextBox::selectableRange() const
 {
     auto& box = displayBox();
     auto& textContent = box.text();
+    // Truncated text is rendered (and selected) as its visible part, without the hyphen, which is at the end of the content.
+    if (textContent.isPartiallyVisible())
+        return { start() + static_cast<unsigned>(textContent.visibleContentStart()), static_cast<unsigned>(textContent.visibleContentLength()) };
     auto extraTrailingLength = [&] -> unsigned {
         if (textContent.hasHyphen())
             return protect(box.style())->hyphenString().length();
@@ -116,10 +131,19 @@ inline TextBoxSelectableRange TextBox::selectableRange() const
         start(),
         length(),
         extraTrailingLength(),
-        box.isLineBreak(),
-        textContent.partiallyVisibleContentLength(),
-        (line().isLeftToRightInlineDirection() ? TextDirection::LTR : TextDirection::RTL) != direction()
+        box.isLineBreak()
     };
+}
+
+inline std::optional<TextBoxSelectableRange> TextBox::hiddenRange() const
+{
+    auto& textContent = displayBox().text();
+    if (!textContent.isPartiallyVisible())
+        return { };
+    auto hiddenLength = length() - static_cast<unsigned>(textContent.visibleContentLength());
+    if (textContent.visibleContentStart())
+        return TextBoxSelectableRange { start(), hiddenLength };
+    return TextBoxSelectableRange { end() - hiddenLength, hiddenLength };
 }
 
 }

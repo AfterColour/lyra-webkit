@@ -215,7 +215,7 @@ void UnrealizedCoreTextFont::addAttributesForFontPalettes(CFMutableDictionaryRef
     );
 }
 
-static void applyFeatures(CFMutableDictionaryRef attributes, const FeaturesMap& featuresToBeApplied)
+static void applyFeatures(CFMutableDictionaryRef attributes, const FontFeatureSettings& featuresToBeApplied)
 {
     if (featuresToBeApplied.isEmpty())
         return;
@@ -226,10 +226,8 @@ static void applyFeatures(CFMutableDictionaryRef attributes, const FeaturesMap& 
     else
         featureArray = adoptCF(CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks));
 
-    for (auto& p : featuresToBeApplied) {
-        auto feature = FontFeature(p.key, p.value);
+    for (auto& feature : featuresToBeApplied)
         appendOpenTypeFeature(featureArray.get(), feature);
-    }
 
     CFDictionarySetValue(attributes, kCTFontFeatureSettingsAttribute, featureArray.get());
 }
@@ -259,13 +257,10 @@ void UnrealizedCoreTextFont::modifyFromContext(CFMutableDictionaryRef attributes
 {
     auto fontStyleAxis = variationStyleAxis(fontDescription, fontCreationContext.fontFaceCapabilities());
     const auto& variations = fontDescription.variationSettings();
-    const auto& features = fontDescription.featureSettings();
-    const auto& variantSettings = fontDescription.variantSettings();
-    auto textRenderingMode = fontDescription.textRenderingMode();
-    auto shouldDisableLigaturesForSpacing = fontDescription.shouldDisableLigaturesForSpacing();
 
-    // This algorithm is described at https://drafts.csswg.org/css-fonts-4/#feature-variation-precedence
-    FeaturesMap featuresToBeApplied;
+    FontFeatureSettings featuresToBeApplied;
+
+    // The order of the variations is described at https://drafts.csswg.org/css-fonts-4/#feature-variation-precedence
     VariationsMap variationsToBeApplied;
 
     // The system font is somewhat magical. Don't mess with its variations.
@@ -282,33 +277,12 @@ void UnrealizedCoreTextFont::modifyFromContext(CFMutableDictionaryRef attributes
 
     // FIXME: Implement the font-variation-settings descriptor inside @font-face
 
-    if (fontCreationContext.fontFaceFeatures()) {
-        for (auto& fontFaceFeature : *fontCreationContext.fontFaceFeatures())
-            featuresToBeApplied.set(fontFaceFeature.tag(), fontFaceFeature.value());
-    }
+    if (auto* features = fontCreationContext.features())
+        featuresToBeApplied.insert(*features);
 
     addAttributesForOpticalSizing(attributes, variationsToBeApplied, opticalSizingType, size);
 
-    for (auto& newFeature : computeFeatureSettingsFromVariants(variantSettings, fontCreationContext.fontFeatureValues()))
-        featuresToBeApplied.set(newFeature.key, newFeature.value);
-
-    if (textRenderingMode == TextRenderingMode::OptimizeSpeed) {
-        featuresToBeApplied.set(fontFeatureTag("liga"), 0);
-        featuresToBeApplied.set(fontFeatureTag("clig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("dlig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("hlig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("calt"), 0);
-    }
-    if (shouldDisableLigaturesForSpacing) {
-        featuresToBeApplied.set(fontFeatureTag("liga"), 0);
-        featuresToBeApplied.set(fontFeatureTag("clig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("dlig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("hlig"), 0);
-        // Core Text doesn't disable calt when letter-spacing is applied, so we won't either.
-    }
-
-    for (auto& newFeature : features)
-        featuresToBeApplied.set(newFeature.tag(), newFeature.value());
+    featuresToBeApplied.insert(fontDescription.features());
 
     for (auto& newVariation : variations)
         variationsToBeApplied.set(newVariation.tag(), newVariation.value());

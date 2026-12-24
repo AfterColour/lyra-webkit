@@ -18,6 +18,7 @@
 #include "libANGLE/Context.h"
 #include "libANGLE/angletypes.h"
 #include "libANGLE/formatutils.h"
+#include "libANGLE/renderer/BlitGeometry.h"
 #include "libANGLE/renderer/wgpu/BufferWgpu.h"
 #include "libANGLE/renderer/wgpu/ContextWgpu.h"
 #include "libANGLE/renderer/wgpu/RenderTargetWgpu.h"
@@ -26,6 +27,17 @@
 
 namespace rx
 {
+
+namespace
+{
+
+gl::Extents GetRenderTargetLevelSize(RenderTargetWgpu *renderTarget)
+{
+    webgpu::ImageHelper *image = renderTarget->getImage();
+    return wgpu_gl::GetExtents(image->getLevelSize(image->toWgpuLevel(renderTarget->getGlLevel())));
+}
+
+}  // namespace
 
 FramebufferWgpu::FramebufferWgpu(const gl::FramebufferState &state) : FramebufferImpl(state)
 {
@@ -230,7 +242,7 @@ angle::Result FramebufferWgpu::clearImpl(const gl::Context *context,
         ANGLE_TRY(flushAttachmentUpdates(context, mState.getColorAttachmentsMask(), true));
 
         // If a scissor, need to flip the clearArea if this framebuffer is flipped.
-        if (flipY())
+        if (getFlipY())
         {
             scissoredRenderArea.y =
                 mState.getDimensions().height - scissoredRenderArea.y - scissoredRenderArea.height;
@@ -423,17 +435,6 @@ angle::Result FramebufferWgpu::readPixels(const gl::Context *context,
                                           gl::Buffer *packBuffer,
                                           void *ptrOrOffset)
 {
-    // Get the pointer to write to from the argument or the pack buffer
-    GLubyte *pixels = nullptr;
-    if (packBuffer != nullptr)
-    {
-        UNREACHABLE();
-    }
-    else
-    {
-        pixels = reinterpret_cast<GLubyte *>(ptrOrOffset);
-    }
-
     // Clip read area to framebuffer.
     const gl::Extents fbSize = getState().getReadPixelsAttachment(format)->getSize();
     const gl::Rectangle fbRect(0, 0, fbSize.width, fbSize.height);
@@ -453,7 +454,7 @@ angle::Result FramebufferWgpu::readPixels(const gl::Context *context,
                                                        origArea, clippedArea, &params,
                                                        &outputSkipBytes));
 
-    if (flipY())
+    if (getFlipY())
     {
         params.reverseRowOrder = !params.reverseRowOrder;
     }
@@ -467,12 +468,46 @@ angle::Result FramebufferWgpu::readPixels(const gl::Context *context,
     // The read comes after the updates staged for the attachment. The sync of the framebuffer may
     // have left them staged, as for a draw or a clear that records nothing.
     ANGLE_TRY(readRT->flushImageStagedUpdates(contextWgpu));
+    ANGLE_TRY(getResolvedReadRenderTarget(contextWgpu, &readRT));
 
     webgpu::ImageHelper *sourceImageHelper = readRT->getImage();
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(
-        sourceImageHelper->readPixels(contextWgpu, flippedArea, params, readRT->getLevelIndex(),
-                                      layer, static_cast<uint8_t *>(pixels) + outputSkipBytes)));
+    if (packBuffer == nullptr)
+    {
+        ANGLE_UNSAFE_TODO(ANGLE_TRY(sourceImageHelper->readPixels(
+            contextWgpu, flippedArea, params, readRT->getLevelIndex(), layer,
+            static_cast<uint8_t *>(ptrOrOffset) + outputSkipBytes)));
+        return angle::Result::Continue;
+    }
 
+    // The OpenGL ES 3.0 specification, section 4.3.1: with a pixel pack buffer bound,
+    // `ptrOrOffset` is the offset in the buffer where the pixels are written. The pixels are packed
+    // in memory, and written to the buffer after the commands issued so far, as glBufferSubData.
+    // The packed rows are GL_PACK_ROW_LENGTH apart, and the bytes between them keep their
+    // contents, which are read first.
+    BufferWgpu *bufferWgpu                          = GetImplAs<BufferWgpu>(packBuffer);
+    angle::CheckedNumeric<size_t> checkedDataOffset = reinterpret_cast<uintptr_t>(ptrOrOffset);
+    checkedDataOffset += outputSkipBytes;
+    const size_t rowBytes = static_cast<size_t>(params.area.width) * params.destFormat->pixelBytes;
+    angle::CheckedNumeric<size_t> checkedDataSize = params.area.height - 1;
+    checkedDataSize *= params.outputPitch;
+    checkedDataSize += rowBytes;
+    size_t dataOffset = 0;
+    size_t dataSize   = 0;
+    ANGLE_CHECK_GL_MATH(contextWgpu, checkedDataOffset.AssignIfValid(&dataOffset) &&
+                                         checkedDataSize.AssignIfValid(&dataSize));
+
+    angle::MemoryBuffer data;
+    ANGLE_TRY(contextWgpu->resizeMemoryBuffer(&data, dataSize));
+    if (params.area.height > 1 && params.outputPitch > rowBytes)
+    {
+        ANGLE_TRY(bufferWgpu->readData(contextWgpu, dataOffset, data.span()));
+    }
+    ANGLE_TRY(sourceImageHelper->readPixels(contextWgpu, flippedArea, params,
+                                            readRT->getLevelIndex(), layer, data.data()));
+
+    BufferFeedback feedback;
+    ANGLE_TRY(bufferWgpu->writeData(contextWgpu, dataOffset, data.span(), &feedback));
+    packBuffer->applyImplFeedback(context, feedback);
     return angle::Result::Continue;
 }
 
@@ -482,22 +517,34 @@ angle::Result FramebufferWgpu::blit(const gl::Context *context,
                                     GLbitfield mask,
                                     GLenum filter)
 {
-    ContextWgpu *contextWgpu = GetImplAs<ContextWgpu>(context);
-    bool blitColor           = IsMaskFlagSet(mask, static_cast<GLbitfield>(GL_COLOR_BUFFER_BIT));
-    bool blitDepth           = IsMaskFlagSet(mask, static_cast<GLbitfield>(GL_DEPTH_BUFFER_BIT));
-    bool blitStencil         = IsMaskFlagSet(mask, static_cast<GLbitfield>(GL_STENCIL_BUFFER_BIT));
+    // gl::Framebuffer::blit() calls blitRanges().
+    UNREACHABLE();
+    return angle::Result::Stop;
+}
 
-    const gl::Framebuffer *readFBO = context->getState().getReadFramebuffer();
-    FramebufferWgpu *readFBOWgpu   = GetImplAs<FramebufferWgpu>(readFBO);
-    bool srcFlipY                  = readFBOWgpu->flipY();
-    bool dstFlipY                  = flipY();
-
-    const gl::Rectangle *scissor = nullptr;
-    if (context->getState().isScissorTestEnabled())
+angle::Result FramebufferWgpu::blitRanges(const gl::Context *context, const gl::BlitRanges &ranges)
+{
+    // The front end computes the destination pixels that the blit writes, and limits the mask to
+    // the buffers that both framebuffers have, which are those that the OpenGL ES 3.0
+    // specification, section 4.3.3, blits.
+    const gl::Rectangle &dstScissor = ranges.dstScissor;
+    if (dstScissor.empty())
     {
-        scissor = &context->getState().getScissor();
+        return angle::Result::Continue;
     }
+    const GLenum filter    = ranges.filter;
+    const bool blitColor   = (ranges.mask & GL_COLOR_BUFFER_BIT) != 0;
+    const bool blitDepth   = (ranges.mask & GL_DEPTH_BUFFER_BIT) != 0;
+    const bool blitStencil = (ranges.mask & GL_STENCIL_BUFFER_BIT) != 0;
 
+    const gl::Framebuffer *readFramebuffer = context->getState().getReadFramebuffer();
+    FramebufferWgpu *readFBOWgpu           = GetImplAs<FramebufferWgpu>(readFramebuffer);
+
+    // The geometry of each pair of a source and a destination subresource is computed with the
+    // level sizes of their render targets, which flip them as for readPixels() (getReadArea()).
+    // The shader computes the quotient of the exact mapping for m < 2^16
+    // (UtilsWgpu::getBlitShaderModule()).
+    constexpr uint32_t kMaxExactDstCount = 1 << 16;
     if (blitColor)
     {
         RenderTargetWgpu *readRenderTarget = readFBOWgpu->getReadPixelsRenderTarget();
@@ -510,19 +557,11 @@ angle::Result FramebufferWgpu::blit(const gl::Context *context,
                 mRenderTargetCache.getColorDraw(mState, drawBufferIdx);
             ASSERT(drawRenderTarget);
 
-            if (formatsAndSizesMatchForDirectCopy(context, readFBOWgpu, readRenderTarget,
-                                                  drawRenderTarget, sourceArea, destArea))
-            {
-                ANGLE_TRY(blitWithDirectCopy(contextWgpu, readRenderTarget, drawRenderTarget,
-                                             sourceArea, destArea, srcFlipY, dstFlipY,
-                                             WGPUTextureAspect_All));
-            }
-            else
-            {
-                ANGLE_TRY(blitWithShader(context, readRenderTarget, drawRenderTarget, sourceArea,
-                                         destArea, filter, srcFlipY, dstFlipY,
-                                         WGPUTextureAspect_All, scissor));
-            }
+            const BlitGeometry geometry = GetBlitGeometry(
+                ranges, *readFBOWgpu, GetRenderTargetLevelSize(readRenderTarget), *this,
+                GetRenderTargetLevelSize(drawRenderTarget), filter, kMaxExactDstCount);
+            ANGLE_TRY(
+                blitColorAttachment(context, geometry, readRenderTarget, drawRenderTarget, filter));
         }
     }
 
@@ -533,34 +572,12 @@ angle::Result FramebufferWgpu::blit(const gl::Context *context,
 
         if (readRT && drawRT)
         {
-            WGPUTextureAspect aspect = WGPUTextureAspect_All;
-            if (blitDepth && blitStencil)
-            {
-                aspect = WGPUTextureAspect_All;
-            }
-            else if (blitDepth)
-            {
-                aspect = WGPUTextureAspect_DepthOnly;
-            }
-            else if (blitStencil)
-            {
-                aspect = WGPUTextureAspect_StencilOnly;
-            }
-
-            if (formatsAndSizesMatchForDirectCopy(context, readFBOWgpu, readRT, drawRT, sourceArea,
-                                                  destArea))
-            {
-                ANGLE_TRY(blitWithDirectCopy(contextWgpu, readRT, drawRT, sourceArea, destArea,
-                                             srcFlipY, dstFlipY, aspect));
-            }
-            else
-            {
-                // The other blits record the updates staged for both images first
-                // (getBlitImageAndSize()).
-                ANGLE_TRY(readRT->getImage()->flushStagedUpdates(contextWgpu));
-                ANGLE_TRY(drawRT->getImage()->flushStagedUpdates(contextWgpu));
-                UNIMPLEMENTED();
-            }
+            // Depth and stencil blits are GL_NEAREST.
+            const BlitGeometry geometry =
+                GetBlitGeometry(ranges, *readFBOWgpu, GetRenderTargetLevelSize(readRT), *this,
+                                GetRenderTargetLevelSize(drawRT), GL_NEAREST, kMaxExactDstCount);
+            ANGLE_TRY(blitDepthStencilAttachment(context, geometry, readRT, drawRT, blitDepth,
+                                                 blitStencil));
         }
     }
 
@@ -593,17 +610,12 @@ angle::Result FramebufferWgpu::syncState(const gl::Context *context,
             {
                 ANGLE_TRY(mRenderTargetCache.updateDepthStencilRenderTarget(context, mState));
                 dirtyDepthStencilAttachment = true;
-                // Update the current depth stencil texture format let the context know if this
-                // framebuffer is bound for draw
+                // Update the current depth stencil texture format. onFramebufferChange() lets the
+                // context know if this framebuffer is bound for draw.
                 RenderTargetWgpu *rt       = mRenderTargetCache.getDepthStencil();
                 mCurrentDepthStencilFormat = (rt && rt->getImage())
                                                  ? rt->getImage()->toWgpuTextureFormat()
                                                  : WGPUTextureFormat_Undefined;
-                if (binding == GL_DRAW_FRAMEBUFFER)
-                {
-                    contextWgpu->setDepthStencilFormat(mCurrentDepthStencilFormat);
-                }
-
                 break;
             }
 
@@ -617,7 +629,7 @@ angle::Result FramebufferWgpu::syncState(const gl::Context *context,
                 break;
             case gl::Framebuffer::DIRTY_BIT_FLIP_Y:
                 // The flip changes how the GL window coordinates map to the framebuffer
-                // coordinates of WebGPU (flipY()). The context needs to update the state of the
+                // coordinates of WebGPU (getFlipY()). The context needs to update the state of the
                 // draw framebuffer that depends on it. This framebuffer may be synced for a read
                 // while it is also the draw framebuffer, which consumes the dirty bit.
                 if (GetImplAs<FramebufferWgpu>(context->getState().getDrawFramebuffer()) == this)
@@ -654,6 +666,16 @@ angle::Result FramebufferWgpu::syncState(const gl::Context *context,
                 ANGLE_TRY(mRenderTargetCache.updateColorRenderTarget(context, mState, colorIndexGL,
                                                                      &readColorTargetUpdated));
 
+                // A color buffer without alpha may be stored in a format with alpha. Its alpha is
+                // 1, and the context masks it in the render pipelines, so that draws keep it.
+                RenderTargetWgpu *colorRT = mRenderTargetCache.getColors()[colorIndexGL];
+                mEmulatedAlphaAttachmentMask.set(
+                    colorIndexGL,
+                    colorRT && colorRT->getImage() &&
+                        angle::Format::Get(colorRT->getImage()->getIntendedFormatID()).alphaBits ==
+                            0 &&
+                        angle::Format::Get(colorRT->getImage()->getActualFormatID()).alphaBits > 0);
+
                 // Window system framebuffer only have one color attachment and its property should
                 // never change unless via DIRTY_BIT_DRAW_BUFFERS bit.
                 if (!mState.isDefault())
@@ -661,22 +683,22 @@ angle::Result FramebufferWgpu::syncState(const gl::Context *context,
                     contextWgpu->updatePipelineColorMasks();
                 }
 
-                // Update the current color texture formats let the context know if this framebuffer
-                // is bound for draw
+                // Update the current color texture formats. onFramebufferChange() lets the context
+                // know if this framebuffer is bound for draw.
                 RenderTargetWgpu *rt = mRenderTargetCache.getColorDraw(mState, colorIndexGL);
                 mCurrentColorAttachmentFormats[colorIndexGL] =
                     (rt && rt->getImage()) ? rt->getImage()->toWgpuTextureFormat()
                                            : WGPUTextureFormat_Undefined;
-                if (binding == GL_DRAW_FRAMEBUFFER)
-                {
-                    contextWgpu->setColorAttachmentFormat(
-                        colorIndexGL, mCurrentColorAttachmentFormats[colorIndexGL]);
-                }
 
                 dirtyColorAttachments.set(colorIndexGL);
                 break;
             }
         }
+    }
+
+    if (dirtyDepthStencilAttachment || dirtyColorAttachments.any())
+    {
+        updateCurrentSampleCount();
     }
 
     // A draw or a clear records the updates staged for the attachments when it starts the render
@@ -706,9 +728,47 @@ angle::Result FramebufferWgpu::getSamplePosition(const gl::Context *context,
     return angle::Result::Continue;
 }
 
+void FramebufferWgpu::updateCurrentSampleCount()
+{
+    // The front end checks that all the attachments of a complete framebuffer have the same sample
+    // count.
+    mCurrentSampleCount = 1;
+    for (size_t colorIndexGL : mState.getColorAttachmentsMask())
+    {
+        RenderTargetWgpu *renderTarget = mRenderTargetCache.getColors()[colorIndexGL];
+        if (renderTarget && renderTarget->getImage() && renderTarget->getImage()->isInitialized())
+        {
+            mCurrentSampleCount = renderTarget->getImage()->getSamples();
+            return;
+        }
+    }
+    RenderTargetWgpu *depthStencil = mRenderTargetCache.getDepthStencil();
+    if (depthStencil && depthStencil->getImage() && depthStencil->getImage()->isInitialized())
+    {
+        mCurrentSampleCount = depthStencil->getImage()->getSamples();
+    }
+}
+
 RenderTargetWgpu *FramebufferWgpu::getReadPixelsRenderTarget() const
 {
     return mRenderTargetCache.getColorRead(mState);
+}
+
+angle::Result FramebufferWgpu::getResolvedReadRenderTarget(ContextWgpu *contextWgpu,
+                                                           RenderTargetWgpu **renderTarget)
+{
+    // The color buffer of a multisampled default framebuffer holds the combination of the samples
+    // of the multisampled color buffer (OpenGL ES 3.0 specification, sections 3.3 and 4.1.3),
+    // which the reads read. The samples are combined when the color buffer is read.
+    RenderTargetWgpu *resolveTarget = (*renderTarget)->getResolveTarget();
+    if (resolveTarget == nullptr)
+    {
+        return angle::Result::Continue;
+    }
+    ASSERT(mState.isDefault());
+    ANGLE_TRY((*renderTarget)->resolve(contextWgpu));
+    *renderTarget = resolveTarget;
+    return angle::Result::Continue;
 }
 
 angle::Result FramebufferWgpu::flushOneColorAttachmentUpdate(const gl::Context *context,
@@ -776,6 +836,21 @@ angle::Result FramebufferWgpu::startNewRenderPass(ContextWgpu *contextWgpu)
     webgpu::PackedRenderPassDescriptor newRenderPass = createRenderPassDesc();
     ANGLE_TRY(flushAttachmentUpdatesForRenderPass(contextWgpu, &newRenderPass));
     ANGLE_TRY(contextWgpu->startRenderPass(newRenderPass));
+
+    // The uploads to the attachments after this end the render pass.
+    for (size_t colorIndexGL : mState.getColorAttachmentsMask())
+    {
+        RenderTargetWgpu *renderTarget = mRenderTargetCache.getColorDraw(mState, colorIndexGL);
+        contextWgpu->onImageUsedByRenderPass(renderTarget->getImage());
+        if (RenderTargetWgpu *resolveTarget = renderTarget->getResolveTarget())
+        {
+            contextWgpu->onImageUsedByRenderPass(resolveTarget->getImage());
+        }
+    }
+    if (RenderTargetWgpu *renderTarget = mRenderTargetCache.getDepthStencil())
+    {
+        contextWgpu->onImageUsedByRenderPass(renderTarget->getImage());
+    }
 
     return angle::Result::Continue;
 }
@@ -869,7 +944,7 @@ gl::Rectangle FramebufferWgpu::getReadArea(const gl::Context *context,
     }
     ASSERT(readRT);
     gl::Rectangle flippedArea = glArea;
-    if (flipY())
+    if (getFlipY())
     {
         flippedArea.y = readRT->getImage()->getLevelSize(readRT->getLevelIndex()).height -
                         flippedArea.y - flippedArea.height;
@@ -878,99 +953,11 @@ gl::Rectangle FramebufferWgpu::getReadArea(const gl::Context *context,
     return flippedArea;
 }
 
-bool FramebufferWgpu::formatsAndSizesMatchForDirectCopy(const gl::Context *context,
-                                                        const FramebufferWgpu *readFramebuffer,
-                                                        RenderTargetWgpu *readRenderTarget,
-                                                        RenderTargetWgpu *drawRenderTarget,
-                                                        const gl::Rectangle &sourceArea,
-                                                        const gl::Rectangle &destArea) const
-{
-    bool isScissorEnabled = context->getState().isScissorTestEnabled();
-    bool scissorMatches = !isScissorEnabled || context->getState().getScissor().encloses(destArea);
-    bool geometryMatches =
-        sourceArea.width == destArea.width && sourceArea.height == destArea.height;
-    bool flipsMatch = readFramebuffer->flipY() == flipY();
-
-    webgpu::ImageHelper *srcImage = readRenderTarget->getImage();
-    webgpu::ImageHelper *dstImage = drawRenderTarget->getImage();
-
-    WGPUTextureFormat wgpuFormat = srcImage->toWgpuTextureFormat();
-    if (wgpuFormat == WGPUTextureFormat_Depth24Plus ||
-        wgpuFormat == WGPUTextureFormat_Depth24PlusStencil8)
-    {
-        return false;
-    }
-
-    bool formatsMatch      = srcImage->getActualFormatID() == dstImage->getActualFormatID();
-    bool srcIsMultisampled = srcImage->getSamples() > 1;
-
-    WGPUExtent3D srcLevelSize =
-        srcImage->getLevelSize(srcImage->toWgpuLevel(readRenderTarget->getGlLevel()));
-    WGPUExtent3D dstLevelSize =
-        dstImage->getLevelSize(dstImage->toWgpuLevel(drawRenderTarget->getGlLevel()));
-
-    auto isWithinBounds = [](const gl::Rectangle &rect, const WGPUExtent3D &size) {
-        return rect.x >= 0 && rect.y >= 0 && rect.width >= 0 && rect.height >= 0 &&
-               static_cast<uint32_t>(rect.x + rect.width) <= size.width &&
-               static_cast<uint32_t>(rect.y + rect.height) <= size.height;
-    };
-
-    bool boundsMatch =
-        isWithinBounds(sourceArea, srcLevelSize) && isWithinBounds(destArea, dstLevelSize);
-
-    return scissorMatches && geometryMatches && flipsMatch && formatsMatch && !srcIsMultisampled &&
-           boundsMatch;
-}
-
-angle::Result FramebufferWgpu::blitWithDirectCopy(ContextWgpu *contextWgpu,
-                                                  RenderTargetWgpu *readRenderTarget,
-                                                  RenderTargetWgpu *drawRenderTarget,
-                                                  const gl::Rectangle &sourceArea,
-                                                  const gl::Rectangle &destArea,
-                                                  bool srcFlipY,
-                                                  bool dstFlipY,
-                                                  WGPUTextureAspect aspect)
-{
-    webgpu::ImageHelper *srcImage;
-    webgpu::ImageHelper *dstImage;
-    WGPUExtent3D srcLevelSize;
-    WGPUExtent3D dstLevelSize;
-
-    ANGLE_TRY(getBlitImageAndSize(contextWgpu, readRenderTarget, &srcImage, &srcLevelSize));
-    ANGLE_TRY(getBlitImageAndSize(contextWgpu, drawRenderTarget, &dstImage, &dstLevelSize));
-
-    gl::Box sourceBox(sourceArea.x, sourceArea.y, 0, sourceArea.width, sourceArea.height, 1);
-    if (srcFlipY)
-    {
-        sourceBox.y = srcLevelSize.height - sourceArea.y - sourceArea.height;
-    }
-
-    gl::Offset dstOffset(destArea.x, destArea.y, 0);
-    if (dstFlipY)
-    {
-        dstOffset.y = dstLevelSize.height - destArea.y - destArea.height;
-    }
-    dstOffset.z = drawRenderTarget->getLayer();
-
-    gl::ImageIndex dstIndex = gl::ImageIndex::Make2D(drawRenderTarget->getGlLevel().get());
-
-    ANGLE_TRY(dstImage->CopyImage(contextWgpu, srcImage, dstIndex, dstOffset,
-                                  readRenderTarget->getGlLevel(), readRenderTarget->getLayer(),
-                                  sourceBox, aspect));
-
-    return angle::Result::Continue;
-}
-
-angle::Result FramebufferWgpu::blitWithShader(const gl::Context *context,
-                                              RenderTargetWgpu *readRenderTarget,
-                                              RenderTargetWgpu *drawRenderTarget,
-                                              const gl::Rectangle &sourceArea,
-                                              const gl::Rectangle &destArea,
-                                              GLenum filter,
-                                              bool srcFlipY,
-                                              bool dstFlipY,
-                                              WGPUTextureAspect aspect,
-                                              const gl::Rectangle *scissor)
+angle::Result FramebufferWgpu::blitColorAttachment(const gl::Context *context,
+                                                   const BlitGeometry &geometry,
+                                                   RenderTargetWgpu *readRenderTarget,
+                                                   RenderTargetWgpu *drawRenderTarget,
+                                                   GLenum filter)
 {
     ContextWgpu *contextWgpu = GetImplAs<ContextWgpu>(context);
     webgpu::ImageHelper *srcImage;
@@ -980,6 +967,28 @@ angle::Result FramebufferWgpu::blitWithShader(const gl::Context *context,
 
     ANGLE_TRY(getBlitImageAndSize(contextWgpu, readRenderTarget, &srcImage, &srcLevelSize));
     ANGLE_TRY(getBlitImageAndSize(contextWgpu, drawRenderTarget, &dstImage, &dstLevelSize));
+
+    webgpu::UtilsWgpu::BlitParams params;
+    params.geometry = geometry;
+    params.dstSize  = dstLevelSize;
+    params.filter   = filter;
+
+    // A copy can't convert between formats. Formats without alpha may be stored in a format with
+    // alpha, whose stored alpha must not be read, and in which an alpha of one must be stored, so
+    // a copy into such a format would carry the source's stored alpha.
+    const bool srcHasAlpha    = angle::Format::Get(srcImage->getIntendedFormatID()).alphaBits != 0;
+    const bool dstHasAlpha    = angle::Format::Get(dstImage->getIntendedFormatID()).alphaBits != 0;
+    const bool dstStoresAlpha = angle::Format::Get(dstImage->getActualFormatID()).alphaBits != 0;
+    const bool canCopyTexels     = srcImage->getActualFormatID() == dstImage->getActualFormatID() &&
+                                   (!dstStoresAlpha || (srcHasAlpha && dstHasAlpha));
+    const bool srcIsMultisampled = srcImage->getSamples() > 1;
+    gl::Offset srcOrigin;
+    const bool isUnscaledAndUnflipped = IsBlitUnscaledAndUnflipped(geometry, &srcOrigin);
+    if (canCopyTexels && !srcIsMultisampled && isUnscaledAndUnflipped)
+    {
+        return blitWithDirectCopy(contextWgpu, readRenderTarget, drawRenderTarget, geometry,
+                                  srcOrigin, WGPUTextureAspect_All);
+    }
 
     webgpu::TextureViewHandle dstView;
     angle::FormatID dstViewFormatID = dstImage->getActualFormatID();
@@ -1001,18 +1010,125 @@ angle::Result FramebufferWgpu::blitWithShader(const gl::Context *context,
             WGPUTextureAspect_All, WGPUTextureFormat_Undefined));
     }
 
-    const angle::Format &srcAngleFormat = angle::Format::Get(srcImage->getIntendedFormatID());
-
-    // Fallback to regular shader-based blit
     webgpu::TextureViewHandle srcView;
-    ANGLE_TRY(srcImage->createTextureViewSingleLevel(readRenderTarget->getGlLevel(),
-                                                     readRenderTarget->getLayer(), srcView, aspect,
-                                                     WGPUTextureFormat_Undefined));
+    ANGLE_TRY(srcImage->createTextureViewSingleLevel(
+        readRenderTarget->getGlLevel(), readRenderTarget->getLayer(), srcView,
+        WGPUTextureAspect_All, WGPUTextureFormat_Undefined));
 
-    ANGLE_TRY(contextWgpu->getUtils()->blit(
-        contextWgpu, srcView, dstView, sourceArea, destArea, srcLevelSize, dstLevelSize, filter,
-        srcFlipY, dstFlipY, srcImage->getSamples(), srcAngleFormat, dstImage->getIntendedFormatID(),
-        dstViewFormatID, scissor));
+    // A render pass resolves a whole multisampled image into a whole 2D image of the same size and
+    // format, for the formats that WebGPU can resolve. Other resolves average the samples in a
+    // draw.
+    if (srcIsMultisampled && canCopyTexels && dstViewFormatID == dstImage->getActualFormatID() &&
+        webgpu::IsResolveSupported(srcImage->toWgpuTextureFormat()) &&
+        dstImage->getTextureDescriptor().dimension == WGPUTextureDimension_2D &&
+        isUnscaledAndUnflipped &&
+        IsBlitOfWholeSubresource(geometry, srcOrigin, wgpu_gl::GetExtents(srcLevelSize),
+                                 wgpu_gl::GetExtents(dstLevelSize)))
+    {
+        return contextWgpu->getUtils()->resolveColor(contextWgpu, srcView, dstView);
+    }
+
+    return contextWgpu->getUtils()->blitColor(
+        contextWgpu, params, srcView, srcImage->getSamples(), srcImage->getIntendedFormatID(),
+        srcImage->getActualFormatID(), dstView, dstImage->getIntendedFormatID(), dstViewFormatID);
+}
+
+angle::Result FramebufferWgpu::blitDepthStencilAttachment(const gl::Context *context,
+                                                          const BlitGeometry &geometry,
+                                                          RenderTargetWgpu *readRenderTarget,
+                                                          RenderTargetWgpu *drawRenderTarget,
+                                                          bool blitDepth,
+                                                          bool blitStencil)
+{
+    ContextWgpu *contextWgpu = GetImplAs<ContextWgpu>(context);
+    webgpu::ImageHelper *srcImage;
+    webgpu::ImageHelper *dstImage;
+    WGPUExtent3D srcLevelSize;
+    WGPUExtent3D dstLevelSize;
+
+    ANGLE_TRY(getBlitImageAndSize(contextWgpu, readRenderTarget, &srcImage, &srcLevelSize));
+    ANGLE_TRY(getBlitImageAndSize(contextWgpu, drawRenderTarget, &dstImage, &dstLevelSize));
+
+    // WebGPU copies depth and stencil only for whole subresources and all their aspects, and
+    // doesn't copy depth24plus.
+    const angle::Format &format        = angle::Format::Get(dstImage->getIntendedFormatID());
+    const WGPUTextureFormat wgpuFormat = dstImage->toWgpuTextureFormat();
+    gl::Offset srcOrigin;
+    if (srcImage->getActualFormatID() == dstImage->getActualFormatID() &&
+        srcImage->getSamples() <= 1 && wgpuFormat != WGPUTextureFormat_Depth24Plus &&
+        wgpuFormat != WGPUTextureFormat_Depth24PlusStencil8 &&
+        (blitDepth || format.depthBits == 0) && (blitStencil || format.stencilBits == 0) &&
+        IsBlitUnscaledAndUnflipped(geometry, &srcOrigin) &&
+        IsBlitOfWholeSubresource(geometry, srcOrigin, wgpu_gl::GetExtents(srcLevelSize),
+                                 wgpu_gl::GetExtents(dstLevelSize)))
+    {
+        return blitWithDirectCopy(contextWgpu, readRenderTarget, drawRenderTarget, geometry,
+                                  srcOrigin, WGPUTextureAspect_All);
+    }
+
+    // Not implemented: blits within one image, which need a copy of the source, because a render
+    // pass can't sample its attachment.
+    const bool sameSubresource =
+        srcImage == dstImage &&
+        readRenderTarget->getLevelIndex() == drawRenderTarget->getLevelIndex() &&
+        readRenderTarget->getLayer() == drawRenderTarget->getLayer();
+    if (sameSubresource)
+    {
+        UNIMPLEMENTED();
+        return angle::Result::Continue;
+    }
+
+    // Sample the aspects separately.
+    const angle::Format &srcFormat = angle::Format::Get(srcImage->getActualFormatID());
+    webgpu::TextureViewHandle srcDepthView;
+    webgpu::TextureViewHandle srcStencilView;
+    if (blitDepth)
+    {
+        ANGLE_TRY(srcImage->createTextureViewSingleLevel(
+            readRenderTarget->getGlLevel(), readRenderTarget->getLayer(), srcDepthView,
+            srcFormat.stencilBits > 0 ? WGPUTextureAspect_DepthOnly : WGPUTextureAspect_All,
+            WGPUTextureFormat_Undefined));
+    }
+    if (blitStencil)
+    {
+        ANGLE_TRY(srcImage->createTextureViewSingleLevel(
+            readRenderTarget->getGlLevel(), readRenderTarget->getLayer(), srcStencilView,
+            srcFormat.depthBits > 0 ? WGPUTextureAspect_StencilOnly : WGPUTextureAspect_All,
+            WGPUTextureFormat_Undefined));
+    }
+
+    webgpu::UtilsWgpu::BlitParams params;
+    params.geometry = geometry;
+    params.dstSize  = dstLevelSize;
+    params.filter   = GL_NEAREST;
+    // Multisampled sources resolve to their first sample, which the OpenGL ES 3.0 specification,
+    // section 4.3.3, allows: depth resolves to a value between the minimum and maximum of the
+    // samples, and stencil to the value of one sample.
+    return contextWgpu->getUtils()->blitDepthStencil(
+        contextWgpu, params, srcDepthView, srcStencilView, srcImage->getSamples(),
+        drawRenderTarget->getTextureView(), dstImage->getActualFormatID());
+}
+
+angle::Result FramebufferWgpu::blitWithDirectCopy(ContextWgpu *contextWgpu,
+                                                  RenderTargetWgpu *readRenderTarget,
+                                                  RenderTargetWgpu *drawRenderTarget,
+                                                  const BlitGeometry &geometry,
+                                                  const gl::Offset &srcOrigin,
+                                                  WGPUTextureAspect aspect)
+{
+    webgpu::ImageHelper *srcImage = readRenderTarget->getImage();
+    webgpu::ImageHelper *dstImage = drawRenderTarget->getImage();
+
+    // Copy the destination texels that the blit writes.
+    const gl::Rectangle dstScissor = geometry.dstScissor();
+    gl::Box sourceBox(srcOrigin.x, srcOrigin.y, 0, dstScissor.width, dstScissor.height, 1);
+    gl::Offset dstOffset(dstScissor.x, dstScissor.y, drawRenderTarget->getLayer());
+
+    gl::ImageIndex dstIndex = gl::ImageIndex::Make2D(drawRenderTarget->getGlLevel().get());
+
+    ANGLE_TRY(dstImage->CopyImage(contextWgpu, srcImage, dstIndex, dstOffset,
+                                  readRenderTarget->getGlLevel(), readRenderTarget->getLayer(),
+                                  sourceBox, aspect));
 
     return angle::Result::Continue;
 }

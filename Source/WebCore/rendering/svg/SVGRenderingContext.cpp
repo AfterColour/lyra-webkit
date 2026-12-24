@@ -27,6 +27,7 @@
 #include "config.h"
 #include "SVGRenderingContext.h"
 
+#include "DisplayIteratorBox.h"
 #include "DocumentPage.h"
 #include "LegacyRenderSVGImage.h"
 #include "LegacyRenderSVGResourceClipper.h"
@@ -64,7 +65,8 @@ SVGRenderingContext::SVGRenderingContext(SVGRenderingContext&& other)
     : m_renderer { other.m_renderer }
     , m_paintInfo { other.m_paintInfo }
     , m_savedContext { other.m_savedContext }
-    , m_filter { other.m_filter }
+    , m_filter { WTF::move(other.m_filter) }
+    , m_filterSourceImage { WTF::move(other.m_filterSourceImage) }
     , m_savedPaintRect { other.m_savedPaintRect }
     , m_renderingFlags { std::exchange(other.m_renderingFlags, 0) }
     , m_pathClippingIsEntirelyWithinRendererContents { other.m_pathClippingIsEntirelyWithinRendererContents }
@@ -80,11 +82,16 @@ SVGRenderingContext::~SVGRenderingContext()
     ASSERT(m_renderer && m_paintInfo);
 
     if (m_renderingFlags & EndFilterLayer) {
-        ASSERT(m_filter);
-        GraphicsContext* contextPtr = &m_paintInfo->context();
-        protect(m_filter)->postApplyResource(*protect(m_renderer), contextPtr, { }, nullptr, nullptr);
+        // The filter's renderer may have been destroyed by a layout triggered while painting its
+        // source image (e.g. an external SVG filter laid out by a nested SVGImage paint). If so,
+        // skip postApplyResource() but still restore the paint context and release the source image.
+        if (CheckedPtr filter = m_filter) {
+            GraphicsContext* contextPtr = &m_paintInfo->context();
+            filter->postApplyResource(*protect(m_renderer), contextPtr, { }, nullptr, nullptr);
+        }
         m_paintInfo->setContext(*m_savedContext);
         m_paintInfo->rect = m_savedPaintRect;
+        m_filterSourceImage = nullptr;
     }
 
     if (m_renderingFlags & EndOpacityLayer)
@@ -127,7 +134,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
             isolateMaskForBlending = graphicsElement->shouldIsolateBlending();
     }
 
-    if (!(renderer.document().settings().layerBasedSVGEngineEnabled() && is<RenderSVGText>(renderer))) {
+    if (!(renderer.pageSettings().layerBasedSVGEngineEnabled && is<RenderSVGText>(renderer))) {
         if (opacity < 1 || hasBlendMode || isolateMaskForBlending || hasIsolation) {
             FloatRect repaintRect = renderer.repaintRectInLocalCoordinates();
             m_paintInfo->context().clip(repaintRect);
@@ -150,7 +157,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
 
     // FIXME: Text painting under LBSE reaches this code path, since all text painting code is shared between legacy / LBSE.
     SVGResources* resources = nullptr;
-    if (!renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (!renderer.pageSettings().layerBasedSVGEngineEnabled)
         resources = SVGResourcesCache::cachedResourcesForRenderer(renderer);
 
     if (!resources) {
@@ -181,7 +188,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
 
     if (!isRenderingMask) {
         CheckedPtr filter = resources->filter();
-        m_filter = filter;
+        m_filter = filter.get();
         if (filter && !filter->isIdentity()) {
             m_savedContext = &m_paintInfo->context();
             m_savedPaintRect = m_paintInfo->rect;
@@ -190,6 +197,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
             m_renderingFlags |= EndFilterLayer;
             GraphicsContext* contextPtr = &m_paintInfo->context();
             auto result = filter->applyResource(renderer, style, contextPtr, { });
+            m_filterSourceImage = filter->sourceImage(renderer);
             m_paintInfo->setContext(*contextPtr);
             if (!resourceWasApplied(result))
                 return;
@@ -211,9 +219,22 @@ NODELETE static AffineTransform& currentContentTransformation()
     return s_currentContentTransformation;
 }
 
+static CheckedPtr<const RenderObject> accumulateTransformsUpToSVGRoot(const RenderObject& renderer, AffineTransform& transform)
+{
+    for (CheckedPtr<const RenderObject> ancestor = &renderer; ancestor; ancestor = ancestor->parent()) {
+        transform = ancestor->localToParentTransform() * transform;
+        if (ancestor->isRenderOrLegacyRenderSVGRoot())
+            return ancestor;
+    }
+    return nullptr;
+}
+
 float SVGRenderingContext::calculateScreenFontSizeScalingFactor(const RenderObject& renderer)
 {
-    AffineTransform ctm = calculateTransformationToOutermostCoordinateSystem(renderer);
+    // Like for HTML text, the CSS transforms of the outermost <svg> and its ancestors do not affect the font size.
+    AffineTransform ctm = currentContentTransformation();
+    accumulateTransformsUpToSVGRoot(renderer, ctm);
+    ctm.scale(renderer.documentState().deviceScaleFactor);
     return narrowPrecisionToFloat(std::hypot(ctm.xScale(), ctm.yScale()) / std::numbers::sqrt2);
 }
 
@@ -221,18 +242,11 @@ AffineTransform SVGRenderingContext::calculateTransformationToOutermostCoordinat
 {
     AffineTransform absoluteTransform = currentContentTransformation();
 
-    float deviceScaleFactor = renderer.document().deviceScaleFactor();
-    // Walk up the render tree, accumulating SVG transforms.
-    CheckedPtr<const RenderObject> ancestor = &renderer;
-    while (ancestor) {
-        absoluteTransform = ancestor->localToParentTransform() * absoluteTransform;
-        if (ancestor->isRenderOrLegacyRenderSVGRoot())
-            break;
-        ancestor = ancestor->parent();
-    }
+    float deviceScaleFactor = renderer.documentState().deviceScaleFactor;
+    auto svgRoot = accumulateTransformsUpToSVGRoot(renderer, absoluteTransform);
 
     // Continue walking up the layer tree, accumulating CSS transforms.
-    CheckedPtr layer = ancestor ? ancestor->enclosingLayer() : nullptr;
+    CheckedPtr layer = svgRoot ? svgRoot->enclosingLayer() : nullptr;
     while (layer) {
         if (TransformationMatrix* layerTransform = layer->transform())
             absoluteTransform = layerTransform->toAffineTransform() * absoluteTransform;
@@ -259,12 +273,15 @@ void SVGRenderingContext::renderSubtreeToContext(GraphicsContext& context, Rende
     contentTransformation = subtreeContentTransformation * contentTransformation;
 
     ASSERT(!item.needsLayout());
-    Paint::paintSVG(item, info, { });
+    if (CheckedPtr box = dynamicDowncast<RenderBox>(item); box && Paint::isBoxTreeBox(*box))
+        Paint::paint(*DisplayIterator::rootBoxFor(*box), info, box->location());
+    else
+        Paint::paintSVG(item, info, { });
 
     contentTransformation = savedContentTransformation;
 }
 
-void SVGRenderingContext::clipToNativeImage(GraphicsContext& context, const FloatRect& targetRect, const FloatSize& scale, RefPtr<NativeImage>& image, bool safeToClear)
+void SVGRenderingContext::clipToNativeImage(GraphicsContext& context, const IntRect& scaledRect, const FloatSize& scale, RefPtr<NativeImage>& image, bool safeToClear)
 {
     if (!image)
         return;
@@ -272,12 +289,10 @@ void SVGRenderingContext::clipToNativeImage(GraphicsContext& context, const Floa
     AffineTransform absoluteTransform;
     absoluteTransform.scale(scale.width(), scale.height());
 
-    auto absoluteTargetRect = calculateImageBufferRect(targetRect, absoluteTransform);
-
     // The mask image has been created in the absolute coordinate space, as the image should not be scaled.
     // So the actual masking process has to be done in the absolute coordinate space as well.
     context.concatCTM(valueOrDefault(absoluteTransform.inverse()));
-    context.clipToNativeImage(*image, absoluteTargetRect);
+    context.clipToNativeImage(*image, scaledRect);
     context.concatCTM(absoluteTransform);
 
     // When nesting resources, with objectBoundingBox as content unit types, there's no use in caching the

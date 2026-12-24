@@ -600,6 +600,20 @@ String NetworkLoad::description() const
     return emptyString();
 }
 
+String NetworkLoad::directConnectionIPAddress() const
+{
+    if (RefPtr task = m_task)
+        return task->directConnectionIPAddress();
+    return { };
+}
+
+Vector<String> NetworkLoad::resolvedCNAMEChain() const
+{
+    if (RefPtr task = m_task)
+        return task->resolvedCNAMEChain();
+    return { };
+}
+
 void NetworkLoad::setH2PingCallback(const URL& url, CompletionHandler<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>&& completionHandler)
 {
     if (RefPtr task = m_task)

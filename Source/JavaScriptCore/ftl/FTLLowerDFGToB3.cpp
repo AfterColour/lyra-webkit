@@ -124,6 +124,7 @@
 #include "WasmModuleInformation.h"
 #include "WebAssemblyFunction.h"
 #include "YarrJITRegisters.h"
+#include "YarrMatchingContextHolder.h"
 #include <array>
 #include <atomic>
 #include <span>
@@ -332,7 +333,11 @@ public:
         // Make sure that B3 knows that we really care about the mask registers. This forces the
         // constants to be materialized in registers.
         m_proc.addFastConstant(m_numberTag->key());
+        // On ARM64, NotCellMask is only used in bitwise tests, which encode it as a logical
+        // immediate, so it does not need a register.
+#if !CPU(ARM64)
         m_proc.addFastConstant(m_notCellMask->key());
+#endif
 
         // When running FTL code, we already store CodeBlock to CallFrameSlot::codeBlock.
 
@@ -2469,6 +2474,14 @@ private:
             if (abstractValue(m_node->child1()).couldBeType(SpecDoubleImpureNaN))
                 value = m_out.purifyNaN(value);
 
+            if (Graph::valueRepBoxesIntegralDoubleAsInt32(m_node) && abstractValue(m_node->child1()).couldBeType(SpecAnyIntAsDouble)) {
+                LValue asInt = m_out.doubleToInt32(value);
+                LValue isExact = m_out.doubleEqual(m_out.intToDouble(asInt), value);
+                LValue notNegativeZero = m_out.bitOr(m_out.notZero32(asInt), m_out.isZero64(m_out.bitCast(value, Int64)));
+                setJSValue(m_out.select(m_out.bitAnd(isExact, notNegativeZero), boxInt32(asInt), boxDouble(value)));
+                return;
+            }
+
             setJSValue(boxDouble(value));
             return;
         }
@@ -2873,8 +2886,7 @@ private:
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(operand);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
         patchpoint->numGPScratchRegisters = 1;
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
@@ -2964,8 +2976,7 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(left);
         patchpoint->appendSomeRegister(right);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
         patchpoint->numGPScratchRegisters = 1;
@@ -3371,10 +3382,12 @@ private:
                         LBasicBlock negativeNumerator = m_out.newBlock();
                         LBasicBlock continuation = m_out.newBlock();
 
-                        m_out.branch(m_out.lessThan(numerator, m_out.int32Zero), unsure(negativeNumerator), unsure(continuation));
+                        m_out.branch(m_out.lessThan(numerator, m_out.int32Zero), rarely(negativeNumerator), usually(continuation));
 
+                        // The remainder is zero exactly when the low bits of the numerator are.
+                        // Intentionally not using result as its result is harder to know by the compiler.
                         LBasicBlock lastNext = m_out.appendTo(negativeNumerator, continuation);
-                        speculate(NegativeZero, noValue(), nullptr, m_out.isZero32(result));
+                        speculate(NegativeZero, noValue(), nullptr, m_out.isZero32(m_out.bitAnd(numerator, m_out.constInt32(divisor - 1))));
                         m_out.jump(continuation);
 
                         m_out.appendTo(continuation, lastNext);
@@ -4375,8 +4388,9 @@ private:
             LBasicBlock notCellCase = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
 
+            auto valueType = provenType(m_node->child1());
             m_out.branch(
-                isCell(value, provenType(m_node->child1())), unsure(cellCase), unsure(notCellCase));
+                isCell(value, valueType), unsure(cellCase), unsure(notCellCase));
 
             LBasicBlock lastNext = m_out.appendTo(cellCase, notCellCase);
             ValueFromBlock cellResult = m_out.anchor(getById(value, type));
@@ -4385,6 +4399,20 @@ private:
             auto getByIdFunction = appropriateGetByIdGenericFunction(type);
 
             m_out.appendTo(notCellCase, continuation);
+
+            ValueFromBlock numberResult;
+            if (type == AccessType::GetById && (valueType & SpecBytecodeNumber) && m_graph.isPropertyAbsentFromNumbers(globalObject, m_node->cacheableIdentifier())) {
+                LBasicBlock numberCase = m_out.newBlock();
+                LBasicBlock notNumber = m_out.newBlock();
+                m_out.branch(isNumber(value, valueType & ~SpecCell), unsure(numberCase), unsure(notNumber));
+
+                m_out.appendTo(numberCase, notNumber);
+                numberResult = m_out.anchor(m_out.constInt64(JSValue::encode(jsUndefined())));
+                m_out.jump(continuation);
+
+                m_out.appendTo(notNumber, continuation);
+            }
+
             ValueFromBlock notCellResult = m_out.anchor(vmCall(
                 Int64, getByIdFunction,
                 weakPointer(globalObject), value,
@@ -4392,7 +4420,10 @@ private:
             m_out.jump(continuation);
 
             m_out.appendTo(continuation, lastNext);
-            setJSValue(m_out.phi(Int64, cellResult, notCellResult));
+            if (numberResult)
+                setJSValue(m_out.phi(Int64, cellResult, numberResult, notCellResult));
+            else
+                setJSValue(m_out.phi(Int64, cellResult, notCellResult));
             return;
         }
 
@@ -4409,8 +4440,7 @@ private:
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(cell);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 4;
 
@@ -4489,8 +4519,7 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(subscript);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 4;
 
@@ -4592,8 +4621,7 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(cell);
         patchpoint->appendSomeRegister(thisValue);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 3;
 
@@ -4667,8 +4695,7 @@ private:
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(thisValue);
         patchpoint->appendSomeRegister(property);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 
@@ -4749,8 +4776,7 @@ private:
         patchpoint->appendSomeRegister(cell);
         patchpoint->appendSomeRegister(subscript);
         patchpoint->appendSomeRegister(thisValue);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 4;
 
@@ -4785,9 +4811,7 @@ private:
             slowCases.append(jit.branchIfNotCell(subscriptGPR));
             slowCases.append(jit.branchIfNotString(subscriptGPR));
             jit.loadPtr(CCallHelpers::Address(subscriptGPR, JSString::offsetOfValue()), scratch4GPR);
-            if (needsRopeCase)
-                slowCases.append(jit.branchIfRopeStringImpl(scratch4GPR));
-            slowCases.append(jit.branchTest32(CCallHelpers::Zero, CCallHelpers::Address(scratch4GPR, StringImpl::flagsOffset()), CCallHelpers::TrustedImm32(StringImpl::flagIsAtom())));
+            slowCases.append(jit.branchIfNotAtomStringImpl(subscriptGPR, scratch4GPR, needsRopeCase));
 
             slowCases.append(jit.loadMegamorphicProperty(state->vm(), baseGPR, scratch4GPR, nullptr, resultGPR, scratch1GPR, scratch2GPR, scratch3GPR));
             CCallHelpers::Label doneForSlow = jit.label();
@@ -4813,8 +4837,7 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(property);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
@@ -4946,8 +4969,7 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(brand);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
@@ -5083,8 +5105,7 @@ private:
         patchpoint->appendSomeRegister(cell);
         patchpoint->appendSomeRegister(subscript);
         patchpoint->appendSomeRegister(value);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 4;
 
@@ -5180,8 +5201,7 @@ private:
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(property);
         patchpoint->appendSomeRegister(value);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
@@ -5586,8 +5606,7 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(value);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         // FIXME: If this is a PutByIdFlush, we might want to late-clobber volatile registers.
@@ -5667,8 +5686,7 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(cell);
         patchpoint->appendSomeRegister(value);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 3;
 
@@ -6577,8 +6595,7 @@ IGNORE_CLANG_WARNINGS_END
             PatchpointValue* patchpoint = m_out.patchpoint(Int64);
             patchpoint->appendSomeRegister(base);
             patchpoint->appendSomeRegister(property);
-            patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-            patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+            appendTagRegistersLate(patchpoint);
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
             patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 
@@ -7296,8 +7313,7 @@ IGNORE_CLANG_WARNINGS_END
             patchpoint->appendSomeRegister(base);
             patchpoint->appendSomeRegister(property);
             patchpoint->appendSomeRegister(value);
-            patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-            patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+            appendTagRegistersLate(patchpoint);
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
             if (isX86_64())
                 patchpoint->clobber(RegisterSet::macroClobberedFPRs());
@@ -7394,9 +7410,7 @@ IGNORE_CLANG_WARNINGS_END
                 }
 
                 contiguousPutByValOutOfBounds(
-                    m_node->ecmaMode().isStrict()
-                        ? (m_node->op() == PutByValDirect ? operationPutByValDirectBeyondArrayBoundsStrict : operationPutByValBeyondArrayBoundsStrict)
-                        : (m_node->op() == PutByValDirect ? operationPutByValDirectBeyondArrayBoundsSloppy : operationPutByValBeyondArrayBoundsSloppy),
+                    selectPutByValBeyondArrayBoundsOperation(arrayMode.isOutOfBoundsSaneChain(), m_node->ecmaMode().isStrict(), m_node->op() == PutByValDirect),
                     base, storage, index, value, continuation);
 
                 m_out.store64(value, elementPointer);
@@ -7418,9 +7432,7 @@ IGNORE_CLANG_WARNINGS_END
                 }
 
                 contiguousPutByValOutOfBounds(
-                    m_node->ecmaMode().isStrict()
-                        ? (m_node->op() == PutByValDirect ? operationPutDoubleByValDirectBeyondArrayBoundsStrict : operationPutDoubleByValBeyondArrayBoundsStrict)
-                        : (m_node->op() == PutByValDirect ? operationPutDoubleByValDirectBeyondArrayBoundsSloppy : operationPutDoubleByValBeyondArrayBoundsSloppy),
+                    selectPutDoubleByValBeyondArrayBoundsOperation(arrayMode.isOutOfBoundsSaneChain(), m_node->ecmaMode().isStrict(), m_node->op() == PutByValDirect),
                     base, storage, index, value, continuation);
 
                 m_out.storeDouble(value, elementPointer);
@@ -7911,8 +7923,7 @@ IGNORE_CLANG_WARNINGS_END
             patchpoint->append(ConstrainedValue(base, ValueRep::SomeLateRegister));
             patchpoint->append(ConstrainedValue(subscriptValue, ValueRep::SomeLateRegister));
         }
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
@@ -8706,9 +8717,20 @@ IGNORE_CLANG_WARNINGS_END
             }
             m_out.jump(checkSearchRopeString);
 
+            RefPtr<AtomStringImpl> constantSearchAtom;
+            if (String searchStr = searchElementEdge->tryGetString(); !searchStr.isNull()) {
+                if (searchStr.impl()->isAtom() || searchStr.length() <= Graph::maxFoldedIdentifierLength) {
+                    constantSearchAtom = AtomStringImpl::add(searchStr.impl());
+                    m_graph.identifiers().ensure(constantSearchAtom.get());
+                }
+            }
+            bool searchIsKnownAtom = constantSearchAtom || !m_interpreter.needsTypeCheck(searchElementEdge, SpecStringIdent | ~SpecString);
+
             LBasicBlock lastNext = m_out.appendTo(checkSearchRopeString, isOnlyAtomStrings ? checkAtomStructure : definitelyAtomCheckSearch);
-            LValue searchElementImpl = m_out.loadPtr(searchElement, m_heaps.JSString_value);
-            m_out.branch(isRopeString(searchElement, searchElementEdge), rarely(slowCase), usually(isOnlyAtomStrings ? checkAtomStructure : definitelyAtomCheckSearch));
+            LValue searchElementImpl = constantSearchAtom
+                ? m_out.constIntPtr(constantSearchAtom.get())
+                : m_out.loadPtr(searchElement, m_heaps.JSString_value);
+            m_out.branch(searchIsKnownAtom ? m_out.booleanFalse : isRopeString(searchElement, searchElementEdge), rarely(slowCase), usually(isOnlyAtomStrings ? checkAtomStructure : definitelyAtomCheckSearch));
 
             if (isOnlyAtomStrings) {
                 m_out.appendTo(checkAtomStructure, definitelyAtomCheckSearch);
@@ -8722,7 +8744,10 @@ IGNORE_CLANG_WARNINGS_END
             m_out.appendTo(definitelyAtomCheckSearch, definitelyAtomLoopHeader);
             ValueFromBlock definitelyAtomInitialIndex = m_out.anchor(startIndex);
             ValueFromBlock searchNotAtomIndex = m_out.anchor(startIndex);
-            m_out.branch(m_out.testIsZero32(m_out.load32(searchElementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIsAtom())), unsure(checkSearchElement8Bit), unsure(definitelyAtomLoopHeader));
+            LValue searchIsNotAtom = searchIsKnownAtom
+                ? m_out.booleanFalse
+                : m_out.testIsZero64(m_out.load64(searchElementImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIsAtom()));
+            m_out.branch(searchIsNotAtom, unsure(checkSearchElement8Bit), unsure(definitelyAtomLoopHeader));
 
             m_out.appendTo(definitelyAtomLoopHeader, definitelyAtomCheckEmpty);
             LValue definitelyAtomIndex = m_out.phi(pointerType(), definitelyAtomInitialIndex);
@@ -8761,7 +8786,13 @@ IGNORE_CLANG_WARNINGS_END
             LValue resumeIndex = m_out.phi(pointerType(), searchNotAtomIndex, definitelyAtomBailoutIndex);
             ValueFromBlock loopInitialIndex = m_out.anchor(resumeIndex);
             ValueFromBlock slowCaseResumeIndex = m_out.anchor(resumeIndex);
-            m_out.branch(m_out.testIsZero32(m_out.load32(searchElementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(slowCase), unsure(loopHeader));
+            LValue searchElementLength = constantSearchAtom
+                ? m_out.constInt32(constantSearchAtom->length())
+                : m_out.load32(searchElementImpl, m_heaps.StringImpl_length);
+            LValue searchIsNot8Bit = constantSearchAtom
+                ? m_out.constBool(!constantSearchAtom->is8Bit())
+                : m_out.testIsZero64(m_out.load64(searchElementImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit()));
+            m_out.branch(searchIsNot8Bit, unsure(slowCase), unsure(loopHeader));
 
             m_out.appendTo(loopHeader, fastCheckElementEmpty);
             LValue index = m_out.phi(pointerType(), loopInitialIndex);
@@ -8788,18 +8819,20 @@ IGNORE_CLANG_WARNINGS_END
             LValue elementImpl = m_out.loadPtr(element, m_heaps.JSString_value);
             LValue elementLength = m_out.load32(elementImpl, m_heaps.StringImpl_length);
             m_out.branch(
-                m_out.notEqual(elementLength, m_out.load32(searchElementImpl, m_heaps.StringImpl_length)),
+                m_out.notEqual(elementLength, searchElementLength),
                 unsure(loopNext), unsure(slowCheckElement8Bit));
 
             m_out.appendTo(slowCheckElement8Bit, checkNonEmpty);
-            m_out.branch(m_out.testIsZero32(m_out.load32(elementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCaseFromLoop), usually(checkNonEmpty));
+            m_out.branch(m_out.testIsZero64(m_out.load64(elementImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit())), rarely(slowCaseFromLoop), usually(checkNonEmpty));
 
             m_out.appendTo(checkNonEmpty, loadBytes);
             m_out.branch(m_out.isZero32(elementLength), rarely(continuation), usually(loadBytes));
 
             m_out.appendTo(loadBytes, compareBytesLoop);
             LValue elementData = m_out.loadPtr(elementImpl, m_heaps.StringImpl_data);
-            LValue searchElementData = m_out.loadPtr(searchElementImpl, m_heaps.StringImpl_data);
+            LValue searchElementData = (constantSearchAtom && constantSearchAtom->is8Bit())
+                ? m_out.constIntPtr(constantSearchAtom->span8().data())
+                : m_out.loadPtr(searchElementImpl, m_heaps.StringImpl_data);
 
             constexpr unsigned pointerSize = sizeof(void*);
             ValueFromBlock compareBytesLoopIndexAtStart = m_out.anchor(elementLength);
@@ -8846,7 +8879,7 @@ IGNORE_CLANG_WARNINGS_END
 
             m_out.appendTo(ropeElementLengthCheck, loopNext);
             m_out.branch(
-                m_out.notEqual(m_out.load32NonNegative(element, m_heaps.JSRopeString_length), m_out.load32(searchElementImpl, m_heaps.StringImpl_length)),
+                m_out.notEqual(m_out.load32NonNegative(element, m_heaps.JSRopeString_length), searchElementLength),
                 usually(loopNext), rarely(slowCaseFromLoop));
 
             m_out.appendTo(loopNext, notFound);
@@ -8876,7 +8909,10 @@ IGNORE_CLANG_WARNINGS_END
 
             if (isOnlyAtomStrings) {
                 m_out.appendTo(atomCheckSearchIsAtom, atomLoopHeader);
-                m_out.branch(m_out.testIsZero32(m_out.load32(searchElementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIsAtom())), rarely(slowCase), usually(atomLoopHeader));
+                LValue atomSearchIsNotAtom = searchIsKnownAtom
+                    ? m_out.booleanFalse
+                    : m_out.testIsZero64(m_out.load64(searchElementImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIsAtom()));
+                m_out.branch(atomSearchIsNotAtom, rarely(slowCase), usually(atomLoopHeader));
 
                 m_out.appendTo(atomLoopHeader, atomLoopBody);
                 LValue atomIndex = m_out.phi(pointerType(), initialStartIndexForAtom);
@@ -11873,7 +11909,7 @@ IGNORE_CLANG_WARNINGS_END
 
             m_out.appendTo(notRopeCase, continuation);
             LValue stringImpl = m_out.loadPtr(child, m_heaps.JSString_value);
-            ValueFromBlock flagsForNonRope = m_out.anchor(m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_hashAndFlags));
+            ValueFromBlock flagsForNonRope = m_out.anchor(m_out.castToInt32(m_out.load64(stringImpl, m_heaps.StringImpl_state)));
             ValueFromBlock lengthForNonRope = m_out.anchor(m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length));
             m_out.jump(continuation);
 
@@ -11981,11 +12017,11 @@ IGNORE_CLANG_WARNINGS_END
         case 2: {
             const ConcatKeyAtomStringCache* cache = nullptr;
             LValue variable = nullptr;
-            if (auto string = m_node->child1()->tryGetString(m_graph); !string.isNull()) {
-                cache = m_graph.tryAddConcatKeyAtomStringCache(string, emptyString(), ConcatKeyAtomStringCache::Mode::Variable1);
+            if (auto string = m_node->child1()->tryGetString()) {
+                cache = m_graph.tryAddConcatKeyAtomStringCache(string, nullptr, ConcatKeyAtomStringCache::Mode::Variable1);
                 variable = strings[1];
-            } else if (auto string = m_node->child2()->tryGetString(m_graph); !string.isNull()) {
-                cache = m_graph.tryAddConcatKeyAtomStringCache(string, emptyString(), ConcatKeyAtomStringCache::Mode::Variable0);
+            } else if (auto string = m_node->child2()->tryGetString()) {
+                cache = m_graph.tryAddConcatKeyAtomStringCache(string, nullptr, ConcatKeyAtomStringCache::Mode::Variable0);
                 variable = strings[0];
             }
 
@@ -12027,16 +12063,16 @@ IGNORE_CLANG_WARNINGS_END
         case 3: {
             const ConcatKeyAtomStringCache* cache = nullptr;
             LValue variable = nullptr;
-            if (auto s0 = m_node->child1()->tryGetString(m_graph); !s0.isNull()) {
-                if (auto s1 = m_node->child2()->tryGetString(m_graph); !s1.isNull()) {
+            if (auto s0 = m_node->child1()->tryGetString()) {
+                if (auto s1 = m_node->child2()->tryGetString()) {
                     cache = m_graph.tryAddConcatKeyAtomStringCache(s0, s1, ConcatKeyAtomStringCache::Mode::Variable2);
                     variable = strings[2];
-                } else if (auto s2 = m_node->child3()->tryGetString(m_graph); !s2.isNull()) {
+                } else if (auto s2 = m_node->child3()->tryGetString()) {
                     cache = m_graph.tryAddConcatKeyAtomStringCache(s0, s2, ConcatKeyAtomStringCache::Mode::Variable1);
                     variable = strings[1];
                 }
-            } else if (auto s1 = m_node->child2()->tryGetString(m_graph); !s1.isNull()) {
-                if (auto s2 = m_node->child3()->tryGetString(m_graph); !s2.isNull()) {
+            } else if (auto s1 = m_node->child2()->tryGetString()) {
+                if (auto s2 = m_node->child3()->tryGetString()) {
                     cache = m_graph.tryAddConcatKeyAtomStringCache(s1, s2, ConcatKeyAtomStringCache::Mode::Variable0);
                     variable = strings[0];
                 }
@@ -12121,9 +12157,9 @@ IGNORE_CLANG_WARNINGS_END
         // https://bugs.webkit.org/show_bug.cgi?id=174924
         LValue characters = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(is16Bit), unsure(is8Bit));
 
         m_out.appendTo(is8Bit, is16Bit);
@@ -12229,32 +12265,27 @@ IGNORE_CLANG_WARNINGS_END
         LValue base = lowString(m_node->child1());
         LValue index = lowInt32(m_node->child2());
 
-        LValue stringImpl = m_out.loadPtr(base, m_heaps.JSString_value);
+        auto [stringImpl, offset, length] = stringCharacters(base, m_node->child1());
         LValue data = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
 
         if (!m_node->arrayMode().isInBounds()) {
-            LValue length;
-            if (auto stringLength = tryGetConstantStringLength(m_node->child1()))
-                length = m_out.constInt32(*stringLength);
-            else
-                length = m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length);
             speculate(
                 Uncountable, noValue(), nullptr,
                 m_out.aboveOrEqual(index, length));
         }
 
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(is16Bit), unsure(is8Bit));
 
         LBasicBlock lastNext = m_out.appendTo(is8Bit, is16Bit);
-        ValueFromBlock char8Bit = m_out.anchor(m_out.load8ZeroExt32(baseIndexWithProvenValue(m_heaps.characters8, data, index, m_node->child2())));
+        ValueFromBlock char8Bit = m_out.anchor(m_out.load8ZeroExt32(characterAddress(m_heaps.characters8, data, index, offset, m_node->child2())));
         m_out.jump(continuation);
 
         m_out.appendTo(is16Bit, continuation);
-        ValueFromBlock char16Bit = m_out.anchor(m_out.load16ZeroExt32(baseIndexWithProvenValue(m_heaps.characters16, data, index, m_node->child2())));
+        ValueFromBlock char16Bit = m_out.anchor(m_out.load16ZeroExt32(characterAddress(m_heaps.characters16, data, index, offset, m_node->child2())));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -12275,12 +12306,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue base = lowString(m_node->child1());
         LValue index = lowInt32(m_node->child2());
 
-        LValue stringImpl = m_out.loadPtr(base, m_heaps.JSString_value);
-        LValue length;
-        if (auto stringLength = tryGetConstantStringLength(m_node->child1()))
-            length = m_out.constInt32(*stringLength);
-        else
-            length = m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length);
+        auto [stringImpl, offset, length] = stringCharacters(base, m_node->child1());
 
         if (!m_node->arrayMode().isInBounds())
             speculate(Uncountable, noValue(), nullptr, m_out.aboveOrEqual(index, length));
@@ -12289,19 +12315,19 @@ IGNORE_CLANG_WARNINGS_END
         // https://bugs.webkit.org/show_bug.cgi?id=174924
         LValue characters = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(is16Bit), unsure(is8Bit));
 
         LBasicBlock lastNext = m_out.appendTo(is8Bit, is16Bit);
-        ValueFromBlock char8Bit = m_out.anchor(m_out.load8ZeroExt32(baseIndexWithProvenValue(
-            m_heaps.characters8, characters, index, m_node->child2())));
+        ValueFromBlock char8Bit = m_out.anchor(m_out.load8ZeroExt32(characterAddress(
+            m_heaps.characters8, characters, index, offset, m_node->child2())));
         m_out.jump(continuation);
 
         m_out.appendTo(is16Bit, isLeadSurrogate);
-        LValue leadCharacter = m_out.load16ZeroExt32(baseIndexWithProvenValue(
-            m_heaps.characters16, characters, index, m_node->child2()));
+        LValue leadCharacter = m_out.load16ZeroExt32(characterAddress(
+            m_heaps.characters16, characters, index, offset, m_node->child2()));
         ValueFromBlock char16Bit = m_out.anchor(leadCharacter);
         m_out.branch(m_out.notEqual(m_out.bitAnd(leadCharacter, m_out.constInt32(0xfffffc00)), m_out.constInt32(0xd800)), unsure(continuation), unsure(isLeadSurrogate));
 
@@ -12314,7 +12340,10 @@ IGNORE_CLANG_WARNINGS_END
         JSValue nextIndexValue;
         if (indexValue && indexValue.isInt32() && indexValue.asInt32() != INT32_MAX)
             nextIndexValue = jsNumber(indexValue.asInt32() + 1);
-        LValue trailCharacter = m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, characters, m_out.zeroExtPtr(nextIndex), nextIndexValue));
+        TypedPointer trailAddress = isZeroOffset(offset)
+            ? m_out.baseIndex(m_heaps.characters16, characters, m_out.zeroExtPtr(nextIndex), nextIndexValue)
+            : m_out.baseIndex(m_heaps.characters16, characters, m_out.zeroExtPtr(m_out.add(nextIndex, offset)));
+        LValue trailCharacter = m_out.load16ZeroExt32(trailAddress);
         m_out.branch(m_out.notEqual(m_out.bitAnd(trailCharacter, m_out.constInt32(0xfffffc00)), m_out.constInt32(0xdc00)), unsure(continuation), unsure(hasTrailSurrogate));
 
         m_out.appendTo(hasTrailSurrogate, continuation);
@@ -12515,10 +12544,10 @@ IGNORE_CLANG_WARNINGS_END
 
         // Check both are 8-bit
         m_out.appendTo(is8Bit, loopSetup);
-        LValue leftFlag = m_out.load32(leftImpl, m_heaps.StringImpl_hashAndFlags);
-        LValue rightFlag = m_out.load32(rightImpl, m_heaps.StringImpl_hashAndFlags);
+        LValue leftFlag = m_out.load64(leftImpl, m_heaps.StringImpl_state);
+        LValue rightFlag = m_out.load64(rightImpl, m_heaps.StringImpl_state);
         m_out.branch(
-            m_out.testIsZero32(m_out.bitAnd(leftFlag, rightFlag), m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(m_out.bitAnd(leftFlag, rightFlag), m_out.constInt64(StringImpl::flagIs8Bit())),
             rarely(slowCase), usually(loopSetup));
 
         // Load lengths and data pointers
@@ -12670,7 +12699,7 @@ IGNORE_CLANG_WARNINGS_END
     void compileStringIndexOf()
     {
         std::optional<char16_t> character;
-        String searchString = m_node->child2()->tryGetString(m_graph);
+        String searchString = m_node->child2()->tryGetString();
         if (!!searchString && searchString.length() == 1)
             character = searchString.codeUnitAt(0);
 
@@ -12734,7 +12763,7 @@ IGNORE_CLANG_WARNINGS_END
     void compileStringLastIndexOf()
     {
         std::optional<char16_t> character;
-        String searchString = m_node->child2()->tryGetString(m_graph);
+        String searchString = m_node->child2()->tryGetString();
         if (!!searchString && searchString.length() == 1)
             character = searchString.codeUnitAt(0);
 
@@ -12788,7 +12817,7 @@ IGNORE_CLANG_WARNINGS_END
         ValueFromBlock resolvedData = m_out.anchor(m_out.loadPtr(impl, m_heaps.StringImpl_data));
         ValueFromBlock resolvedLength = m_out.anchor(length);
         m_out.branch(
-            m_out.testIsZero32(m_out.load32(impl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(m_out.load64(impl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit())),
             rarely(slowCase), usually(is8BitCase));
 
         m_out.appendTo(ropeCase, ropeLengthOKCase);
@@ -12875,7 +12904,7 @@ IGNORE_CLANG_WARNINGS_END
         bool isStartsWith = m_node->op() == StringStartsWith;
 
         if (!m_node->child3()) {
-            String search = m_node->child2()->tryGetString(m_graph);
+            String search = m_node->child2()->tryGetString();
             if (!search.isNull() && search.length() >= 1 && search.length() <= maxConstantSearchLength && search.is8Bit()) {
                 compileStringStartsOrEndsWithConstant(isStartsWith, search.span8());
                 return;
@@ -14105,8 +14134,7 @@ IGNORE_CLANG_WARNINGS_END
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
 
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->clobberLate(RegisterSet::registersToSaveForJSCall(RegisterSet::allScalarRegisters()));
         patchpoint->resultConstraints = { ValueRep::reg(GPRInfo::returnValueGPR) };
@@ -14194,8 +14222,7 @@ IGNORE_CLANG_WARNINGS_END
 
         if (isTail) {
             // The shuffler needs tags.
-            patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-            patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+            appendTagRegisters(patchpoint);
         }
 
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
@@ -14407,8 +14434,7 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendVector(arguments);
 
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
 
         // Prevent any of the arguments from using the scratch register.
         patchpoint->clobberEarly(RegisterSet::macroClobberedGPRs());
@@ -14599,8 +14625,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->append(thisArg, ValueRep::WarmAny);
         patchpoint->append(argumentCountIncludingThis, ValueRep::WarmAny);
         patchpoint->appendVectorWithRep(patchpointArguments, ValueRep::WarmAny);
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -14862,8 +14887,7 @@ IGNORE_CLANG_WARNINGS_END
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
 
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
 
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->clobberLate(RegisterSet::registersToSaveForJSCall(RegisterSet::allScalarRegisters()));
@@ -15164,8 +15188,7 @@ IGNORE_CLANG_WARNINGS_END
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
 
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         // Clobbering the volatile registers early as well as late keeps every operand out of them. The
@@ -15363,8 +15386,7 @@ IGNORE_CLANG_WARNINGS_END
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->clobberLate(RegisterSet::registersToSaveForJSCall(RegisterSet::allScalarRegisters()));
         patchpoint->resultConstraints = { ValueRep::reg(GPRInfo::returnValueGPR) };
@@ -16156,9 +16178,9 @@ IGNORE_CLANG_WARNINGS_END
             m_out.appendTo(lengthIs1, is8Bit);
             LValue characterData = m_out.loadPtr(value, m_heaps.StringImpl_data);
             m_out.branch(
-                m_out.testNonZero32(
-                    m_out.load32(value, m_heaps.StringImpl_hashAndFlags),
-                    m_out.constInt32(StringImpl::flagIs8Bit())),
+                m_out.testNonZero64(
+                    m_out.load64(value, m_heaps.StringImpl_state),
+                    m_out.constInt64(StringImpl::flagIs8Bit())),
                 unsure(is8Bit), unsure(is16Bit));
 
             Vector<ValueFromBlock, 2> characters;
@@ -16732,7 +16754,7 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.appendTo(nonEmptyStringCase, slowCase);
         LValue stringImpl = m_out.loadPtr(string, m_heaps.JSString_value);
-        LValue hash = m_out.lShr(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::s_flagCount));
+        LValue hash = m_out.lShr(m_out.castToInt32(m_out.load64(stringImpl, m_heaps.StringImpl_state)), m_out.constInt32(StringImpl::s_flagCount));
         ValueFromBlock nonEmptyStringHashResult = m_out.anchor(hash);
         m_out.branch(m_out.equal(hash, m_out.constInt32(0)),
             rarely(slowCase), usually(continuation));
@@ -16834,7 +16856,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(nonEmptyStringCase, straightHash);
         LValue stringImpl = m_out.loadPtr(value, m_heaps.JSString_value);
-        LValue hash = m_out.lShr(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::s_flagCount));
+        LValue hash = m_out.lShr(m_out.castToInt32(m_out.load64(stringImpl, m_heaps.StringImpl_state)), m_out.constInt32(StringImpl::s_flagCount));
         ValueFromBlock nonEmptyStringHashResult = m_out.anchor(hash);
         m_out.branch(m_out.equal(hash, m_out.constInt32(0)),
             rarely(slowCase), usually(continuation));
@@ -16970,8 +16992,8 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(m_out.equal(keyImpl, entryImpl), unsure(presentInTable), unsure(implsDiffer));
 
             m_out.appendTo(implsDiffer);
-            LValue flags = m_out.bitAnd(m_out.load32(keyImpl, m_heaps.StringImpl_hashAndFlags), m_out.load32(entryImpl, m_heaps.StringImpl_hashAndFlags));
-            m_out.branch(m_out.testNonZero32(flags, m_out.constInt32(StringImpl::flagIsAtom())), unsure(loopAround), unsure(slowPath));
+            LValue flags = m_out.bitAnd(m_out.load64(keyImpl, m_heaps.StringImpl_state), m_out.load64(entryImpl, m_heaps.StringImpl_state));
+            m_out.branch(m_out.testNonZero64(flags, m_out.constInt64(StringImpl::flagIsAtom())), unsure(loopAround), unsure(slowPath));
         };
 
         // A deleted entry holds a VM-private symbol, which is never a key and is neither a string
@@ -17753,8 +17775,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->appendSomeRegister(base);
         if constexpr (type != AccessType::InById)
             patchpoint->appendSomeRegister(subscriptValue);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
@@ -17875,8 +17896,7 @@ IGNORE_CLANG_WARNINGS_END
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(cell);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 3;
 
@@ -17950,8 +17970,7 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(cell);
         patchpoint->appendSomeRegister(subscript);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 4;
 
@@ -18021,17 +18040,49 @@ IGNORE_CLANG_WARNINGS_END
         LValue object = lowObject(m_node->child1());
         LValue uniquedStringImpl;
         LValue keyAsValue = nullptr;
+
+        UniquedStringImpl* constantUid = nullptr;
+        if (JSValue constantKey = provenValue(m_node->child2())) {
+            if (constantKey.isSymbol()) {
+                Symbol* symbol = asSymbol(constantKey);
+                constantUid = &symbol->uid();
+                m_graph.identifiers().ensure(constantUid);
+            } else if (constantKey.isString()) {
+                if (const StringImpl* impl = asString(constantKey)->tryGetValueImpl()) {
+                    if (impl->isAtom() || impl->length() <= Graph::maxFoldedIdentifierLength) {
+                        RefPtr<AtomStringImpl> atom = AtomStringImpl::add(const_cast<StringImpl*>(impl));
+                        constantUid = atom.get();
+                        m_graph.identifiers().ensure(constantUid);
+                    }
+                }
+            }
+        } else if (String constStr = m_node->child2()->tryGetString(Graph::maxFoldedIdentifierLength); !constStr.isNull()) {
+            RefPtr<AtomStringImpl> atom = AtomStringImpl::add(constStr.impl());
+            constantUid = atom.get();
+            m_graph.identifiers().ensure(constantUid);
+        }
+
         switch (m_node->child2().useKind()) {
         case StringUse: {
+            keyAsValue = lowString(m_node->child2());
+            if (constantUid) {
+                uniquedStringImpl = m_out.constIntPtr(constantUid);
+                lastNext = m_out.insertNewBlocksBefore(slowCase);
+                break;
+            }
+            if (!m_interpreter.needsTypeCheck(m_node->child2(), SpecStringIdent | ~SpecString)) {
+                uniquedStringImpl = m_out.loadPtr(keyAsValue, m_heaps.JSString_value);
+                lastNext = m_out.insertNewBlocksBefore(slowCase);
+                break;
+            }
             LBasicBlock isNonEmptyString = m_out.newBlock();
             LBasicBlock isAtomString = m_out.newBlock();
 
-            keyAsValue = lowString(m_node->child2());
             m_out.branch(isNotRopeString(keyAsValue, m_node->child2()), usually(isNonEmptyString), rarely(slowCase));
 
             lastNext = m_out.appendTo(isNonEmptyString, isAtomString);
             uniquedStringImpl = m_out.loadPtr(keyAsValue, m_heaps.JSString_value);
-            LValue isNotAtomic = m_out.testIsZero32(m_out.load32(uniquedStringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIsAtom()));
+            LValue isNotAtomic = m_out.testIsZero64(m_out.load64(uniquedStringImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIsAtom()));
             m_out.branch(isNotAtomic, rarely(slowCase), usually(isAtomString));
 
             m_out.appendTo(isAtomString, slowCase);
@@ -18039,11 +18090,17 @@ IGNORE_CLANG_WARNINGS_END
         }
         case SymbolUse: {
             keyAsValue = lowSymbol(m_node->child2());
-            uniquedStringImpl = m_out.loadPtr(keyAsValue, m_heaps.Symbol_symbolImpl);
+            uniquedStringImpl = constantUid ? m_out.constIntPtr(constantUid) : m_out.loadPtr(keyAsValue, m_heaps.Symbol_symbolImpl);
             lastNext = m_out.insertNewBlocksBefore(slowCase);
             break;
         }
         case UntypedUse: {
+            keyAsValue = lowJSValue(m_node->child2());
+            if (constantUid) {
+                uniquedStringImpl = m_out.constIntPtr(constantUid);
+                lastNext = m_out.insertNewBlocksBefore(slowCase);
+                break;
+            }
             LBasicBlock isCellCase = m_out.newBlock();
             LBasicBlock isStringCase = m_out.newBlock();
             LBasicBlock notStringCase = m_out.newBlock();
@@ -18051,7 +18108,6 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock isSymbolCase = m_out.newBlock();
             LBasicBlock hasUniquedStringImpl = m_out.newBlock();
 
-            keyAsValue = lowJSValue(m_node->child2());
             m_out.branch(isCell(keyAsValue), usually(isCellCase), rarely(slowCase));
 
             lastNext = m_out.appendTo(isCellCase, isStringCase);
@@ -18063,7 +18119,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.appendTo(isNonEmptyString, notStringCase);
             LValue implFromString = m_out.loadPtr(keyAsValue, m_heaps.JSString_value);
             ValueFromBlock stringResult = m_out.anchor(implFromString);
-            LValue isNotAtomic = m_out.testIsZero32(m_out.load32(implFromString, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIsAtom()));
+            LValue isNotAtomic = m_out.testIsZero64(m_out.load64(implFromString, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIsAtom()));
             m_out.branch(isNotAtomic, rarely(slowCase), usually(hasUniquedStringImpl));
 
             m_out.appendTo(notStringCase, isSymbolCase);
@@ -18083,13 +18139,18 @@ IGNORE_CLANG_WARNINGS_END
 
         ASSERT(keyAsValue);
 
-        // Note that we don't test if the hash is zero here. AtomStringImpl's can't have a zero
-        // hash, however, a SymbolImpl may. But, because this is a cache, we don't care. We only
-        // ever load the result from the cache if the cache entry matches what we are querying for.
-        // So we either get super lucky and use zero for the hash and somehow collide with the entity
-        // we're looking for, or we realize we're comparing against another entity, and go to the
-        // slow path anyways.
-        LValue hash = m_out.lShr(m_out.load32(uniquedStringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::s_flagCount));
+        LValue hash;
+        if (constantUid)
+            hash = m_out.constInt32(constantUid->hash());
+        else {
+            // Note that we don't test if the hash is zero here. AtomStringImpl's can't have a zero
+            // hash, however, a SymbolImpl may. But, because this is a cache, we don't care. We only
+            // ever load the result from the cache if the cache entry matches what we are querying for.
+            // So we either get super lucky and use zero for the hash and somehow collide with the entity
+            // we're looking for, or we realize we're comparing against another entity, and go to the
+            // slow path anyways.
+            hash = m_out.lShr(m_out.castToInt32(m_out.load64(uniquedStringImpl, m_heaps.StringImpl_state)), m_out.constInt32(StringImpl::s_flagCount));
+        }
 
         LValue structureID = m_out.load32(object, m_heaps.JSCell_structureID);
         LValue index = m_out.add(hash, structureID);
@@ -18312,8 +18373,7 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(value);
         patchpoint->appendSomeRegister(prototype);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -18765,7 +18825,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(is8BitCheck, is8Bit);
         LValue data = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
-            m_out.testIsZero32(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(m_out.load64(stringImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit())),
             rarely(is16Bit), usually(is8Bit));
 
         m_out.appendTo(is8Bit, is16Bit);
@@ -19010,6 +19070,19 @@ IGNORE_CLANG_WARNINGS_END
         setJSValue(result);
     }
 
+    // A Structure's inline capacity never changes, but a dictionary can gain out-of-line
+    // properties without changing its StructureID. So we can only assume every index is inline
+    // when the structure is not a dictionary.
+    std::pair<LValue, LValue> emitEnumeratorInlineStorageCheck(RegisteredStructure structure, LValue enumerator, LValue index)
+    {
+        LValue inlineCapacity = structure
+            ? m_out.constInt32(structure->inlineCapacity())
+            : m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedInlineCapacity);
+        bool hasNoOutOfLineProperties = structure && !structure->isDictionary() && !structure->outOfLineCapacity();
+        LValue isInline = hasNoOutOfLineProperties ? m_out.booleanTrue : m_out.below(index, inlineCapacity);
+        return { isInline, inlineCapacity };
+    }
+
     void compileEnumeratorGetByVal()
     {
         Edge baseEdge = m_graph.varArgChild(m_node, 0);
@@ -19066,15 +19139,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(hasEnumeratorStructure, usually(checkInlineOrOutOfLineBlock), rarely(genericOrRecover));
 
         m_out.appendTo(checkInlineOrOutOfLineBlock);
-        LValue inlineCapacity = nullptr;
-        bool hasNoOutOfLineProperties = false;
-        if (structure) {
-            hasNoOutOfLineProperties = !structure->outOfLineCapacity();
-            inlineCapacity = m_out.constInt32(structure->inlineCapacity());
-        }
-        if (!inlineCapacity)
-            inlineCapacity = m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedInlineCapacity);
-        LValue isInline = hasNoOutOfLineProperties ? m_out.int32One : m_out.below(index, inlineCapacity);
+        auto [isInline, inlineCapacity] = emitEnumeratorInlineStorageCheck(structure, enumerator, index);
         m_out.branch(isInline, unsure(inlineLoadBlock), unsure(outOfLineLoadBlock));
 
         m_out.appendTo(inlineLoadBlock);
@@ -19230,15 +19295,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(hasReplacementSensitiveStructure, rarely(genericOrRecover), usually(checkInlineOrOutOfLineBlock));
 
         m_out.appendTo(checkInlineOrOutOfLineBlock);
-        LValue inlineCapacity = nullptr;
-        bool hasNoOutOfLineProperties = false;
-        if (structure) {
-            hasNoOutOfLineProperties = !structure->outOfLineCapacity();
-            inlineCapacity = m_out.constInt32(structure->inlineCapacity());
-        }
-        if (!inlineCapacity)
-            inlineCapacity = m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedInlineCapacity);
-        LValue isInline = hasNoOutOfLineProperties ? m_out.int32One : m_out.below(index, inlineCapacity);
+        auto [isInline, inlineCapacity] = emitEnumeratorInlineStorageCheck(structure, enumerator, index);
         m_out.branch(isInline, unsure(inlineLoadBlock), unsure(outOfLineLoadBlock));
 
         m_out.appendTo(inlineLoadBlock);
@@ -19260,8 +19317,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(lowJSValue(propertyNameEdge));
         patchpoint->appendSomeRegister(value);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         if (isX86_64())
             patchpoint->clobber(RegisterSet::macroClobberedFPRs());
@@ -19959,9 +20015,83 @@ IGNORE_CLANG_WARNINGS_END
         return { m_out.loadPtr(substringBase, m_heaps.JSString_value), substringOffset };
     }
 
+    static bool isZeroOffset(LValue offset)
+    {
+        return offset->hasInt32() && !offset->asInt32();
+    }
+
+    TypedPointer characterAddress(IndexedAbstractHeap& heap, LValue characters, LValue index, LValue offset, Edge indexEdge)
+    {
+        if (isZeroOffset(offset))
+            return baseIndexWithProvenValue(heap, characters, index, indexEdge);
+        return m_out.baseIndex(heap, characters, m_out.zeroExtPtr(m_out.add(index, offset)));
+    }
+
+    struct StringCharacters {
+        LValue impl;
+        LValue offset;
+        LValue length;
+    };
+
+    // The StringImpl whose characters starting at |offset| are the string's |length| characters. A
+    // substring rope is read in place from its base; any other rope is resolved.
+    StringCharacters stringCharacters(LValue string, Edge edge)
+    {
+        if (!canBeRope(edge)) {
+            LValue impl = m_out.loadPtr(string, m_heaps.JSString_value);
+            LValue length;
+            if (auto stringLength = tryGetConstantStringLength(edge))
+                length = m_out.constInt32(*stringLength);
+            else
+                length = m_out.load32NonNegative(impl, m_heaps.StringImpl_length);
+            return { impl, m_out.int32Zero, length };
+        }
+
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        LBasicBlock resolvedCase = m_out.newBlock();
+        LBasicBlock ropeCase = m_out.newBlock();
+        LBasicBlock substringCase = m_out.newBlock();
+        LBasicBlock resolveCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue fiber = m_out.loadPtr(string, m_heaps.JSString_value);
+        m_out.branch(m_out.testNonZeroPtr(fiber, m_out.constIntPtr(JSString::isRopeInPointer)), unsure(ropeCase), unsure(resolvedCase));
+
+        LBasicBlock lastNext = m_out.appendTo(resolvedCase, ropeCase);
+        ValueFromBlock resolvedImpl = m_out.anchor(fiber);
+        ValueFromBlock resolvedOffset = m_out.anchor(m_out.int32Zero);
+        ValueFromBlock resolvedLength = m_out.anchor(m_out.load32NonNegative(fiber, m_heaps.StringImpl_length));
+        m_out.jump(continuation);
+
+        m_out.appendTo(ropeCase, substringCase);
+        m_out.branch(m_out.testIsZeroPtr(fiber, m_out.constIntPtr(JSRopeString::isSubstringInPointer)), rarely(resolveCase), usually(substringCase));
+
+        m_out.appendTo(substringCase, resolveCase);
+        auto [baseImpl, substringOffset] = substringRopeBaseImplAndOffset(string);
+        ValueFromBlock substringImpl = m_out.anchor(baseImpl);
+        ValueFromBlock substringImplOffset = m_out.anchor(m_out.castToInt32(substringOffset));
+        ValueFromBlock substringLength = m_out.anchor(m_out.load32NonNegative(string, m_heaps.JSRopeString_length));
+        m_out.jump(continuation);
+
+        m_out.appendTo(resolveCase, continuation);
+        LValue resolvedString = vmCall(pointerType(), operationResolveRopeString, weakPointer(globalObject), string);
+        LValue impl = m_out.loadPtr(resolvedString, m_heaps.JSString_value);
+        ValueFromBlock slowImpl = m_out.anchor(impl);
+        ValueFromBlock slowOffset = m_out.anchor(m_out.int32Zero);
+        ValueFromBlock slowLength = m_out.anchor(m_out.load32NonNegative(impl, m_heaps.StringImpl_length));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return {
+            m_out.phi(pointerType(), resolvedImpl, substringImpl, slowImpl),
+            m_out.phi(Int32, resolvedOffset, substringImplOffset, slowOffset),
+            m_out.phi(Int32, resolvedLength, substringLength, slowLength),
+        };
+    }
+
     LValue isNot8BitStringImpl(LValue stringImpl)
     {
-        return m_out.testIsZero32(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit()));
+        return m_out.testIsZero64(m_out.load64(stringImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit()));
     }
 
     // Nonzero iff `character` (0..255) might begin a match per the first-character `bitmap`.
@@ -20006,9 +20136,9 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(check8Bit, checkLength);
         LValue stringImpl = m_out.loadPtr(argument, m_heaps.JSString_value);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             rarely(operationCase), usually(checkLength));
 
         // An anchored pattern that reaches here cannot match empty, so delegate an empty string.
@@ -20108,9 +20238,9 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(check8Bit, checkWritable);
         LValue stringImpl = m_out.loadPtr(argument, m_heaps.JSString_value);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             rarely(operationCase), usually(checkWritable));
 
         // lastIndex must be writable so the no-match path can reset it to 0.
@@ -20187,13 +20317,22 @@ IGNORE_CLANG_WARNINGS_END
             m_out.testNonZeroPtr(
                 m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags),
                 m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag)));
-        if (m_node->child3().useKind() == StringUse) {
-            LValue argument = lowString(m_node->child3());
-            setInt32(vmCall(Int32, operationRegExpSearchString, globalObject, base, argument));
+        LValue argument = m_node->child3().useKind() == StringUse ? lowString(m_node->child3()) : lowJSValue(m_node->child3());
+#if ENABLE(YARR_JIT)
+        if (Options::useRegExpJIT()) {
+            setInt32(emitRegExpSearchDirectJITCall(globalObject, base, argument, m_node->child3()));
             return;
         }
-        LValue argument = lowJSValue(m_node->child3());
-        setInt32(vmCall(Int32, operationRegExpSearch, globalObject, base, argument));
+#endif
+        setInt32(emitRegExpSearchSlowCall(globalObject, base, argument, m_node->child3()));
+    }
+
+    LValue emitRegExpSearchSlowCall(LValue globalObject, LValue base, LValue argument, Edge argumentEdge)
+    {
+        bool knownString = argumentEdge.useKind() == StringUse || argumentEdge.useKind() == KnownStringUse;
+        if (knownString)
+            return vmCall(Int32, operationRegExpSearchString, globalObject, base, argument);
+        return vmCall(Int32, operationRegExpSearch, globalObject, base, argument);
     }
 
     void compileRegExpTest()
@@ -20202,23 +20341,15 @@ IGNORE_CLANG_WARNINGS_END
 
         if (m_node->child2().useKind() == RegExpObjectUse) {
             LValue base = lowRegExpObject(m_node->child2());
-
-            if (m_node->child3().useKind() == StringUse) {
-                LValue argument = lowString(m_node->child3());
-                if (compileRegExpTestAnchoredFilter(globalObject, base, argument, m_node->child2(), m_node->child3()))
-                    return;
-                if (compileRegExpTestStickyFilter(globalObject, base, argument, m_node->child2(), m_node->child3()))
-                    return;
-                compileRegExpTestMinimumLengthFilter(globalObject, base, argument, m_node->child2(), m_node->child3());
+            LValue argument = m_node->child3().useKind() == StringUse ? lowString(m_node->child3()) : lowJSValue(m_node->child3());
+            RegExpTestFilter filter = m_graph.regExpTestFilter(m_node->child2().node());
+#if ENABLE(YARR_JIT)
+            if (Options::useRegExpJIT()) {
+                setBoolean(emitRegExpTestDirectJITCall(globalObject, base, argument, m_node->child3(), filter));
                 return;
             }
-
-            LValue argument = lowJSValue(m_node->child3());
-            if (compileRegExpTestAnchoredFilter(globalObject, base, argument, m_node->child2(), m_node->child3()))
-                return;
-            if (compileRegExpTestStickyFilter(globalObject, base, argument, m_node->child2(), m_node->child3()))
-                return;
-            compileRegExpTestMinimumLengthFilter(globalObject, base, argument, m_node->child2(), m_node->child3());
+#endif
+            setBoolean(emitRegExpTestFilteredSlowCall(globalObject, base, argument, m_node->child3(), filter));
             return;
         }
 
@@ -20228,7 +20359,7 @@ IGNORE_CLANG_WARNINGS_END
         setBoolean(result);
     }
 
-    LValue emitRegExpTestOperationCall(LValue globalObject, LValue base, LValue argument, Edge argumentEdge)
+    LValue emitRegExpTestSlowCall(LValue globalObject, LValue base, LValue argument, Edge argumentEdge)
     {
         bool knownString = argumentEdge.useKind() == StringUse || argumentEdge.useKind() == KnownStringUse;
         if (knownString)
@@ -20236,14 +20367,277 @@ IGNORE_CLANG_WARNINGS_END
         return vmCall(Int32, operationRegExpTest, globalObject, base, argument);
     }
 
-    // Anchored RegExp.test(input) fast-fail on a constant RegExpObject; tests input[0].
-    bool compileRegExpTestAnchoredFilter(LValue globalObject, LValue base, LValue argument, Edge baseEdge, Edge argumentEdge)
+    LValue emitRegExpTestFilteredSlowCall(LValue globalObject, LValue base, LValue argument, Edge argumentEdge, const RegExpTestFilter& filter)
     {
-        auto* localBitmap = m_graph.tryGetConstantRegExpFirstCharacterBitmap(baseEdge.node(), FirstCharacterFilterPosition::AtStart);
-        if (!localBitmap)
-            return false;
-        const uint8_t* bitmap = localBitmap->storageBytes().data();
+        if (filter.bitmap) {
+            const uint8_t* bitmap = filter.bitmap->storageBytes().data();
+            if (filter.position == FirstCharacterFilterPosition::AtStart)
+                return emitRegExpTestAnchoredFilter(globalObject, base, argument, argumentEdge, bitmap);
+            return emitRegExpTestStickyFilter(globalObject, base, argument, argumentEdge, bitmap);
+        }
+        if (!filter.checksMinimumSize())
+            return emitRegExpTestSlowCall(globalObject, base, argument, argumentEdge);
+        return emitRegExpTestMinimumLengthFilter(globalObject, base, argument, argumentEdge, filter.constantMinimumSize);
+    }
 
+#if ENABLE(YARR_JIT)
+    LValue loadStringLength(LValue string, Edge edge)
+    {
+        LBasicBlock ropeCase = m_out.newBlock();
+        LBasicBlock resolvedCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        m_out.branch(isRopeString(string, edge), rarely(ropeCase), usually(resolvedCase));
+
+        LBasicBlock lastNext = m_out.appendTo(ropeCase, resolvedCase);
+        ValueFromBlock ropeLength = m_out.anchor(m_out.load32NonNegative(string, m_heaps.JSRopeString_length));
+        m_out.jump(continuation);
+
+        m_out.appendTo(resolvedCase, continuation);
+        ValueFromBlock resolvedLength = m_out.anchor(m_out.load32NonNegative(m_out.loadPtr(string, m_heaps.JSString_value), m_heaps.StringImpl_length));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(Int32, ropeLength, resolvedLength);
+    }
+
+    std::pair<LValue, LValue> load8BitStringCharactersAndLength(LValue string, Edge edge, LBasicBlock slowCase)
+    {
+        LBasicBlock resolvedCase = m_out.newBlock();
+        LBasicBlock resolved8BitCase = m_out.newBlock();
+        LBasicBlock ropeCase = m_out.newBlock();
+        LBasicBlock substringCase = m_out.newBlock();
+        LBasicBlock substring8BitCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        m_out.branch(isRopeString(string, edge), unsure(ropeCase), unsure(resolvedCase));
+
+        LBasicBlock lastNext = m_out.appendTo(resolvedCase, resolved8BitCase);
+        LValue stringImpl = m_out.loadPtr(string, m_heaps.JSString_value);
+        m_out.branch(isNot8BitStringImpl(stringImpl), rarely(slowCase), usually(resolved8BitCase));
+
+        m_out.appendTo(resolved8BitCase, ropeCase);
+        ValueFromBlock resolvedCharacters = m_out.anchor(m_out.loadPtr(stringImpl, m_heaps.StringImpl_data));
+        ValueFromBlock resolvedLength = m_out.anchor(m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length));
+        m_out.jump(continuation);
+
+        m_out.appendTo(ropeCase, substringCase);
+        LValue fiber0 = m_out.loadPtr(string, m_heaps.JSRopeString_fiber0);
+        m_out.branch(m_out.testIsZeroPtr(fiber0, m_out.constIntPtr(JSRopeString::isSubstringInPointer)), rarely(slowCase), usually(substringCase));
+
+        m_out.appendTo(substringCase, substring8BitCase);
+        auto [baseImpl, substringOffset] = substringRopeBaseImplAndOffset(string);
+        m_out.branch(isNot8BitStringImpl(baseImpl), rarely(slowCase), usually(substring8BitCase));
+
+        m_out.appendTo(substring8BitCase, continuation);
+        ValueFromBlock substringCharacters = m_out.anchor(m_out.add(m_out.loadPtr(baseImpl, m_heaps.StringImpl_data), substringOffset));
+        ValueFromBlock substringLength = m_out.anchor(m_out.load32NonNegative(string, m_heaps.JSRopeString_length));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return { m_out.phi(pointerType(), resolvedCharacters, substringCharacters), m_out.phi(Int32, resolvedLength, substringLength) };
+    }
+
+    struct RegExpDirectJITCallInput {
+        LValue regExp;
+        LValue code;
+        LValue characters;
+        LValue length;
+    };
+
+    RegExpDirectJITCallInput loadRegExpAndInputForDirectJITCall(LValue base, LValue argument, Edge argumentEdge, LBasicBlock nextBlock, LBasicBlock slowCase)
+    {
+        bool knownString = argumentEdge.useKind() == StringUse || argumentEdge.useKind() == KnownStringUse;
+        LBasicBlock hasCodeCase = m_out.newBlock();
+        LBasicBlock isCellCase = knownString ? nullptr : m_out.newBlock();
+        LBasicBlock isStringCase = knownString ? nullptr : m_out.newBlock();
+
+        LValue regExp = m_out.bitAnd(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::regExpMask));
+        LValue code = m_out.loadPtr(regExp, m_heaps.RegExp_directMatchOnly8BitJITCode);
+        m_out.branch(m_out.isNull(code), rarely(slowCase), usually(hasCodeCase));
+
+        m_out.appendTo(hasCodeCase, nextBlock);
+        if (!knownString)
+            emitFirstCharacterGuardStringCheck(argument, argumentEdge, isCellCase, isStringCase, nextBlock, slowCase);
+        auto [characters, length] = load8BitStringCharactersAndLength(argument, argumentEdge, slowCase);
+        return { regExp, code, characters, length };
+    }
+
+    std::pair<LValue, LValue> callRegExpMatchOnly8BitJITCode(LValue regExp, LValue code, LValue characters, LValue length, LValue start)
+    {
+        m_proc.requestCallArgAreaSizeInBytes(sizeof(Yarr::MatchingContextHolder));
+        LValue length64 = m_out.zeroExt(length, Int64);
+        VM* vm = &this->vm();
+
+        callPreflight();
+        PatchpointValue* call = m_out.patchpoint(toOperationType(Int64));
+        call->append(characters, ValueRep::reg(GPRInfo::argumentGPR0));
+        call->append(start, ValueRep::reg(GPRInfo::argumentGPR1));
+        call->append(length64, ValueRep::reg(GPRInfo::argumentGPR2));
+        call->append(regExp, ValueRep::reg(GPRInfo::nonPreservedNonArgumentGPR0));
+        call->append(code, ValueRep::reg(GPRInfo::nonPreservedNonArgumentGPR1));
+        call->resultConstraints = { ValueRep::reg(GPRInfo::returnValueGPR), ValueRep::reg(GPRInfo::returnValueGPR2) };
+        RegisterSet clobberEarly = RegisterSet::macroClobberedGPRs();
+        clobberEarly.add(GPRInfo::argumentGPR3, IgnoreVectors);
+        clobberEarly.add(GPRInfo::argumentGPR4, IgnoreVectors);
+        call->clobberEarly(WTF::move(clobberEarly));
+        call->clobberLate(RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()));
+        call->effects = Effects::forCall();
+        call->setGenerator(
+            [=](CCallHelpers& jit, const StackmapGenerationParams&) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                Yarr::emitCallMatchOnly8BitCode(jit, *vm);
+            });
+        return { m_out.extract(call, 0), m_out.extract(call, 1) };
+    }
+
+    void emitRecordRegExpMatch(LValue globalObject, LValue regExp, LValue input, LValue matchStart, LValue matchEnd)
+    {
+        storeRegExpCachedResult(globalObject, regExp, input, matchStart, matchEnd);
+        emitStoreBarrier(globalObject, true);
+    }
+
+    LValue emitRegExpTestDirectJITCall(LValue globalObject, LValue base, LValue argument, Edge argumentEdge, const RegExpTestFilter& filter)
+    {
+        bool knownString = argumentEdge.useKind() == StringUse || argumentEdge.useKind() == KnownStringUse;
+        LBasicBlock isCellCase = knownString ? nullptr : m_out.newBlock();
+        LBasicBlock isStringCase = knownString ? nullptr : m_out.newBlock();
+        LBasicBlock checkMinimumSize = m_out.newBlock();
+        LBasicBlock checkCode = m_out.newBlock();
+        LBasicBlock hasCodeCase = m_out.newBlock();
+        LBasicBlock filterCase = m_out.newBlock();
+        LBasicBlock readFirstCharacter = filter.bitmap ? m_out.newBlock() : nullptr;
+        LBasicBlock callCase = m_out.newBlock();
+        LBasicBlock matchedCase = m_out.newBlock();
+        LBasicBlock updateLastIndexOnMatch = m_out.newBlock();
+        LBasicBlock recordMatch = m_out.newBlock();
+        LBasicBlock checkNoMatch = m_out.newBlock();
+        LBasicBlock noMatchCase = m_out.newBlock();
+        LBasicBlock resetLastIndexOnNoMatch = m_out.newBlock();
+        LBasicBlock storeZeroLastIndex = filter.checksMinimumSize() ? m_out.newBlock() : nullptr;
+        LBasicBlock bitmapFilterCase = filter.bitmap ? m_out.newBlock() : nullptr;
+        LBasicBlock operationCase = m_out.newBlock();
+        LBasicBlock unsupportedCase = bitmapFilterCase ? bitmapFilterCase : operationCase;
+        LBasicBlock continuation = m_out.newBlock();
+
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(checkMinimumSize);
+        if (!knownString)
+            emitFirstCharacterGuardStringCheck(argument, argumentEdge, isCellCase, isStringCase, checkMinimumSize, operationCase);
+        LValue regExp = m_out.bitAnd(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::regExpMask));
+        LValue globalOrSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(RegExp::globalOrStickyFlagsMask));
+        LValue lastIndexValue = m_out.load64(base, m_heaps.RegExpObject_lastIndex);
+        m_out.branch(isNotInt32(lastIndexValue), rarely(operationCase), usually(checkMinimumSize));
+
+        m_out.appendTo(checkMinimumSize, checkCode);
+        if (filter.checksMinimumSize()) {
+            LValue minimumSize = filter.constantMinimumSize ? m_out.constInt32(static_cast<int32_t>(*filter.constantMinimumSize)) : m_out.load32(regExp, m_heaps.RegExp_minimumSize);
+            m_out.branch(m_out.below(loadStringLength(argument, argumentEdge), minimumSize), unsure(noMatchCase), unsure(checkCode));
+        } else
+            m_out.jump(checkCode);
+
+        m_out.appendTo(checkCode, hasCodeCase);
+        LValue code = m_out.loadPtr(regExp, m_heaps.RegExp_directMatchOnly8BitJITCode);
+        m_out.branch(m_out.isNull(code), rarely(unsupportedCase), usually(hasCodeCase));
+
+        m_out.appendTo(hasCodeCase, filterCase);
+        auto [characters, length] = load8BitStringCharactersAndLength(argument, argumentEdge, unsupportedCase);
+        LValue lastIndexIsNotWritable = m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag));
+        LValue start = m_out.select(globalOrSticky, unboxInt32(lastIndexValue), m_out.int32Zero);
+        m_out.branch(m_out.bitOr(m_out.bitAnd(globalOrSticky, lastIndexIsNotWritable), m_out.above(start, length)), rarely(operationCase), usually(filterCase));
+
+        m_out.appendTo(filterCase, readFirstCharacter ? readFirstCharacter : callCase);
+        if (filter.bitmap) {
+            m_out.branch(m_out.below(start, length), usually(readFirstCharacter), rarely(callCase));
+
+            m_out.appendTo(readFirstCharacter, callCase);
+            LValue character = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, characters, m_out.zeroExtPtr(start)));
+            m_out.branch(firstCharacterBitmapContains(character, filter.bitmap->storageBytes().data()), unsure(callCase), unsure(noMatchCase));
+        } else
+            m_out.jump(callCase);
+
+        m_out.appendTo(callCase, matchedCase);
+        auto [matchStart, matchEnd] = callRegExpMatchOnly8BitJITCode(regExp, code, characters, length, m_out.zeroExt(start, Int64));
+        m_out.branch(m_out.lessThan(matchStart, m_out.int64Zero), unsure(checkNoMatch), unsure(matchedCase));
+
+        m_out.appendTo(matchedCase, updateLastIndexOnMatch);
+        m_out.branch(globalOrSticky, unsure(updateLastIndexOnMatch), unsure(recordMatch));
+
+        m_out.appendTo(updateLastIndexOnMatch, recordMatch);
+        m_out.store64(boxInt32(m_out.castToInt32(matchEnd)), base, m_heaps.RegExpObject_lastIndex);
+        m_out.jump(recordMatch);
+
+        m_out.appendTo(recordMatch, checkNoMatch);
+        emitRecordRegExpMatch(globalObject, regExp, argument, matchStart, matchEnd);
+        ValueFromBlock trueResult = m_out.anchor(m_out.int32One);
+        m_out.jump(continuation);
+
+        m_out.appendTo(checkNoMatch, noMatchCase);
+        m_out.branch(m_out.equal(matchStart, m_out.constInt64(static_cast<int64_t>(Yarr::JSRegExpResult::ErrorNoMatch))), usually(noMatchCase), rarely(operationCase));
+
+        m_out.appendTo(noMatchCase, resetLastIndexOnNoMatch);
+        ValueFromBlock falseResult = m_out.anchor(m_out.int32Zero);
+        m_out.branch(globalOrSticky, unsure(resetLastIndexOnNoMatch), unsure(continuation));
+
+        m_out.appendTo(resetLastIndexOnNoMatch, storeZeroLastIndex ? storeZeroLastIndex : unsupportedCase);
+        if (storeZeroLastIndex) {
+            m_out.branch(m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag)), rarely(operationCase), usually(storeZeroLastIndex));
+            m_out.appendTo(storeZeroLastIndex, unsupportedCase);
+        }
+        m_out.store64(m_out.constInt64(JSValue::encode(jsNumber(0))), base, m_heaps.RegExpObject_lastIndex);
+        ValueFromBlock falseResultWithLastIndex = m_out.anchor(m_out.int32Zero);
+        m_out.jump(continuation);
+
+        Vector<ValueFromBlock, 5> results { trueResult, falseResult, falseResultWithLastIndex };
+        if (bitmapFilterCase) {
+            m_out.appendTo(bitmapFilterCase, operationCase);
+            results.append(m_out.anchor(emitRegExpTestFilteredSlowCall(globalObject, base, argument, argumentEdge, filter)));
+            m_out.jump(continuation);
+        }
+
+        m_out.appendTo(operationCase, continuation);
+        results.append(m_out.anchor(emitRegExpTestSlowCall(globalObject, base, argument, argumentEdge)));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(Int32, results);
+    }
+
+    LValue emitRegExpSearchDirectJITCall(LValue globalObject, LValue base, LValue argument, Edge argumentEdge)
+    {
+        LBasicBlock callCase = m_out.newBlock();
+        LBasicBlock matchedCase = m_out.newBlock();
+        LBasicBlock checkNoMatch = m_out.newBlock();
+        LBasicBlock operationCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(callCase);
+        auto input = loadRegExpAndInputForDirectJITCall(base, argument, argumentEdge, callCase, operationCase);
+        m_out.jump(callCase);
+
+        m_out.appendTo(callCase, matchedCase);
+        auto [matchStart, matchEnd] = callRegExpMatchOnly8BitJITCode(input.regExp, input.code, input.characters, input.length, m_out.int64Zero);
+        m_out.branch(m_out.lessThan(matchStart, m_out.int64Zero), unsure(checkNoMatch), unsure(matchedCase));
+
+        m_out.appendTo(matchedCase, checkNoMatch);
+        emitRecordRegExpMatch(globalObject, input.regExp, argument, matchStart, matchEnd);
+        ValueFromBlock matchResult = m_out.anchor(m_out.castToInt32(matchStart));
+        m_out.jump(continuation);
+
+        m_out.appendTo(checkNoMatch, operationCase);
+        ValueFromBlock noMatchResult = m_out.anchor(m_out.constInt32(-1));
+        m_out.branch(m_out.equal(matchStart, m_out.constInt64(static_cast<int64_t>(Yarr::JSRegExpResult::ErrorNoMatch))), usually(continuation), rarely(operationCase));
+
+        m_out.appendTo(operationCase, continuation);
+        ValueFromBlock operationResult = m_out.anchor(emitRegExpSearchSlowCall(globalObject, base, argument, argumentEdge));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(Int32, matchResult, noMatchResult, operationResult);
+    }
+#endif
+
+    LValue emitRegExpTestAnchoredFilter(LValue globalObject, LValue base, LValue argument, Edge argumentEdge, const uint8_t* bitmap)
+    {
         LBasicBlock checkFirstCharacter = m_out.newBlock();
         LBasicBlock falseCase = m_out.newBlock();
         LBasicBlock operationCase = m_out.newBlock();
@@ -20259,23 +20653,15 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(operationCase, continuation);
-        ValueFromBlock operationResult = m_out.anchor(emitRegExpTestOperationCall(globalObject, base, argument, argumentEdge));
+        ValueFromBlock operationResult = m_out.anchor(emitRegExpTestSlowCall(globalObject, base, argument, argumentEdge));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
-        setBoolean(m_out.phi(Int32, falseResult, operationResult));
-        return true;
+        return m_out.phi(Int32, falseResult, operationResult);
     }
 
-    // Sticky RegExp.test(input) fast-fail on a constant RegExpObject; tests input[lastIndex]. `gy`
-    // qualifies too: on a failed match RegExpBuiltinExec resets lastIndex to 0 for global as well as sticky.
-    bool compileRegExpTestStickyFilter(LValue globalObject, LValue base, LValue argument, Edge baseEdge, Edge argumentEdge)
+    LValue emitRegExpTestStickyFilter(LValue globalObject, LValue base, LValue argument, Edge argumentEdge, const uint8_t* bitmap)
     {
-        auto* localBitmap = m_graph.tryGetConstantRegExpFirstCharacterBitmap(baseEdge.node(), FirstCharacterFilterPosition::AtLastIndex);
-        if (!localBitmap)
-            return false;
-        const uint8_t* bitmap = localBitmap->storageBytes().data();
-
         LBasicBlock falseCase = m_out.newBlock();
         LBasicBlock operationCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
@@ -20289,12 +20675,11 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(operationCase, continuation);
-        ValueFromBlock operationResult = m_out.anchor(emitRegExpTestOperationCall(globalObject, base, argument, argumentEdge));
+        ValueFromBlock operationResult = m_out.anchor(emitRegExpTestSlowCall(globalObject, base, argument, argumentEdge));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
-        setBoolean(m_out.phi(Int32, falseResult, operationResult));
-        return true;
+        return m_out.phi(Int32, falseResult, operationResult);
     }
 
     void emitMinimumLengthGuardChain(std::optional<unsigned> constantMinimumSize, LValue base, LValue argument, Edge argumentEdge, LBasicBlock operationCase, LBasicBlock noMatchCase)
@@ -20339,14 +20724,8 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(isNotInt32(lastIndexJSValue), rarely(operationCase), usually(noMatchCase));
     }
 
-    void compileRegExpTestMinimumLengthFilter(LValue globalObject, LValue base, LValue argument, Edge baseEdge, Edge argumentEdge)
+    LValue emitRegExpTestMinimumLengthFilter(LValue globalObject, LValue base, LValue argument, Edge argumentEdge, std::optional<unsigned> constantMinimumSize)
     {
-        std::optional<unsigned> constantMinimumSize = m_graph.tryGetConstantRegExpTestMinimumSize(baseEdge.node());
-        if (constantMinimumSize && !*constantMinimumSize) {
-            setBoolean(emitRegExpTestOperationCall(globalObject, base, argument, argumentEdge));
-            return;
-        }
-
         LBasicBlock falseCase = m_out.newBlock();
         LBasicBlock operationCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
@@ -20359,11 +20738,11 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(operationCase, continuation);
-        ValueFromBlock operationResult = m_out.anchor(emitRegExpTestOperationCall(globalObject, base, argument, argumentEdge));
+        ValueFromBlock operationResult = m_out.anchor(emitRegExpTestSlowCall(globalObject, base, argument, argumentEdge));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
-        setBoolean(m_out.phi(Int32, falseResult, operationResult));
+        return m_out.phi(Int32, falseResult, operationResult);
     }
 
     void compileRegExpTestInline()
@@ -20423,9 +20802,9 @@ IGNORE_CLANG_WARNINGS_END
 
         LValue stringImpl = m_out.loadPtr(argument, m_heaps.JSString_value);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(operationCase), unsure(inlineCase));
 
         m_out.appendTo(inlineCase, operationCase);
@@ -20803,11 +21182,11 @@ IGNORE_CLANG_WARNINGS_END
 
         if (m_node->child3().useKind() == StringUse) {
             const BoyerMooreHorspoolTable<uint8_t>* tablePointer = nullptr;
-            String searchString = m_node->child2()->tryGetString(m_graph);
+            String searchString = m_node->child2()->tryGetString();
             if (!!searchString)
-                tablePointer = m_graph.tryAddStringSearchTable8(searchString);
+                tablePointer = m_graph.tryAddStringSearchTable8(searchString.impl());
 
-            String replacement = m_node->child3()->tryGetString(m_graph);
+            String replacement = m_node->child3()->tryGetString();
             if (!!replacement) {
                 if (!replacement.length()) {
                     LValue string = lowString(m_node->child1());
@@ -20896,6 +21275,16 @@ IGNORE_CLANG_WARNINGS_END
         m_out.store32(m_out.constInt32(callSiteIndex.bits()), packet, m_heaps.ShadowChicken_Packet_callSiteIndex);
     }
 
+    void storeRegExpCachedResult(LValue globalObject, LValue regExp, LValue input, LValue matchStart, LValue matchEnd)
+    {
+        m_out.storePtr(regExp, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_lastRegExp);
+        m_out.storePtr(input, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_lastInput);
+        m_out.store64(matchStart, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_result_start);
+        m_out.store64(matchEnd, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_result_end);
+        m_out.store32As8(m_out.int32Zero, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_reified);
+        m_out.store32As8(m_out.int32Zero, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_oneCharacterMatch);
+    }
+
     void compileRecordRegExpCachedResult()
     {
         Edge globalObjectEdge = m_graph.varArgChild(m_node, 0);
@@ -20907,19 +21296,10 @@ IGNORE_CLANG_WARNINGS_END
         LValue globalObject = lowCell(globalObjectEdge);
         LValue regExp = lowCell(regExpEdge);
         LValue string = lowCell(stringEdge);
-        LValue start = lowInt32(startEdge);
-        LValue end = lowInt32(endEdge);
+        LValue start = m_out.zeroExt(lowInt32(startEdge), Int64);
+        LValue end = m_out.zeroExt(lowInt32(endEdge), Int64);
 
-        m_out.storePtr(regExp, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_lastRegExp);
-        m_out.storePtr(string, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_lastInput);
-        m_out.store32(start, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_result_start);
-        m_out.store32(end, globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_result_end);
-        m_out.store32As8(
-            m_out.constInt32(0),
-            m_out.address(globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_reified));
-        m_out.store32As8(
-            m_out.constInt32(0),
-            m_out.address(globalObject, m_heaps.JSGlobalObject_regExpGlobalData_cachedResult_oneCharacterMatch));
+        storeRegExpCachedResult(globalObject, regExp, string, start, end);
     }
 
     struct ArgumentsLength {
@@ -21362,8 +21742,7 @@ IGNORE_CLANG_WARNINGS_END
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
 
         // FIXME: If this is a GetByIdFlush/GetByIdDirectFlush, we might get some performance boost if we claim that it
         // clobbers volatile registers late. It's not necessary for correctness, though, since the
@@ -21439,8 +21818,7 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(thisValue);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
@@ -21700,9 +22078,9 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(oneCharCase, is8Bit);
         LValue storage = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(is16Bit), unsure(is8Bit));
 
         m_out.appendTo(is8Bit, is16Bit);
@@ -21739,8 +22117,8 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(substringRopeAllocCase, substringRopeSlowAlloc);
         Allocator allocator = allocatorForConcurrently<JSRopeString>(vm(), sizeof(JSRopeString), AllocatorForMode::AllocatorIfExists);
         LValue rope = allocateCell(m_out.constIntPtr(allocator.localAllocator()), vm().stringStructure.get(), substringRopeSlowAlloc);
-        LValue baseIs8BitFlag = m_out.bitAnd(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit()));
-        m_out.storePtr(m_out.bitOr(m_out.constIntPtr(JSString::isRopeInPointer | JSRopeString::isSubstringInPointer), m_out.zeroExtPtr(baseIs8BitFlag)), rope, m_heaps.JSRopeString_fiber0);
+        LValue baseIs8BitFlag = m_out.bitAnd(m_out.load64(stringImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit()));
+        m_out.storePtr(m_out.bitOr(m_out.constIntPtr(JSString::isRopeInPointer | JSRopeString::isSubstringInPointer), baseIs8BitFlag), rope, m_heaps.JSRopeString_fiber0);
         m_out.storePtr(m_out.bitOr(m_out.zeroExtPtr(span), m_out.shl(string, m_out.constInt32(32))), rope, m_heaps.JSRopeString_fiber1);
         m_out.storePtr(m_out.bitOr(m_out.lShr(string, m_out.constInt32(32)), m_out.shl(m_out.zeroExtPtr(from), m_out.constInt32(16))), rope, m_heaps.JSRopeString_fiber2);
         mutatorFence();
@@ -21828,9 +22206,9 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(oneCharCase, is8Bit);
         LValue storage = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(is16Bit), unsure(is8Bit));
 
         m_out.appendTo(is8Bit, is16Bit);
@@ -21900,9 +22278,9 @@ IGNORE_CLANG_WARNINGS_END
         LValue buffer = m_out.loadPtr(impl, m_heaps.StringImpl_data);
         ValueFromBlock fastResult = m_out.anchor(string);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(impl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(impl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(is16Bit), unsure(is8Bit));
 
         Vector<ValueFromBlock, 3> slowPathIndices;
@@ -21973,9 +22351,9 @@ IGNORE_CLANG_WARNINGS_END
         LValue buffer = m_out.loadPtr(impl, m_heaps.StringImpl_data);
         ValueFromBlock fastResult = m_out.anchor(string);
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(impl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(impl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             unsure(is16Bit), unsure(is8Bit));
 
         Vector<ValueFromBlock, 3> slowPathIndices;
@@ -22223,8 +22601,7 @@ IGNORE_CLANG_WARNINGS_END
         RefPtr<Snippet> domJIT = classInfo->checkSubClassSnippet();
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(cell);
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
 
         NodeOrigin origin = m_origin;
         unsigned osrExitArgumentOffset = patchpoint->numChildren();
@@ -22370,8 +22747,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->appendSomeRegister(base);
         if (domJIT->requireGlobalObject)
             patchpoint->appendSomeRegister(globalObject);
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        appendTagRegisters(patchpoint);
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = domJIT->numGPScratchRegisters;
@@ -23319,10 +23695,8 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue stringsEqual(LValue leftJSString, LValue rightJSString, Edge leftJSStringEdge = Edge(), Edge rightJSStringEdge = Edge())
     {
-        String leftConst = leftJSStringEdge ? leftJSStringEdge->tryGetString(m_graph) : String();
-        String rightConst = rightJSStringEdge ? rightJSStringEdge->tryGetString(m_graph) : String();
-        bool leftAtom = !leftConst.isNull() && leftConst.impl()->isAtom();
-        bool rightAtom = !rightConst.isNull() && rightConst.impl()->isAtom();
+        String leftConst = leftJSStringEdge ? leftJSStringEdge->tryGetString() : String();
+        String rightConst = rightJSStringEdge ? rightJSStringEdge->tryGetString() : String();
 
         auto isShortConstant = [](const String& string) {
             return !string.isNull() && string.length() <= maxInlineConstantStringCompareLength;
@@ -23331,6 +23705,20 @@ IGNORE_CLANG_WARNINGS_END
             return stringEqualsShortConstant(leftJSString, leftJSStringEdge, rightJSString, rightConst);
         if (isShortConstant(leftConst) && rightConst.isNull())
             return stringEqualsShortConstant(rightJSString, rightJSStringEdge, leftJSString, leftConst);
+
+        auto tryGetAtomConstant = [](const String& constStr) -> RefPtr<AtomStringImpl> {
+            if (constStr.isNull())
+                return nullptr;
+            if (constStr.impl()->isAtom())
+                return uncheckedDowncast<AtomStringImpl>(constStr.impl());
+            if (constStr.length() > Graph::maxFoldedIdentifierLength)
+                return nullptr;
+            return AtomStringImpl::add(constStr.impl());
+        };
+        RefPtr leftAtomImpl = tryGetAtomConstant(leftConst);
+        RefPtr rightAtomImpl = tryGetAtomConstant(rightConst);
+        bool leftAtom = !!leftAtomImpl;
+        bool rightAtom = !!rightAtomImpl;
 
         LBasicBlock notTriviallyUnequalCase = m_out.newBlock();
         LBasicBlock notEmptyCase = m_out.newBlock();
@@ -23365,10 +23753,10 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.appendTo(bothReadyCase, notTriviallyUnequalCase);
         LValue leftLength = leftAtom
-            ? m_out.constInt32(leftConst.length())
+            ? m_out.constInt32(leftAtomImpl->length())
             : m_out.load32(left, m_heaps.StringImpl_length);
         LValue rightLength = rightAtom
-            ? m_out.constInt32(rightConst.length())
+            ? m_out.constInt32(rightAtomImpl->length())
             : m_out.load32(right, m_heaps.StringImpl_length);
         m_out.branch(
             m_out.notEqual(leftLength, rightLength),
@@ -23381,19 +23769,19 @@ IGNORE_CLANG_WARNINGS_END
         // Mixed-width pairs bail to the slow path; the runtime helper handles cross-width equality.
         m_out.appendTo(notEmptyCase, widthMatchedCase);
         LValue leftFlags = leftAtom
-            ? m_out.constInt32(leftConst.is8Bit() ? StringImpl::flagIs8Bit() : 0)
-            : m_out.load32(left, m_heaps.StringImpl_hashAndFlags);
+            ? m_out.constInt64(leftAtomImpl->is8Bit() ? StringImpl::flagIs8Bit() : 0)
+            : m_out.load64(left, m_heaps.StringImpl_state);
         LValue rightFlags = rightAtom
-            ? m_out.constInt32(rightConst.is8Bit() ? StringImpl::flagIs8Bit() : 0)
-            : m_out.load32(right, m_heaps.StringImpl_hashAndFlags);
-        LValue leftIs8Bit = m_out.bitAnd(leftFlags, m_out.constInt32(StringImpl::flagIs8Bit()));
-        m_out.branch(m_out.testNonZero32(m_out.bitXor(leftFlags, rightFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCase), usually(widthMatchedCase));
+            ? m_out.constInt64(rightAtomImpl->is8Bit() ? StringImpl::flagIs8Bit() : 0)
+            : m_out.load64(right, m_heaps.StringImpl_state);
+        LValue leftIs8Bit = m_out.bitAnd(leftFlags, m_out.constInt64(StringImpl::flagIs8Bit()));
+        m_out.branch(m_out.testNonZero64(m_out.bitXor(leftFlags, rightFlags), m_out.constInt64(StringImpl::flagIs8Bit())), rarely(slowCase), usually(widthMatchedCase));
 
         // 8-bit is the common case: fall through with byteLength == length. 16-bit converts char-count
         // to byte-count via length << 1 so the byte-addressed loops below work unchanged.
         m_out.appendTo(widthMatchedCase, is16BitCase);
         ValueFromBlock byteLengthIf8Bit = m_out.anchor(length);
-        m_out.branch(m_out.isZero32(leftIs8Bit), rarely(is16BitCase), usually(byteLengthReady));
+        m_out.branch(m_out.isZero64(leftIs8Bit), rarely(is16BitCase), usually(byteLengthReady));
 
         m_out.appendTo(is16BitCase, byteLengthReady);
         ValueFromBlock byteLengthIf16Bit = m_out.anchor(m_out.shl(length, m_out.int32One));
@@ -23402,17 +23790,18 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(byteLengthReady, byteLoop);
         LValue byteLength = m_out.phi(Int32, byteLengthIf8Bit, byteLengthIf16Bit);
 
-        auto materializeAtomDataPtr = [&](const String& s) {
-            const void* data = s.is8Bit()
-                ? static_cast<const void*>(s.span8().data())
-                : static_cast<const void*>(s.span16().data());
+        auto materializeAtomDataPtr = [&](AtomStringImpl* atomImpl) {
+            m_graph.identifiers().ensure(atomImpl);
+            const void* data = atomImpl->is8Bit()
+                ? static_cast<const void*>(atomImpl->span8().data())
+                : static_cast<const void*>(atomImpl->span16().data());
             return m_out.constIntPtr(data);
         };
         LValue leftData = leftAtom
-            ? materializeAtomDataPtr(leftConst)
+            ? materializeAtomDataPtr(leftAtomImpl.get())
             : m_out.loadPtr(left, m_heaps.StringImpl_data);
         LValue rightData = rightAtom
-            ? materializeAtomDataPtr(rightConst)
+            ? materializeAtomDataPtr(rightAtomImpl.get())
             : m_out.loadPtr(right, m_heaps.StringImpl_data);
 
         constexpr unsigned wordSize = 8;
@@ -23493,8 +23882,8 @@ IGNORE_CLANG_WARNINGS_END
             return m_out.phi(Int32, ropeLength, nonRopeLength);
         };
 
-        LValue leftRopeCaseLength = loadLength(leftJSString, leftJSStringEdge);
-        LValue rightRopeCaseLength = loadLength(rightJSString, rightJSStringEdge);
+        LValue leftRopeCaseLength = leftAtom ? m_out.constInt32(leftAtomImpl->length()) : loadLength(leftJSString, leftJSStringEdge);
+        LValue rightRopeCaseLength = rightAtom ? m_out.constInt32(rightAtomImpl->length()) : loadLength(rightJSString, rightJSStringEdge);
         m_out.branch(m_out.notEqual(leftRopeCaseLength, rightRopeCaseLength), usually(falseCase), rarely(slowCase));
 
         m_out.appendTo(slowCase, continuation);
@@ -23569,7 +23958,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue nonRopeData = m_out.loadPtr(value, m_heaps.StringImpl_data);
         ValueFromBlock nonRopeData8Bit = m_out.anchor(nonRopeData);
         ValueFromBlock nonRopeData16Bit = m_out.anchor(nonRopeData);
-        m_out.branch(m_out.testIsZero32(m_out.load32(value, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), to16BitCase(compare16BitCase), to8BitCase(compare8BitCase));
+        m_out.branch(m_out.testIsZero64(m_out.load64(value, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit())), to16BitCase(compare16BitCase), to8BitCase(compare8BitCase));
 
         m_out.appendTo(ropeCase, ropeLengthMatched);
         m_out.branch(m_out.notEqual(m_out.load32NonNegative(jsString, m_heaps.JSRopeString_length), m_out.constInt32(length)), unsure(falseCase), unsure(ropeLengthMatched));
@@ -23587,7 +23976,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue substringOffset = m_out.lShr(packedBaseUpperAndOffset, m_out.constInt32(16));
         LValue baseData = m_out.loadPtr(baseImpl, m_heaps.StringImpl_data);
         // The rope's cached is8Bit bit can go stale: atomizing the base may swap in an equal 16-bit StringImpl.
-        m_out.branch(m_out.testIsZero32(m_out.load32(baseImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), to16BitCase(substring16BitCase), to8BitCase(substring8BitCase));
+        m_out.branch(m_out.testIsZero64(m_out.load64(baseImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit())), to16BitCase(substring16BitCase), to8BitCase(substring8BitCase));
 
         m_out.appendTo(substring8BitCase, substring16BitCase);
         ValueFromBlock substringData8Bit = m_out.anchor(m_out.add(baseData, substringOffset));
@@ -23694,8 +24083,7 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(left);
         patchpoint->appendSomeRegister(right);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
         patchpoint->numGPScratchRegisters = 1;
@@ -23766,8 +24154,7 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(left);
         patchpoint->appendSomeRegister(right);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
         patchpoint->numGPScratchRegisters = BinaryBitOpGenerator::needsScratchGPR ? 1 : 0;
@@ -23831,8 +24218,7 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(left);
         patchpoint->appendSomeRegister(right);
-        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        appendTagRegistersLate(patchpoint);
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
         patchpoint->numGPScratchRegisters = 1;
@@ -24852,9 +25238,9 @@ IGNORE_CLANG_WARNINGS_END
             length = m_out.load32(stringImpl, m_heaps.StringImpl_length);
 
         m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIs8Bit())),
             rarely(slowBlock), usually(is8BitBlock));
 
         m_out.appendTo(is8BitBlock, isRopeBlock);
@@ -26909,11 +27295,9 @@ IGNORE_CLANG_WARNINGS_END
             if (value.isCell() && value.asCell()->type() == StringType && !asString(value)->isRope())
                 return false;
         }
-        String value = edge->tryGetString(m_graph);
-        if (!value.isNull()) {
-            // If this value is LazyValue, it will be converted to JSString, and the result must be non-rope string.
+        // If this value is LazyValue, it will be converted to JSString, and the result must be non-rope string.
+        if (edge->hasLazyJSValue())
             return false;
-        }
         return true;
     }
 
@@ -26926,7 +27310,7 @@ IGNORE_CLANG_WARNINGS_END
 
     std::optional<unsigned> tryGetConstantStringLength(Edge edge)
     {
-        String string = edge->tryGetString(m_graph);
+        String string = edge->tryGetString(StringImpl::MaxLength);
         if (!!string)
             return string.length();
         if (JSString* jsString = edge->dynamicCastConstant<JSString*>())
@@ -27426,9 +27810,9 @@ IGNORE_CLANG_WARNINGS_END
         speculate(BadStringType, jsValueValue(string), edge.node(), isRopeString(string));
         speculate(
             BadStringType, jsValueValue(string), edge.node(),
-            m_out.testIsZero32(
-                m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIsAtom())));
+            m_out.testIsZero64(
+                m_out.load64(stringImpl, m_heaps.StringImpl_state),
+                m_out.constInt64(StringImpl::flagIsAtom())));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -27879,6 +28263,22 @@ IGNORE_CLANG_WARNINGS_END
             hadException, rarely(m_handleExceptions), usually(continuation));
 
         m_out.appendTo(continuation);
+    }
+
+    void appendTagRegisters(PatchpointValue* patchpoint)
+    {
+#if !CPU(ARM64)
+        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
+#endif
+        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+    }
+
+    void appendTagRegistersLate(PatchpointValue* patchpoint)
+    {
+#if !CPU(ARM64)
+        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
+#endif
+        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
     }
 
     RefPtr<PatchpointExceptionHandle> preparePatchpointForExceptions(PatchpointValue* value)
@@ -28584,7 +28984,7 @@ IGNORE_CLANG_WARNINGS_END
         return result;
     }
 
-    NODELETE AvailabilityMap& availabilityMap() { return m_availabilityCalculator.m_availability; }
+    NODELETE AvailabilityMap& availabilityMap() LIFETIME_BOUND { return m_availabilityCalculator.m_availability; }
 
     NODELETE VM& vm() { return m_graph.m_vm; }
     NODELETE CodeBlock* codeBlock() { return m_graph.m_codeBlock; }

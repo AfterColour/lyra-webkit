@@ -36,7 +36,7 @@ class WebTransportReceiveStreamSource;
 
 struct WebTransportStreamIdentifierType;
 
-using WebTransportStreamIdentifier = ObjectIdentifier<WebTransportStreamIdentifierType>;
+using WebTransportStreamIdentifier = AtomicObjectIdentifier<WebTransportStreamIdentifierType>;
 
 class WebTransportSessionClient : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<WebTransportSessionClient> {
 public:
@@ -49,6 +49,7 @@ public:
     virtual void streamSendError(WebTransportStreamIdentifier, uint64_t) = 0;
     virtual void didFail(std::optional<uint32_t>&&, String&&) = 0;
     virtual void didDrain() = 0;
+    virtual void didUpdateMaxDatagramSize(uint32_t) = 0;
 };
 
 }

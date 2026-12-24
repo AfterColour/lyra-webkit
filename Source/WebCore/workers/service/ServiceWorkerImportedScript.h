@@ -34,8 +34,8 @@ struct ServiceWorkerImportedScript {
     ScriptBuffer script;
     URL responseURL;
     String mimeType;
-
-    ServiceWorkerImportedScript isolatedCopy() const & { return { script.isolatedCopy(), responseURL.isolatedCopy(), mimeType.isolatedCopy() }; }
-    ServiceWorkerImportedScript isolatedCopy() && { return { WTF::move(script).isolatedCopy(), WTF::move(responseURL).isolatedCopy(), WTF::move(mimeType).isolatedCopy() }; }
 };
+
 } // namespace WebCore
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::ServiceWorkerImportedScript> = true;

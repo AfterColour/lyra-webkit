@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "APIWebsitePolicies.h"
 #if ENABLE(WEBDRIVER_BIDI)
 #include "BidiDigitalCredentialsAgent.h"
 #endif
@@ -33,9 +34,12 @@
 #include "ContextMenuContextData.h"
 #include "EditorState.h"
 #include "EnhancedSecurityTracking.h"
+#include "FindRequestIdentifier.h"
 #include "GeolocationPermissionRequestManagerProxy.h"
 #include "HiddenPageThrottlingAutoIncreasesCounter.h"
+#include "IdentifierTypes.h"
 #include "LayerTreeContext.h"
+#include "OAuthFlowDetector.h"
 #include "PDFDisplayMode.h"
 #include "PageLoadState.h"
 #include "ProcessActivityGroup.h"
@@ -67,10 +71,13 @@
 #include <WebCore/RemoteUserInputEventData.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SecurityOriginData.h>
+#include <WebCore/Site.h>
 #include <WebCore/ViewportSegments.h>
 #include <pal/HysteresisActivity.h>
 #include <wtf/CallbackAggregator.h>
+#include <wtf/HashSet.h>
 #include <wtf/Markable.h>
+#include <wtf/MonotonicObjectIdentifier.h>
 #include <wtf/UUID.h>
 
 #if ENABLE(APPLE_PAY)
@@ -115,7 +122,7 @@
 #include <WebCore/WebMediaSessionManagerClient.h>
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 #include "MediaCapability.h"
 #endif
 
@@ -149,9 +156,11 @@ struct PendingBackForwardIframeRestore {
     WTF_MAKE_STRUCT_TZONE_ALLOCATED(PendingBackForwardIframeRestore);
 
     WebCore::ProcessIdentifier mainFrameProcessIdentifier;
+    WebCore::BackForwardItemIdentifier itemID;
     WebCore::BackForwardFrameItemIdentifier mainFrameItemID;
-    Vector<Ref<WebProcessProxy>> iframeProcesses;
-    Ref<MainRunLoopSuccessCallbackAggregator> aggregator;
+    Vector<std::pair<Ref<WebProcessProxy>, WebCore::PageIdentifier>> iframePages;
+    std::optional<std::pair<URL, WebCore::SecurityOriginData>> mainFrameURLAndOrigin;
+    bool hasMissingRemotePage { false };
 };
 
 #if ENABLE(SPEECH_SYNTHESIS)
@@ -205,6 +214,7 @@ struct TouchEventTracking {
 
 struct SubframeTerminationEvent {
     unsigned identifier { 1 };
+    ProcessID processID { 0 };
     ProcessTerminationReason reason { ProcessTerminationReason::Crash };
     bool clientNotified { false };
 };
@@ -285,6 +295,22 @@ public:
     ContentInversion contentInversion { ContentInversion::System };
     WebCore::FloatSize defaultUnobscuredSize;
     EditorState editorState;
+    FindOverlayGeneration findOverlayGeneration;
+    struct FindRequestState {
+        struct DeferredHideFindUIBroadcast {
+            std::optional<WebCore::NavigationIdentifier> mainFrameNavigationID;
+            std::optional<WebCore::ProcessIdentifier> processToSkip;
+        };
+        Markable<FindRequestIdentifier> currentRequestID;
+        unsigned startedCountRequests { 0 };
+        Box<HashSet<WebCore::ProcessIdentifier>> processesYetToReplyToFindString;
+        std::optional<DeferredHideFindUIBroadcast> deferredHideFindUIBroadcast;
+        bool isWaitingToSendFindSelection { false };
+        bool shouldHideFindUIAfterSelection { false };
+        bool didReplaceFindUISinceMouseDownWasSent { false };
+        bool needsHideFindUIBroadcast { false };
+    };
+    FindRequestState findRequestState;
     WebCore::IntSize fixedLayoutSize;
     GeolocationPermissionRequestManagerProxy geolocationPermissionRequestManager;
     HiddenPageThrottlingAutoIncreasesCounter::Token hiddenPageDOMTimerThrottlingAutoIncreasesCount;
@@ -320,11 +346,14 @@ public:
 #endif
 
     TextExtractionCache textExtractionCache;
+    TextExtractionRevision textExtractionRevision;
     OptionSet<WebCore::ActivityState> potentiallyChangedActivityStateFlags;
     ProcessSuppressionDisabledToken preventProcessSuppressionCount;
     std::optional<PrivateClickMeasurementAndMetadata> privateClickMeasurement;
     WebCore::MediaProducerMediaStateFlags reportedMediaCaptureState;
     RunLoop::Timer resetRecentCrashCountTimer;
+    RunLoop::Timer siteIsolationPageLoadTelemetryTimer;
+    std::optional<Seconds> siteIsolationPageLoadTelemetryDelayForTesting;
     Markable<SubframeTerminationEvent, SubframeTerminationEventMarkableTraits> subframeTerminationEvent;
     unsigned lastSubframeTerminationEventIdentifier { 0 };
     WebCore::RectEdges<bool> rubberBandableEdges { true, true, true, true };
@@ -348,6 +377,8 @@ public:
     WebCore::Color underPageBackgroundColorOverride;
     WebCore::Color underlayColor;
     RunLoop::Timer updateReportedMediaCaptureStateTimer;
+    HashSet<WebCore::ProcessIdentifier> processesWithActiveGeolocationRequests;
+    RunLoop::Timer geolocationUsageRecentTimer;
     HashMap<WebURLSchemeHandlerIdentifier, Ref<WebURLSchemeHandler>> urlSchemeHandlersByIdentifier;
     std::optional<WebCore::FloatRect> viewExposedRect;
     std::optional<WebCore::FloatSize> viewportSizeForCSSViewportUnits;
@@ -375,6 +406,8 @@ public:
     WebPageProxyMessageReceiverRegistration messageReceiverRegistration;
 
     WeakHashSet<WebPageProxy> m_openedPages;
+    OAuthFlowDetector oauthFlowDetector;
+    HashSet<WebCore::Site> notifiedLoginDetectionSites;
     HashMap<WebCore::SleepDisablerIdentifier, std::unique_ptr<WebCore::SleepDisabler>> sleepDisablers;
 
     HashMap<WebCore::BackForwardItemIdentifier, Vector<Ref<WebFrameProxy>>> pendingBackForwardCachedChildren;
@@ -410,6 +443,16 @@ public:
 #if ENABLE(CONTEXT_MENUS)
     ContextMenuContextData activeContextMenuContextData;
     WeakPtr<WebProcessProxy> activeContextMenuProcess;
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    struct ContextMenuForDragRequest {
+        ContextMenuForDragRequestIdentifier identifier;
+        WeakPtr<WebProcessProxy> process;
+        CompletionHandler<void(RetainPtr<NSMenu>)> completionHandler;
+    };
+    std::optional<ContextMenuForDragRequest> contextMenuForDragRequest;
+    // The menu's delegate and item target, kept while the drag may still present it.
+    RefPtr<WebContextMenuProxy> contextMenuProxyForDrag;
+#endif
 #endif
 
 #if ENABLE(GAMEPAD)
@@ -498,6 +541,8 @@ public:
 
 #if ENABLE(WRITING_TOOLS)
     HashMap<WTF::UUID, RefPtr<WebCore::TextIndicator>> textIndicatorForAnimationID;
+    HashMap<WTF::UUID, WeakPtr<WebProcessProxy>> processForTextAnimationID;
+    HashMap<WTF::UUID, WTF::UUID> unanimatedRangeIDForTextAnimationID;
 #if ENABLE(WRITING_TOOLS_TEXT_EFFECTS)
     HashMap<WTF::UUID, RefPtr<WebCore::TextIndicator>> decorationIndicatorForAnimationID;
 #endif
@@ -530,7 +575,7 @@ public:
     RefPtr<PlatformXRSystem> xrSystem;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     RefPtr<MediaCapability> mediaCapability;
     RefPtr<MediaCapability> displayCaptureCapability;
 #endif
@@ -581,10 +626,19 @@ public:
     std::optional<WebCore::DevicePostureType> currentDevicePostureType;
     bool forceNeedsSecureInputReevaluation { false };
 
+    struct PendingRestoredBackForwardWebsitePolicies {
+        RefPtr<API::WebsitePolicies> websitePolicies;
+        bool contentExtensionsDisabledByReload { false };
+    };
+    HashMap<WebCore::BackForwardItemIdentifier, PendingRestoredBackForwardWebsitePolicies> pendingRestoredBackForwardWebsitePolicies;
+    bool mainFrameContentExtensionsDisabledByReload { false };
+    bool isCommittingProvisionalPage { false };
+
     explicit Internals(WebPageProxy&, bool processInheritedFromOpener);
 
 #if ENABLE(SPEECH_SYNTHESIS)
     SpeechSynthesisData& speechSynthesisData() LIFETIME_BOUND;
+    bool isCurrentSpeechSynthesisUtterance(const WebCore::PlatformSpeechSynthesisUtterance&);
 #endif
 
     // WebPopupMenuProxy::Client
@@ -614,6 +668,12 @@ public:
     UIViewController *paymentCoordinatorPresentingViewController(const WebPaymentCoordinatorProxy&) final;
     const String& paymentCoordinatorCTDataConnectionServiceType(const WebPaymentCoordinatorProxy&) final;
     Ref<PaymentAuthorizationPresenter> paymentCoordinatorAuthorizationPresenter(WebPaymentCoordinatorProxy&, PKPaymentRequest *) final;
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    RefPtr<PaymentAuthorizationPresenter> paymentCoordinatorDelegatedWebCheckoutPresenter(WebPaymentCoordinatorProxy&, const URL& originatingURL, const Vector<URL>& linkIconURLs) final;
+#endif
+#endif
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    bool paymentCoordinatorHostAppHasWebBrowserEntitlement(const WebPaymentCoordinatorProxy&) final;
 #endif
 #if ENABLE(APPLE_PAY) && PLATFORM(IOS_FAMILY) && ENABLE(APPLE_PAY_REMOTE_UI_USES_SCENE)
     void getWindowSceneAndBundleIdentifierForPaymentPresentation(WebPageProxyIdentifier, CompletionHandler<void(const String&, const String&)>&&) final;

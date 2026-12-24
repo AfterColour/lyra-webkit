@@ -33,10 +33,21 @@
 #include "DFGAbstractValue.h"
 #include "DFGGraph.h"
 #include "JSCInlines.h"
+#include "JSTypedArrays.h"
 
 namespace JSC::DFG {
 
 ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bool makeSafe)
+{
+    ArrayMode arrayMode = fromObservedArrayModes(profile, action, makeSafe);
+    // A frozen array cannot be made writable, so convert to the SlowPutArrayStorage that its read-only
+    // elements need instead.
+    if (arrayMode.conversion() == Array::Convert && profile.mayBeFrozenCopyOnWrite())
+        return ArrayMode(Array::SlowPutArrayStorage, arrayMode.arrayClass(), Array::Convert, action).withProfile(profile, makeSafe);
+    return arrayMode;
+}
+
+ArrayMode ArrayMode::fromObservedArrayModes(ArrayProfile profile, Array::Action action, bool makeSafe)
 {
     Array::Class nonArray;
     if (profile.usesOriginalArrayStructures())
@@ -211,8 +222,16 @@ ArrayMode ArrayMode::refine(
         return ArrayMode(Array::ForceExit, action());
     }
     
-    if (!isInt32Speculation(index) && !mayBeLargeTypedArray())
-        return ArrayMode(Array::Generic, action());
+    if (!isInt32Speculation(index) && !mayBeLargeTypedArray()) {
+        // A flow-insensitive local initialized to null or undefined is predicted Int32|Other even
+        // when only Int32 indices reach the access; the Int32 index check exits with BadType otherwise.
+        if (!isInt32Speculation(index & ~SpecOther)
+            || type() == Array::Unprofiled
+            || type() == Array::Generic
+            || type() == Array::ForceExit
+            || graph.hasExitSite(node->origin.semantic, BadType))
+            return ArrayMode(Array::Generic, action());
+    }
     
     // If we had exited because of an exotic object behavior, then don't try to specialize.
     if (!isJSArray() && graph.hasExitSite(node->origin.semantic, ExoticObjectMode))
@@ -672,6 +691,21 @@ bool ArrayMode::alreadyChecked(Graph& graph, Node* node, const AbstractValue& va
     
     CRASH();
     return false;
+}
+
+bool ArrayMode::structureWouldPassArrayModeFiltering(Structure* structure) const
+{
+    if (isSomeTypedArrayView() && !mayBeResizableOrGrowableSharedTypedArray()
+        && isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()))
+        return false;
+    switch (type()) {
+    case Array::DirectArguments:
+        return structure->typeInfo().type() == DirectArgumentsType;
+    case Array::ScopedArguments:
+        return structure->typeInfo().type() == ScopedArgumentsType;
+    default:
+        return arrayModesAlreadyChecked(arrayModesFromStructure(structure), arrayModesThatPassFiltering());
+    }
 }
 
 IndexingType toIndexingShape(Array::Type type)

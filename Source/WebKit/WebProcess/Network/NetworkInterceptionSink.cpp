@@ -62,7 +62,7 @@ NetworkInterceptionSink::~NetworkInterceptionSink()
     // The page is going away, so do not resume paused requests into it. A paused response's
     // CompletionHandler must still run; WebResourceLoader handles a loader that is gone.
     auto pendingResponses = std::exchange(m_inspectorPendingResponses, { });
-    for (auto& pendingResponse : pendingResponses.values())
+    for (auto& pendingResponse : borrow(pendingResponses).values())
         pendingResponse->continuation(pendingResponse->originalResponse, nullptr);
 }
 
@@ -124,14 +124,14 @@ bool NetworkInterceptionSink::pauseResponseForInspector(ResourceLoaderIdentifier
 void NetworkInterceptionSink::continueInspectorPauses()
 {
     auto pendingRequests = std::exchange(m_inspectorPendingRequests, { });
-    for (auto& pendingRequest : pendingRequests.values()) {
+    for (auto& pendingRequest : borrow(pendingRequests).values()) {
         Ref loader = pendingRequest->loader;
         if (!loader->reachedTerminalState())
             pendingRequest->continuation(loader->request());
     }
 
     auto pendingResponses = std::exchange(m_inspectorPendingResponses, { });
-    for (auto& pendingResponse : pendingResponses.values())
+    for (auto& pendingResponse : borrow(pendingResponses).values())
         pendingResponse->continuation(pendingResponse->originalResponse, nullptr);
 }
 
@@ -225,7 +225,7 @@ void NetworkInterceptionSink::resolveInspectorRequest(ResourceLoaderIdentifier i
     case Inspector::NetworkInterceptionAction::Fail:
         if (RefPtr frame = loader->frame()) {
             if (RefPtr document = frame->document())
-                document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Network, MessageType::Log, MessageLevel::Info, makeString("Web Inspector blocked "_s, loader->url().string(), " from loading"_s), loader->identifier() ? loader->identifier()->toUInt64() : 0));
+                document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Network, MessageType::Log, MessageLevel::Info, makeString("Web Inspector blocked "_s, protect(loader->url().string()), " from loading"_s).releaseImpl(), loader->identifier() ? loader->identifier()->toUInt64() : 0));
         }
         loader->didFail(ResourceError(errorDomainInspectorNetworkAgent, 0, loader->url(), "Blocked by Web Inspector"_s, resourceErrorType(resolution.errorType)));
         return;
@@ -258,8 +258,11 @@ void NetworkInterceptionSink::resolveInspectorResponse(ResourceLoaderIdentifier 
         overrideResponse.setHTTPStatusCode(*resolution.statusCode);
     if (!resolution.reasonPhrase.isNull())
         overrideResponse.setHTTPStatusText(String { resolution.reasonPhrase });
-    if (!resolution.mimeType.isNull())
+    if (!resolution.mimeType.isNull()) {
         overrideResponse.setMimeType(extractMIMETypeFromMediaType(resolution.mimeType));
+        if (auto charset = extractCharsetFromMediaType(resolution.mimeType); !charset.isEmpty())
+            overrideResponse.setTextEncodingName(charset.toString());
+    }
     if (resolution.headers) {
         setResponseHTTPHeaderFields(overrideResponse, headerMap(*resolution.headers));
         overrideResponse.setHTTPHeaderField(HTTPHeaderName::ContentType, resolution.mimeType.isNull() ? overrideResponse.mimeType() : resolution.mimeType);

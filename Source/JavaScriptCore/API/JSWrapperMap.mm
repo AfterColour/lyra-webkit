@@ -41,6 +41,7 @@
 #import "WeakGCMapInlines.h"
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/Vector.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(COCOA)
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
@@ -190,7 +191,7 @@ inline void putNonEnumerable(JSContext *context, JSValue *base, NSString *proper
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     JSC::JSObject* baseObject = JSC::asObject(toJS(globalObject, [base JSValueRef]));
-    auto name = OpaqueJSString::tryCreate(propertyName);
+    auto name = OpaqueJSString::tryCreate(StringImpl::create(propertyName));
     if (!name)
         return;
 
@@ -396,6 +397,7 @@ static void copyPrototypeProperties(JSContext *context, Class objcClass, Protoco
 - (JSC::JSObject *)wrapperForObject:(id)object inContext:(JSContext *)context;
 - (JSC::JSObject *)constructorInContext:(JSContext *)context;
 - (JSC::JSObject *)prototypeInContext:(JSContext *)context;
+- (void)invalidate;
 
 @end
 
@@ -424,13 +426,22 @@ static void copyPrototypeProperties(JSContext *context, Class objcClass, Protoco
     [super dealloc];
 }
 
+// JSObjCClassInfo is refcounted, which can keep it alive past the VM's lastChanceToFinalize,
+// so we need to drop VM-derived pointers eagerly.
+- (void)invalidate
+{
+    m_prototype.clear();
+    m_constructor.clear();
+    m_structure.clear();
+}
+
 static JSC::JSObject* allocateConstructorForCustomClass(JSContext *context, const char* className, Class cls)
 {
     if (!supportsInitMethodConstructors())
         return constructorWithCustomBrand(context, [NSString stringWithFormat:@"%sConstructor", className], cls);
 
     // For each protocol that the class implements, gather all of the init family methods into a hash table.
-    __block HashMap<String, CFTypeRef> initTable;
+    __block HashMap<RefPtr<StringImpl>, CFTypeRef> initTable;
     RetainPtr exportProtocol = getJSExportProtocol();
     for (RetainPtr currentClass = cls; currentClass; currentClass = class_getSuperclass(currentClass.get())) {
         forEachProtocolImplementingProtocol(currentClass.get(), exportProtocol.get(), ^(Protocol *protocol, bool&) {
@@ -438,7 +449,7 @@ static JSC::JSObject* allocateConstructorForCustomClass(JSContext *context, cons
                 const char* name = sel_getName(selector);
                 if (!isInitFamilyMethod(@(name)))
                     return;
-                initTable.set(String::fromLatin1(name), (__bridge CFTypeRef)protocol);
+                initTable.set(StringImpl::fromLatin1(name), (__bridge CFTypeRef)protocol);
             });
         });
     }
@@ -451,7 +462,7 @@ static JSC::JSObject* allocateConstructorForCustomClass(JSContext *context, cons
         forEachMethodInClass(currentClass.get(), ^(Method method) {
             SEL selector = method_getName(method);
             const char* name = sel_getName(selector);
-            auto iter = initTable.find(String::fromLatin1(name));
+            auto iter = initTable.find(StringImpl::fromLatin1(name));
 
             if (iter == initTable.end())
                 return;
@@ -609,6 +620,16 @@ typedef std::pair<JSC::JSObject*, JSC::JSObject*> ConstructorPrototypePair;
     return self;
 }
 
+// JSWrapperMap is refcounted, which can keep it alive past the VM's lastChanceToFinalize,
+// so we need to drop VM-derived pointers eagerly.
+- (void)invalidate
+{
+    for (id classInfo in [m_classMap.get() objectEnumerator])
+        [checked_objc_cast<JSObjCClassInfo>(classInfo) invalidate];
+    m_classMap = nullptr;
+    m_cachedJSWrappers = nullptr;
+}
+
 - (JSObjCClassInfo*)classInfoForClass:(Class)cls
 {
     if (!cls)
@@ -669,6 +690,11 @@ typedef std::pair<JSC::JSObject*, JSC::JSObject*> ConstructorPrototypePair;
 
 @end
 
+void invalidateWrapperMap(JSWrapperMap *wrapperMap)
+{
+    [wrapperMap invalidate];
+}
+
 id tryUnwrapObjcObject(JSGlobalContextRef context, JSValueRef value)
 {
     if (!JSValueIsObject(context, value))
@@ -696,18 +722,15 @@ bool supportsInitMethodConstructors()
     // There are no old clients on Apple TV, so there's no need for backwards compatibility.
     return true;
 #else
-    static bool supportsInitMethodConstructors;
-    static std::once_flag once;
-    std::call_once(once, [] {
+    static bool supportsInitMethodConstructors = [] {
         // First check to see the version of JavaScriptCore we directly linked against.
         int32_t versionOfLinkTimeJavaScriptCore = NSVersionOfLinkTimeLibrary("JavaScriptCore");
 
         // Only do the link time version comparison if we linked directly with JavaScriptCore
         if (versionOfLinkTimeJavaScriptCore != -1)
-            supportsInitMethodConstructors = versionOfLinkTimeJavaScriptCore >= firstJavaScriptCoreVersionWithInitConstructorSupport;
-        else
-            supportsInitMethodConstructors = linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::SupportsInitConstructors);
-    });
+            return versionOfLinkTimeJavaScriptCore >= firstJavaScriptCoreVersionWithInitConstructorSupport;
+        return linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::SupportsInitConstructors);
+    }();
     return supportsInitMethodConstructors;
 #endif
 }

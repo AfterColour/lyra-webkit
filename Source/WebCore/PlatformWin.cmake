@@ -104,6 +104,7 @@ list(APPEND WebCore_SOURCES
 
     platform/Cursor.cpp
     platform/LocalizedStrings.cpp
+    platform/LocalizedStringsBase.cpp
     platform/StaticPasteboard.cpp
 
     platform/audio/PlatformMediaSessionManager.cpp
@@ -175,7 +176,6 @@ list(APPEND WebCore_SOURCES
     platform/win/WCDataObject.cpp
     platform/win/WebCoreBundleWin.cpp
     platform/win/WebCoreInstanceHandle.cpp
-    platform/win/WebCoreTextRenderer.cpp
     platform/win/WheelEventWin.cpp
     platform/win/WindowMessageBroadcaster.cpp
     platform/win/WindowsKeyNames.cpp
@@ -209,7 +209,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/win/SystemInfo.h
     platform/win/WCDataObject.h
     platform/win/WebCoreBundleWin.h
-    platform/win/WebCoreTextRenderer.h
     platform/win/WindowMessageBroadcaster.h
     platform/win/WindowMessageListener.h
     platform/win/WindowsKeyNames.h
@@ -256,7 +255,13 @@ set(iconFiles
 
 file(COPY ${iconFiles} DESTINATION ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/icons)
 
-configure_file(page/QuirkTable.json ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/quirks/QuirkTable.json COPYONLY)
+add_custom_command(
+    OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/quirks/QuirkTable.jsonl
+    MAIN_DEPENDENCY ${WebCore_DERIVED_SOURCES_DIR}/QuirkTable.jsonl
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${WebCore_DERIVED_SOURCES_DIR}/QuirkTable.jsonl ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/quirks/QuirkTable.jsonl
+    VERBATIM)
+add_custom_target(WebCore_CopyQuirkTable ALL DEPENDS ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/quirks/QuirkTable.jsonl)
+add_dependencies(WebCore_CopyQuirkTable WebCore_GenerateQuirkTable)
 
 if (ENABLE_PDFJS)
     # Lyra: the PDF.js viewer as files (GTK/WPE use GResources), served by
@@ -302,14 +307,12 @@ endif ()
 
 if (USE_CAIRO)
     list(APPEND WebCore_SOURCES
-        platform/graphics/win/ComplexTextControllerUniscribe.cpp
         platform/graphics/win/FontCacheWin.cpp
         platform/graphics/win/FontCustomPlatformDataWin.cpp
-        platform/graphics/win/FontDescriptionWin.cpp
         platform/graphics/win/FontPlatformDataWin.cpp
-        platform/graphics/win/FontWin.cpp
         platform/graphics/win/GlyphPageTreeNodeWin.cpp
         platform/graphics/win/SimpleFontDataWin.cpp
+        platform/graphics/win/TextShaperUniscribe.cpp
 
         platform/graphics/win/cairo/FontCacheWinCairo.cpp
         platform/graphics/win/cairo/FontCustomPlatformDataWinCairo.cpp

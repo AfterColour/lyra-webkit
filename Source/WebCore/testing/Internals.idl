@@ -133,6 +133,22 @@ enum AutoplayPolicy {
 
 [
     ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
+    Conditional=GEOLOCATION,
+    JSGenerateToJSObject,
+] dictionary ReceivedGeolocationPosition {
+    boolean hasPosition = false;
+    unrestricted double latitude = 0;
+    unrestricted double longitude = 0;
+    unrestricted double accuracy = 0;
+    unrestricted double? altitude = null;
+    unrestricted double? altitudeAccuracy = null;
+    unrestricted double? heading = null;
+    unrestricted double? speed = null;
+    unrestricted double? floorLevel = null;
+};
+
+[
+    ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
     Conditional=VIDEO,
     JSGenerateToJSObject,
 ] dictionary NowPlayingState {
@@ -350,7 +366,6 @@ enum AV1ConfigurationRange {
     required DOMString property;
     required double speed;
     required boolean isThreaded;
-    required boolean hasHighImpact;
 };
 
 [
@@ -670,7 +685,11 @@ enum LayerType {
     unsigned long inspectorGridOverlayCount();
     unsigned long inspectorFlexOverlayCount();
     DOMRectList inspectorHighlightRects();
+    DOMRectList inspectorFrameHighlightRects();
+    DOMRectList inspectorLocalRootHighlightRects();
     unsigned long inspectorPaintRectCount();
+    boolean inspectorDrawsRulerBars();
+    undefined paintInspectorOverlay();
 
     unsigned long markerCountForNode(Node node, DOMString markerType);
     Range? markerRangeForNode(Node node, DOMString markerType, unsigned long index);
@@ -871,6 +890,7 @@ enum LayerType {
     undefined lowerAllFrameMemoryMonitorLimits();
 
     [Conditional=DAMAGE_TESTING] sequence<FrameDamage> getFrameDamageHistory();
+    [Conditional=DAMAGE_TESTING] boolean hasPendingRenderingUpdatesForTesting();
 
     // Flags for layerTreeAsText.
     const unsigned short LAYER_TREE_INCLUDES_VISIBLE_RECTS = 1;
@@ -889,6 +909,7 @@ enum LayerType {
     DOMString layerTreeAsText(Document document, optional unsigned short flags = 0);
 
     DOMString viewTransitionOldCaptureState(Document document, [AtomString] DOMString name);
+    unsigned long viewTransitionCapturedElementCount(ViewTransition transition);
 
     unsigned long long layerIDForElement(Element element, optional LayerType layerType = "primary");
     unsigned long long horizontalScrollbarLayerID(optional Node? node = null);
@@ -1097,6 +1118,7 @@ enum LayerType {
 
     boolean isFromCurrentWorld(any obj);
     any evaluateInWorldIgnoringException(DOMString name, DOMString source);
+    undefined clearWorldWrappers(DOMString name);
 
     undefined setUsesOverlayScrollbars(boolean enabled);
 
@@ -1242,6 +1264,7 @@ enum LayerType {
     [Conditional=WEB_RTC] undefined clearWebRTCCodecsConnection();
     [Conditional=WEB_RTC] undefined setEnableWebRTCEncryption(boolean enabled);
     [Conditional=WEB_RTC] boolean hasPeerConnectionEnabledServiceClass(RTCPeerConnection connection);
+    [Conditional=WEB_RTC] DOMString dtlsKeyExchangeGroup(RTCDtlsTransport transport);
 
     [Conditional=VIDEO] undefined simulateSystemSleep();
     [Conditional=VIDEO] undefined simulateSystemWake();
@@ -1255,6 +1278,7 @@ enum LayerType {
 
     MockPageOverlay installMockPageOverlay(PageOverlayType type, optional MockPageOverlayOptions options = {});
     DOMString pageOverlayLayerTreeAsText(optional unsigned short flags = 0);
+    unsigned long pageOverlayCount();
 
     undefined setPageMuted(DOMString mutedState);
     DOMString pageMediaState();
@@ -1397,6 +1421,8 @@ enum LayerType {
 
     DOMString documentIdentifier(Document document);
     boolean isDocumentAlive(DOMString documentIdentifier);
+    DOMString documentPolicyRecord(Document document);
+    Promise<DOMString?> networkDocumentRecord(Document document);
 
     unsigned long long messagePortIdentifier(MessagePort port);
     boolean isMessagePortAlive(unsigned long long messagePortIdentifier);
@@ -1484,6 +1510,7 @@ enum LayerType {
     [Conditional=VIDEO] Promise<DOMRect> hostedVideoLayerBoundsInGPUProcess(HTMLMediaElement element);
     [Conditional=VIDEO] attribute double nowPlayingUpdateInterval;
     [Conditional=VIDEO] readonly attribute unsigned long mediaSessionStatusUpdateCount;
+    [Conditional=VIDEO] readonly attribute unsigned long activeMediaElementPageSearchCount;
 
     [Conditional=VIDEO] HTMLMediaElement? bestMediaElementForRemoteControls(PlaybackControlsPurpose purpose);
     [Conditional=VIDEO] MediaSessionState mediaSessionState(HTMLMediaElement element);
@@ -1692,6 +1719,7 @@ enum LayerType {
     [Conditional=MODEL_ELEMENT] boolean isModelElementIntersectingViewport(HTMLModelElement element);
 
     [Conditional=MODEL_PROCESS] Promise<DOMString> modelSceneGraphAsText(Element element, optional ModelSceneGraphAsTextOptions options = {});
+    [Conditional=MODEL_PROCESS] Promise<DOMString> modelLayerTreeAsText(Element element, optional unsigned long options = 0);
 
     [Conditional=SPATIAL_PORTAL] unsigned long numberOfHostedModelsInSpatialPortal(Element element);
     [Conditional=SPATIAL_PORTAL] unsigned long numberOfHostedPromotedChildrenInSpatialPortal(Element element);
@@ -1704,6 +1732,7 @@ enum LayerType {
     [Conditional=ADAPTIVE_DARK_MODE, CallWith=CurrentDocument] boolean isAXCustomColorModeActive();
 
     [Conditional=CONNECTED_VOLUMETRIC_SCENE] DOMString volumetricScenePresentationMode(Element element);
+    [Conditional=CONNECTED_VOLUMETRIC_SCENE] Promise<DOMString> volumetricSceneAsText(Element element);
 
     undefined copyImageAtLocation(long x, long y);
 
@@ -1714,6 +1743,8 @@ enum LayerType {
     // Navigation API rate limiter testing
     undefined setNavigationRateLimiterParameters(DOMWindow window, unsigned long maxNavigations, double windowDurationSeconds);
     undefined resetNavigationRateLimiter(DOMWindow window);
+
+    [Conditional=GEOLOCATION] ReceivedGeolocationPosition lastReceivedGeolocationPosition();
 
     [Conditional=WIRELESS_PLAYBACK_MEDIA_PLAYER, EnabledBySetting=WirelessPlaybackMediaPlayerEnabled] readonly attribute MockMediaDeviceRouteController mockMediaDeviceRouteController;
 };

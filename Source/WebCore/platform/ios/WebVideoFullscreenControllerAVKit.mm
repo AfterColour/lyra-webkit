@@ -56,12 +56,12 @@ using namespace WebCore;
 #if !(ENABLE(VIDEO_PRESENTATION_MODE) && HAVE(AVKIT))
 
 @implementation WebVideoFullscreenController
-- (void)setVideoElement:(NakedPtr<WebCore::HTMLVideoElement>)videoElement
+- (void)setVideoElement:(WebCore::HTMLVideoElement*)videoElement
 {
     UNUSED_PARAM(videoElement);
 }
 
-- (NakedPtr<WebCore::HTMLVideoElement>)videoElement
+- (WebCore::HTMLVideoElement*)videoElement
 {
     return nullptr;
 }
@@ -484,7 +484,7 @@ void VideoFullscreenControllerContext::canPlayFastReverseChanged(bool canPlayFas
 void VideoFullscreenControllerContext::audioMediaSelectionOptionsChanged(const Vector<MediaSelectionOption>& options, uint64_t selectedIndex)
 {
     if (WebThreadIsCurrent()) {
-        RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, options = crossThreadCopy(options), selectedIndex] {
+        RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, options, selectedIndex] {
             protectedThis->audioMediaSelectionOptionsChanged(options, selectedIndex);
         });
         return;
@@ -497,7 +497,7 @@ void VideoFullscreenControllerContext::audioMediaSelectionOptionsChanged(const V
 void VideoFullscreenControllerContext::legibleMediaSelectionOptionsChanged(const Vector<MediaSelectionOption>& options, uint64_t selectedIndex)
 {
     if (WebThreadIsCurrent()) {
-        RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, options = crossThreadCopy(options), selectedIndex] {
+        RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, options, selectedIndex] {
             protectedThis->legibleMediaSelectionOptionsChanged(options, selectedIndex);
         });
         return;
@@ -510,7 +510,7 @@ void VideoFullscreenControllerContext::legibleMediaSelectionOptionsChanged(const
 void VideoFullscreenControllerContext::externalPlaybackChanged(bool enabled, PlaybackSessionModel::ExternalPlaybackTargetType type, const String& localizedDeviceName, const String& localizedRouteName)
 {
     if (WebThreadIsCurrent()) {
-        callOnMainThread([protectedThis = Ref { *this }, this, enabled, type, localizedDeviceName = localizedDeviceName.isolatedCopy(), localizedRouteName = localizedRouteName.isolatedCopy()] {
+        callOnMainThread([protectedThis = Ref { *this }, this, enabled, type, localizedDeviceName, localizedRouteName] {
             for (auto& client : m_playbackClients)
                 client->externalPlaybackChanged(enabled, type, localizedDeviceName, localizedRouteName);
         });
@@ -1074,12 +1074,12 @@ void VideoFullscreenControllerContext::requestHideAndExitFullscreen()
     return self;
 }
 
-- (void)setVideoElement:(NakedPtr<HTMLVideoElement>)videoElement
+- (void)setVideoElement:(HTMLVideoElement*)videoElement
 {
     _videoElement = videoElement;
 }
 
-- (NakedPtr<HTMLVideoElement>)videoElement
+- (HTMLVideoElement*)videoElement
 {
     return _videoElement.get();
 }

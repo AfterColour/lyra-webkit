@@ -30,6 +30,7 @@
 
 #import "Logging.h"
 #import "PictureInPictureSupport.h"
+#import "PlaybackSessionInterfaceAVKitLegacy.h"
 #import "TimeRanges.h"
 #import "UIViewControllerUtilities.h"
 #import "WebAVPlayerLayer.h"
@@ -123,7 +124,7 @@ VideoPresentationInterfaceIOS::VideoPresentationInterfaceIOS(PlaybackSessionInte
     : VideoPresentationInterfaceCocoa { playbackSessionInterface }
     , m_watchdogTimer(RunLoop::mainSingleton(), "VideoPresentationInterfaceIOS::WatchdogTimer"_s, this, &VideoPresentationInterfaceIOS::watchdogTimerFired)
 {
-    playbackSessionInterface.setVideoPresentationInterface(this);
+    playbackSessionInterface.setVideoPresentationInterface(*this);
 }
 
 VideoPresentationInterfaceIOS::~VideoPresentationInterfaceIOS() = default;
@@ -435,7 +436,7 @@ void VideoPresentationInterfaceIOS::setInlineRect(const FloatRect& inlineRect, b
 
 WebAVPlayerController *VideoPresentationInterfaceIOS::playerController() const
 {
-    return playbackSessionInterface().playerController();
+    return downcast<PlaybackSessionInterfaceAVKitLegacy>(playbackSessionInterface()).playerController();
 }
 
 void VideoPresentationInterfaceIOS::applicationDidBecomeActive()

@@ -46,6 +46,7 @@
 #include <WebCore/CrossOriginAccessControl.h>
 #include <WebCore/RetrieveRecordsOptions.h>
 #include <WebCore/SWServerRegistration.h>
+#include <WebCore/SecurityOrigin.h>
 #include <WebCore/ServiceWorkerFetch.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -143,6 +144,9 @@ ServiceWorkerFetchTask::ServiceWorkerFetchTask(WebSWServerConnection& swServerCo
         NetworkLoadParameters parameters = loader.parameters().networkLoadParameters();
         parameters.request = m_currentRequest;
         protect(loader.networkLoadChecker())->applyCredentialsPolicy(parameters.request, parameters.storedCredentialsPolicy);
+        // As in NetworkResourceLoader::continueStartNetworkLoad, which this load does not go through.
+        if (loader.parameters().globalPrivacyControlEnabled && SecurityOrigin::create(parameters.request.url())->isPotentiallyTrustworthy())
+            parameters.request.addHTTPHeaderFieldIfNotPresent(HTTPHeaderName::SecGPC, "1"_s);
         m_preloader = ServiceWorkerNavigationPreloader::create(*session, WTF::move(parameters), registration.navigationPreloadState(), loader.shouldCaptureExtraNetworkLoadMetrics());
         session->addNavigationPreloaderTask(*this);
 

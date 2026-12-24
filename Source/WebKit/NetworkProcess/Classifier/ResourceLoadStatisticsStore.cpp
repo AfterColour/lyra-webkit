@@ -2946,6 +2946,14 @@ RegistrableDomainsToDeleteOrRestrictWebsiteDataFor ResourceLoadStatisticsStore::
     auto now = nowTime(m_timeAdvanceForTesting);
     bool shouldCheckForGrandfathering = endOfGrandfatheringTimestamp() > now;
     bool shouldClearGrandfathering = !shouldCheckForGrandfathering && endOfGrandfatheringTimestamp();
+#if PLATFORM(GTK) || PLATFORM(WIN) || PLATFORM(WPE)
+    // The end of the grandfathering is not stored: after a restart, the data from before the tracking
+    // prevention would go at once. The mark of the domain is stored, so it counts for good.
+    if (!parameters().isRunningTest) {
+        shouldCheckForGrandfathering = true;
+        shouldClearGrandfathering = false;
+    }
+#endif
 
     if (shouldClearGrandfathering)
         clearEndOfGrandfatheringTimeStamp();

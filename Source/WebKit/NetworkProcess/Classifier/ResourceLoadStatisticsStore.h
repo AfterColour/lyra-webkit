@@ -226,13 +226,7 @@ private:
         size_t maxStatisticsEntries { 1000 };
         std::optional<Seconds> timeToLiveUserInteraction;
         Seconds minimumTimeBetweenDataRecordsRemoval { 1_h };
-#if PLATFORM(WIN)
-        // Tracking prevention came to profiles in use, without a record of the sites their user goes to:
-        // as long as an interaction counts.
-        Seconds grandfatheringTime { 24_h * 30 };
-#else
         Seconds grandfatheringTime { 24_h * 7 };
-#endif
         Seconds cacheMaxAgeCapTime { 24_h * 7 };
         Seconds clientSideCookiesAgeCapTime { 24_h * 7 };
         Seconds clientSideCookiesForLinkDecorationTargetPageAgeCapTime { 24_h };

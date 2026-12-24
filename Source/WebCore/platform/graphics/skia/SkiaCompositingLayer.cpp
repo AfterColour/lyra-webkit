@@ -1691,7 +1691,10 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
     SkColorFilter* colorFilterPtr = nullptr;
     if (filter->filter->asAColorFilter(&colorFilterPtr)) {
         sk_sp<SkColorFilter> colorFilter(colorFilterPtr);
-        SetForScope scopedColorFilter(context.colorFilter, colorFilter);
+        // The filter of an ancestor applies on top of the one of this layer.
+        if (context.colorFilter)
+            colorFilter = context.colorFilter->makeComposed(WTF::move(colorFilter));
+        SetForScope scopedColorFilter(context.colorFilter, WTF::move(colorFilter));
         paintBackdropSelfAndChildren(canvas, context);
         return;
     }

@@ -106,6 +106,8 @@ public:
     void updateContents(GraphicsLayer*, const IntRect& target, const IntPoint& offset, float scale = 1);
 
     void bindAsSurface();
+    // Deletes the framebuffer, in the context it belongs to. The next bindAsSurface() makes a new one.
+    void releaseFramebuffer();
     void initializeStencil();
 
     void swapTexture(BitmapTexture&);
@@ -118,6 +120,8 @@ public:
     OptionSet<TextureMapperFlags> colorConvertFlags() const;
 #endif
 
+    // Makes every pixel transparent. A new texture's contents are undefined.
+    void clearContents();
     void copyFromExternalTexture(unsigned sourceTextureID, const IntRect& targetRect, const IntSize& sourceOffset);
 
 #if USE(SKIA)
@@ -165,6 +169,7 @@ private:
 
 #if USE(TEXTURE_MAPPER)
     unsigned m_fbo { 0 };
+    uint64_t m_fboContextIdentifier { 0 };
     unsigned m_stencilBufferObject { 0 };
     bool m_stencilBound { false };
     bool m_shouldClear { true };

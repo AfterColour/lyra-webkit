@@ -45,6 +45,10 @@ public:
 
     bool makeContextCurrent();
     std::unique_ptr<WebCore::TextureMapper> createTextureMapper();
+    // Something was not painted because the graphics card ran out of memory. A new GPU process starts
+    // with none in use, and every page draws again.
+    static void didRunOutOfVideoMemory(const char* where);
+
     void swapBuffers();
     // Lyra: presents only `rect` (window coordinates, top-left origin; the window is `height`
     // pixels high). The rest of the window keeps the previous frame: ANGLE draws into one

@@ -59,6 +59,9 @@ public:
 
 #if USE(GRAPHICS_LAYER_WC)
     void releaseUnusedTexturesNow() { releaseUnusedTexturesTimerFired(); }
+
+    // After a window is painted, in its context: the next window may be the one that gets the textures.
+    WEBCORE_EXPORT void releaseUnusedFramebuffers();
 #endif
 
 private:

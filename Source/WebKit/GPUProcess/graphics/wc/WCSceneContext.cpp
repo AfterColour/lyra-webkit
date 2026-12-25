@@ -35,6 +35,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #endif
+#include <atomic>
 #include <windows.h>
 #include <WebCore/PlatformDisplay.h>
 #include <WebCore/TextureMapper.h>
@@ -108,6 +109,23 @@ static bool framesAreLostForTesting()
         return isLost;
     }();
     return lost;
+}
+
+void WCSceneContext::didRunOutOfVideoMemory(const char* where)
+{
+    // Not again and again where memory stays short (another program needs it all).
+    static std::atomic<bool> reported;
+    if (!reported.exchange(true))
+        WTFLogAlways("GPU process: out of video memory (%s)", where);
+    FILETIME created, exited, kernel, user, now;
+    GetSystemTimeAsFileTime(&now);
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+        return;
+    auto ticks = [](const FILETIME& time) { return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime; };
+    constexpr uint64_t fiveMinutes = 5ull * 60 * 10'000'000;
+    if (ticks(now) - ticks(created) < fiveMinutes)
+        return;
+    TerminateProcess(GetCurrentProcess(), 0);
 }
 
 void WCSceneContext::swapBuffers()

@@ -389,6 +389,9 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         }
     }
 
+    if (glGetError() == GL_OUT_OF_MEMORY)
+        WCSceneContext::didRunOutOfVideoMemory("page tiles");
+
     for (auto& scrollingUpdate : update.scrollingLayers) {
         if (auto* layer = m_layers.get(scrollingUpdate.id))
             applyScrollingLayerUpdate(*layer, update.scrollingSequence, scrollingUpdate);
@@ -490,6 +493,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         glReadPixels(0, 0, update.viewport.width(), update.viewport.height(), GL_BGRA, GL_UNSIGNED_BYTE, bitmap->mutableSpan().data());
     }
     m_textureMapper->endPainting();
+    WebCore::BitmapTexturePool::singleton().releaseUnusedFramebuffers();
 
     std::optional<UpdateInfo> result;
     if (update.remoteContextHostedIdentifier)
@@ -731,6 +735,7 @@ bool WCScene::recomposite()
     scheduleAnimationFrameIfNeeded();
     m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
     m_textureMapper->endPainting();
+    WebCore::BitmapTexturePool::singleton().releaseUnusedFramebuffers();
     m_context->swapBuffers();
     exitIfDeviceLost("recomposite");
     didPresentWholeWindow();

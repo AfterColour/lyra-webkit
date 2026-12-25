@@ -323,8 +323,9 @@ public:
     // Has Windows verify a server's certificates (its own first). The reply is the certificates above
     // the server's own up to the trusted root, or nothing if Windows does not trust them.
     void findIssuersOfServerCertificate(WebCore::CertificateInfo&& serverCertificate, CompletionHandler<void(WebCore::CertificateInfo&&)>&&);
-    // Opens the files the user chose for upload for it, and creates a download destination.
+    // Lets it ask for the files and folders the user chose for upload, and creates a download destination.
     void brokerFilesForReading(const Vector<String>& paths);
+    void openChosenPathForReading(const String& path, CompletionHandler<void(Win32Handle&&)>&&);
     bool createDownloadDestination(const String& path, bool allowOverwrite);
 #endif
 
@@ -574,6 +575,10 @@ private:
 #if PLATFORM(IOS_FAMILY)
     const RetainPtr<id> m_backgroundObserver;
     const RetainPtr<id> m_foregroundObserver;
+#endif
+
+#if PLATFORM(WIN)
+    HashSet<String> m_pathsChosenByUser;
 #endif
 
 #if HAVE(SECURITY_OVERRIDES)

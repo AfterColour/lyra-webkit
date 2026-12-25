@@ -112,6 +112,8 @@
 #include <wtf/UUID.h>
 #include <wtf/UniqueRef.h>
 #include <wtf/WTFProcess.h>
+#include <wtf/WorkQueue.h>
+#include <wtf/threads/BinarySemaphore.h>
 #include <wtf/text/AtomString.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextStream.h>
@@ -3880,9 +3882,42 @@ void NetworkProcess::countNonDefaultSessionSets(PAL::SessionID sessionID, Comple
 #if PLATFORM(WIN)
 void NetworkProcess::addBrokeredFile(const String& path, Win32Handle&& file, bool writable)
 {
-    // A file the UI process opened for the sandboxed network process: a download destination or
-    // one the user chose to upload (see NetworkProcessProxy::brokerFilesForReading).
+    // A download destination that the UI process opened for the sandboxed network process.
     FileSystem::addBrokeredFile(path, WTF::move(file), writable);
+}
+
+// Asks the UI process for one of the files or folders the user chose, and waits. Any thread may
+// do so: the reply comes on a queue of its own, and the UI process never waits for this process.
+static Win32Handle openChosenPath(const String& path)
+{
+    struct Reply : ThreadSafeRefCounted<Reply> {
+        BinarySemaphore semaphore;
+        Win32Handle file;
+    };
+    static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("Chosen file replies"_s);
+    static constexpr Seconds timeout = 30_s;
+
+    RefPtr connection = NetworkProcess::singleton().parentProcessConnection();
+    if (!connection)
+        return { };
+    Ref reply = adoptRef(*new Reply);
+    connection->sendWithAsyncReplyOnDispatcher(Messages::NetworkProcessProxy::OpenChosenPathForReading(path), queue.get().get(), [reply](Win32Handle&& file) {
+        reply->file = WTF::move(file);
+        reply->semaphore.signal();
+    });
+    if (!reply->semaphore.waitFor(timeout))
+        return { };
+    return WTF::move(reply->file);
+}
+
+void NetworkProcess::addBrokeredPaths(const Vector<String>& paths)
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        FileSystem::setBrokeredPathOpener(openChosenPath);
+    });
+    for (auto& path : borrow(paths))
+        FileSystem::addBrokeredPath(path);
 }
 #endif
 

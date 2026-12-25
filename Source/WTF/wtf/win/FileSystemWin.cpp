@@ -37,10 +37,12 @@
 #include <windows.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/FileHandle.h>
+#include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/MappedFileData.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/StdLibExtras.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/StringBuilder.h>
@@ -200,42 +202,84 @@ void addBrokeredFile(const String& path, Win32Handle&& handle, bool writable)
     brokeredFiles().set(path, BrokeredFile { WTF::move(handle), writable });
 }
 
-static std::optional<FileHandle> openBrokeredFile(const String& path, FileOpenMode mode)
+static Vector<String>& brokeredPaths() WTF_REQUIRES_LOCK(brokeredFilesLock)
 {
-    Locker locker { brokeredFilesLock };
-    auto& files = brokeredFiles();
-    if (files.isEmpty())
-        return std::nullopt;
-    auto iterator = files.find(path);
-    if (iterator == files.end() || (mode != FileOpenMode::Read && !iterator->value.writable))
-        return std::nullopt;
-
-    if (mode != FileOpenMode::Read) {
-        auto file = FileHandle::adopt(files.take(iterator).handle.leak());
-        if (mode == FileOpenMode::Truncate && !file.truncate(0))
-            return FileHandle { };
-        return file;
-    }
-
-    // A duplicate shares the file pointer with the original, so it keeps its own position.
-    HANDLE duplicate = nullptr;
-    if (!::DuplicateHandle(::GetCurrentProcess(), iterator->value.handle.get(), ::GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
-        return FileHandle { };
-    return FileHandle::adoptWithOwnPosition(duplicate);
+    static NeverDestroyed<Vector<String>> paths;
+    return paths;
 }
 
-std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path)
+static Function<Win32Handle(const String&)>& brokeredPathOpener()
 {
+    static NeverDestroyed<Function<Win32Handle(const String&)>> opener;
+    return opener;
+}
+
+void setBrokeredPathOpener(Function<Win32Handle(const String&)>&& opener)
+{
+    ASSERT(!brokeredPathOpener());
+    brokeredPathOpener() = WTF::move(opener);
+}
+
+void addBrokeredPath(const String& path)
+{
+    if (path.isEmpty())
+        return;
+    Locker locker { brokeredFilesLock };
+    if (!brokeredPaths().contains(path))
+        brokeredPaths().append(path);
+}
+
+// The path as the other process knows it, or null if it is not one to ask for. Paths made from
+// file URLs have slashes in place of backslashes.
+static String pathToOpenByBroker(const String& originalPath)
+{
+    Locker locker { brokeredFilesLock };
+    if (brokeredPaths().isEmpty())
+        return { };
+    auto path = makeStringByReplacingAll(originalPath, '/', '\\');
+    bool isBrokered = brokeredPaths().containsIf([&](auto& brokeredPath) {
+        if (!path.startsWith(brokeredPath))
+            return false;
+        return path.length() == brokeredPath.length() || brokeredPath.endsWith('\\') || path[brokeredPath.length()] == '\\';
+    });
+    return isBrokered ? path : String { };
+}
+
+// Not with the lock held: the opener waits for the other process.
+static Win32Handle openBrokeredPath(const String& originalPath)
+{
+    auto path = pathToOpenByBroker(originalPath);
+    if (path.isNull() || !brokeredPathOpener())
+        return { };
+    return brokeredPathOpener()(path);
+}
+
+static std::optional<FileHandle> openBrokeredFile(const String& path, FileOpenMode mode)
+{
+    if (mode == FileOpenMode::Read) {
+        if (auto file = openBrokeredPath(path))
+            return FileHandle::adopt(file.leak());
+        return std::nullopt;
+    }
+
     Locker locker { brokeredFilesLock };
     auto& files = brokeredFiles();
     if (files.isEmpty())
         return std::nullopt;
     auto iterator = files.find(path);
-    if (iterator == files.end())
+    if (iterator == files.end() || !iterator->value.writable)
         return std::nullopt;
 
+    auto file = FileHandle::adopt(files.take(iterator).handle.leak());
+    if (mode == FileOpenMode::Truncate && !file.truncate(0))
+        return FileHandle { };
+    return file;
+}
+
+static std::optional<BrokeredFileStatus> statusOfOpenFile(const Win32Handle& file)
+{
     BY_HANDLE_FILE_INFORMATION information { };
-    if (!::GetFileInformationByHandle(iterator->value.handle.get(), &information))
+    if (!::GetFileInformationByHandle(file.get(), &information))
         return std::nullopt;
 
     ULARGE_INTEGER size;
@@ -253,6 +297,47 @@ std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path)
         WallTime::fromRawSeconds(secondsSinceUnixEpoch),
         !!(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
     };
+}
+
+std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path)
+{
+    {
+        Locker locker { brokeredFilesLock };
+        auto& files = brokeredFiles();
+        if (auto iterator = files.find(path); iterator != files.end())
+            return statusOfOpenFile(iterator->value.handle);
+    }
+    if (auto file = openBrokeredPath(path))
+        return statusOfOpenFile(file);
+    return std::nullopt;
+}
+
+void traverseBrokeredDirectory(const String& path, NOESCAPE const Function<void(StringImpl*, FileType)>& function)
+{
+    auto directory = openBrokeredPath(path);
+    if (!directory)
+        return;
+
+    // The structure's own size is spare, as the last entry can be shorter than it.
+    constexpr size_t bufferSize = 64 * KB;
+    Vector<uint64_t> buffer((bufferSize + sizeof(FILE_FULL_DIR_INFO)) / sizeof(uint64_t));
+    while (::GetFileInformationByHandleEx(directory.get(), FileFullDirectoryInfo, buffer.mutableSpan().data(), bufferSize)) {
+        auto bytes = asByteSpan(buffer.span());
+        while (true) {
+            auto& entry = reinterpretCastSpanStartTo<const FILE_FULL_DIR_INFO>(bytes);
+            auto nameBytes = bytes.subspan(offsetof(FILE_FULL_DIR_INFO, FileName), entry.FileNameLength);
+            String name { spanReinterpretCast<const char16_t>(nameBytes) };
+            if (name != "."_s && name != ".."_s) {
+                // For a reparse point EaSize is its tag. Files kept in a cloud have one too, and are files.
+                bool isLink = entry.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT && IsReparseTagNameSurrogate(entry.EaSize);
+                bool isDirectory = entry.FileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+                function(name.impl(), isLink ? FileType::SymbolicLink : isDirectory ? FileType::Directory : FileType::Regular);
+            }
+            if (!entry.NextEntryOffset)
+                break;
+            skip(bytes, entry.NextEntryOffset);
+        }
+    }
 }
 
 FileHandle openFile(StringImpl* path, FileOpenMode mode, FileAccessPermission, OptionSet<FileLockMode> lockMode, bool failIfFileExists)

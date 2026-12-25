@@ -806,6 +806,10 @@ void traverseDirectory(StringImpl* path, NOESCAPE const Function<void(StringImpl
 {
     std::error_code ec;
     auto entries = std::filesystem::directory_iterator(toStdFileSystemPath(path), ec);
+#if OS(WINDOWS)
+    if (ec)
+        return traverseBrokeredDirectory(path, function);
+#endif
     for (auto it = std::filesystem::begin(entries), end = std::filesystem::end(entries); !ec && it != end; it.increment(ec)) {
         auto fileName = fromStdFileSystemPath(it->path().filename());
         if (!fileName)

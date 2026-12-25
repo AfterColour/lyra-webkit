@@ -2565,15 +2565,72 @@ void NetworkProcessProxy::brokerFilesForReading(const Vector<String>& paths)
 {
     if (!isSandboxed())
         return;
+    Vector<String> normalPaths;
     for (auto& path : paths) {
         if (path.isEmpty())
             continue;
-        auto file = Win32Handle::adopt(::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-        BY_HANDLE_FILE_INFORMATION information { };
-        if (!file || !::GetFileInformationByHandle(file.get(), &information) || information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            continue;
-        send(Messages::NetworkProcess::AddBrokeredFile(path, WTF::move(file), false), 0);
+        normalPaths.append(FileSystem::lexicallyNormal(path.impl()));
+        m_pathsChosenByUser.add(normalPaths.last());
     }
+    send(Messages::NetworkProcess::AddBrokeredPaths(WTF::move(normalPaths)), 0);
+}
+
+static Win32Handle openToRead(const String& path)
+{
+    // FILE_FLAG_BACKUP_SEMANTICS opens folders too.
+    return Win32Handle::adopt(::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+}
+
+static String resolvedPath(const Win32Handle& file)
+{
+    DWORD length = ::GetFinalPathNameByHandleW(file.get(), nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!length)
+        return { };
+    Vector<wchar_t> buffer(length);
+    length = ::GetFinalPathNameByHandleW(file.get(), buffer.mutableSpan().data(), buffer.size(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!length || length >= buffer.size())
+        return { };
+    return String { spanReinterpretCast<const char16_t>(buffer.span().first(length)) };
+}
+
+static bool isInFolder(const String& path, const String& folder)
+{
+    return path.startsWith(folder) && path.length() > folder.length() && (folder.endsWith('\\') || path[folder.length()] == '\\');
+}
+
+void NetworkProcessProxy::openChosenPathForReading(const String& path, CompletionHandler<void(Win32Handle&&)>&& completionHandler)
+{
+    if (path.isEmpty() || path != String { FileSystem::lexicallyNormal(path.impl()) })
+        return completionHandler({ });
+
+    String chosenPath;
+    if (m_pathsChosenByUser.contains(path))
+        chosenPath = path;
+    else {
+        for (auto& candidate : m_pathsChosenByUser) {
+            if (isInFolder(path, candidate)) {
+                chosenPath = candidate;
+                break;
+            }
+        }
+    }
+    if (chosenPath.isNull())
+        return completionHandler({ });
+
+    // Not on the main thread: the disk may be slow or on the network.
+    static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue = ConcurrentWorkQueue::create("Files chosen by the user"_s);
+    queue.get()->dispatch([path, chosenPath, completionHandler = WTF::move(completionHandler)]() mutable {
+        auto file = openToRead(path);
+        if (file && path != chosenPath) {
+            // A link in the chosen folder must not lead out of it.
+            auto folder = resolvedPath(openToRead(chosenPath));
+            if (folder.isNull() || !isInFolder(resolvedPath(file), folder))
+                file = { };
+        }
+        callOnMainRunLoop([file = WTF::move(file), completionHandler = WTF::move(completionHandler)]() mutable {
+            completionHandler(WTF::move(file));
+        });
+    });
 }
 
 bool NetworkProcessProxy::createDownloadDestination(const String& path, bool allowOverwrite)

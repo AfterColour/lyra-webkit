@@ -333,6 +333,7 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
 
 #if PLATFORM(WIN)
     AddBrokeredFile(String path, WTF::Win32Handle file, bool writable)
+    AddBrokeredPaths(Vector<String> paths)
 #endif
 
 #if ENABLE(SCRIPT_SOURCE_PROFILING)

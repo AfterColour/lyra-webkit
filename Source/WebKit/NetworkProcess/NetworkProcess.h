@@ -533,6 +533,7 @@ public:
     void allowFilesAccessFromWebProcess(WebCore::ProcessIdentifier, const Vector<String>&, CompletionHandler<void()>&&);
 #if PLATFORM(WIN)
     void addBrokeredFile(const String& path, Win32Handle&&, bool writable);
+    void addBrokeredPaths(const Vector<String>&);
 #endif
     void allowFileAccessFromWebProcess(WebCore::ProcessIdentifier, const String&, std::optional<WebKit::SandboxExtensionHandle>, CompletionHandler<void()>&&);
 

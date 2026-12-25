@@ -457,9 +457,9 @@ std::optional<StreamClientConnection::SendSyncResult<T>> StreamClientConnection:
         auto wakeUpResult = m_buffer.release(messageEncoder.size());
         wakeUpServer(wakeUpResult);
         if constexpr (T::isReplyStreamEncodable) {
-            auto replySpan = m_buffer.tryAcquireAll(timeout);
+            auto replySpan = m_buffer.tryAcquireAll(timeout, [&] { return m_connection->isValid(); });
             if (!replySpan)
-                return makeUnexpected(Error::FailedToAcquireReplyBufferSpan);
+                return makeUnexpected(m_connection->isValid() ? Error::FailedToAcquireReplyBufferSpan : Error::InvalidConnection);
 
             auto decoder = makeUniqueRef<Decoder>(*replySpan, m_currentDestinationID);
             if (decoder->messageName() != MessageName::ProcessOutOfStreamMessage) {
@@ -519,7 +519,7 @@ inline std::optional<std::span<uint8_t>> StreamClientConnection::tryAcquire(Time
     // If a batch is pending, the server may be asleep and nothing else will wake it, so it would
     // never free the space waited for below. Flush the batch first. This does nothing if no batch is pending.
     flushBatch();
-    return m_buffer.tryAcquire(timeout);
+    return m_buffer.tryAcquire(timeout, [&] { return m_connection->isValid(); });
 }
 
 inline Error StreamClientConnection::acquireFailureError() const

@@ -296,8 +296,6 @@ private:
         {
         }
         IPC::Semaphore semaphore;
-        // A wait timed out, so a late signal may still arrive and end the next wait early.
-        std::atomic<bool> isOutOfStep { false };
         // The GPU process died: it will never signal, so the connection's end signals instead.
         std::atomic<bool> isLost { false };
     };

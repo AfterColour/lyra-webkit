@@ -875,10 +875,16 @@ Function<bool()> RemoteRenderingBackendProxy::flushImageBuffers()
 {
     // Lyra: one semaphore for all flushes. A new one with every Flush cost a semaphore creation here and,
     // in the GPU process, OpenProcess() plus DuplicateHandle() to decode it, for every frame.
-    if (!m_flushSemaphore || m_flushSemaphore->isOutOfStep) {
+    if (!m_flushSemaphore) {
         // A counting semaphore: the commit queue may wait on a fence after the GPU process already
         // signalled a later one, and IPC::Semaphore's maximum count of 1 would lose that signal.
-        IPC::Semaphore semaphore { Win32Handle::adopt(::CreateSemaphoreW(nullptr, 0, LONG_MAX, nullptr)) };
+        auto handle = Win32Handle::adopt(::CreateSemaphoreW(nullptr, 0, LONG_MAX, nullptr));
+        if (!handle) {
+            return []() {
+                return false;
+            };
+        }
+        IPC::Semaphore semaphore { WTF::move(handle) };
         if (send(Messages::RemoteRenderingBackend::SetFlushSemaphore(semaphore)) != IPC::Error::NoError) {
             return []() {
                 return false;
@@ -893,12 +899,15 @@ Function<bool()> RemoteRenderingBackendProxy::flushImageBuffers()
         };
     }
     return [flushSemaphore = m_flushSemaphore, timeoutDuration = m_connection->defaultTimeoutDuration()] {
-        bool signalled = flushSemaphore->semaphore.waitFor(timeoutDuration);
-        if (flushSemaphore->isLost)
-            return false;
-        if (!signalled)
-            flushSemaphore->isOutOfStep = true;
-        return true;
+        // A graphics card busy with something else (a game) can take longer than the timeout. The frame
+        // must not go on before it is painted: its tiles are in reused buffers, which still show other
+        // parts of the page, and those appeared in the wrong places. When the GPU process dies or its
+        // connection closes, the semaphore is signalled (disconnectGPUProcess()).
+        while (!flushSemaphore->semaphore.waitFor(timeoutDuration)) {
+            if (flushSemaphore->isLost)
+                return false;
+        }
+        return !flushSemaphore->isLost;
     };
 }
 

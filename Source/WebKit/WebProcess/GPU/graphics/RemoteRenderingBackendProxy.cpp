@@ -243,25 +243,31 @@ void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose()
     disconnectGPUProcess();
     m_remoteResourceCacheProxy->disconnect();
 
-    for (auto& weakImageBuffer : borrow(m_imageBuffers).values()) {
-        RefPtr imageBuffer = weakImageBuffer.get();
-        if (!imageBuffer)
-            continue;
+    // The maps are never iterated directly: dropping the last reference to a buffer removes it from
+    // its map, and so do the clients that drop their buffers when they hear of the closed connection.
+    auto liveObjects = []<typename T>(auto& map, std::type_identity<T>) {
+        Vector<Ref<T>> objects;
+        for (auto& weakObject : borrow(map).values()) {
+            if (RefPtr object = weakObject.get())
+                objects.append(object.releaseNonNull());
+        }
+        return objects;
+    };
+
+    for (Ref imageBuffer : liveObjects(m_imageBuffers, std::type_identity<RemoteImageBufferProxy> { }))
         imageBuffer->disconnect();
-    }
-    for (auto& weakImageBufferSet : borrow(m_imageBufferSets).values()) {
-        RefPtr imageBufferSet = weakImageBufferSet.get();
-        if (!imageBufferSet)
-            continue;
+    for (Ref imageBufferSet : liveObjects(m_imageBufferSets, std::type_identity<RemoteImageBufferSetProxy> { }))
         imageBufferSet->disconnect();
-    }
 
-    // Note: sends below will re-enter at ensureGPUProcessConnection.
-    for (auto& [identifier, weakImageBuffer] : borrow(m_imageBuffers)) {
-        RefPtr imageBuffer  = weakImageBuffer.get();
-        if (!imageBuffer)
-            continue;
+    if (m_imageBuffers.isEmpty() && m_imageBufferSets.isEmpty())
+        return;
 
+    // This can close the GPUProcessConnection and notify its clients, which release and create
+    // buffers. What they create cannot be sent yet, so the objects to recreate are collected after it.
+    ensureGPUProcessConnection();
+
+    for (Ref imageBuffer : liveObjects(m_imageBuffers, std::type_identity<RemoteImageBufferProxy> { })) {
+        auto identifier = imageBuffer->renderingResourceIdentifier();
         auto useLosslessCompression = WebCore::UseLosslessCompression::No;
         // Client-allocated backing store survived the GPU process, so hand the same
         // surface back rather than allocating a replacement.
@@ -270,12 +276,8 @@ void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose()
         else
             send(Messages::RemoteRenderingBackend::CreateImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), useLosslessCompression }, identifier, imageBuffer->contextIdentifier()));
     }
-    for (auto& [identifier, weakImageBufferSet] : borrow(m_imageBufferSets)) {
-        RefPtr imageBufferSet = weakImageBufferSet.get();
-        if (!imageBufferSet)
-            continue;
-        send(Messages::RemoteRenderingBackend::CreateImageBufferSet(identifier, imageBufferSet->contextIdentifier()));
-    }
+    for (Ref imageBufferSet : liveObjects(m_imageBufferSets, std::type_identity<RemoteImageBufferSetProxy> { }))
+        send(Messages::RemoteRenderingBackend::CreateImageBufferSet(imageBufferSet->identifier(), imageBufferSet->contextIdentifier()));
 }
 
 void RemoteRenderingBackendProxy::didBecomeUnresponsive()

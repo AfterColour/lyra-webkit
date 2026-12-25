@@ -1,11 +1,9 @@
 Platform/LogClient.cpp
 Platform/LogInitialization.cpp
 Platform/Logging.cpp
-Platform/Module.cpp
 
 Platform/IPC/ArgumentCoders.cpp
 Platform/IPC/Connection.cpp
-Platform/IPC/DaemonConnection.cpp
 Platform/IPC/DaemonDecoder.cpp
 Platform/IPC/DaemonEncoder.cpp
 Platform/IPC/Decoder.cpp

@@ -179,6 +179,7 @@ Modules/geolocation/GeoNotifier.cpp
 Modules/geolocation/Geolocation.cpp @cost:3
 Modules/geolocation/GeolocationController.cpp
 Modules/geolocation/GeolocationCoordinates.cpp
+Modules/geolocation/GeolocationPositionData.cpp
 Modules/geolocation/NavigatorGeolocation.cpp
 Modules/highlight/AppHighlightRangeData.cpp
 Modules/highlight/AppHighlightStorage.cpp @cost:4
@@ -697,6 +698,7 @@ animation/AnimationPlaybackEvent.cpp
 animation/AnimationTimeline.cpp
 animation/AnimationTimelinesController.cpp
 animation/AnimationTrigger.cpp
+animation/AnimationTriggersController.cpp
 animation/BlendingKeyframes.cpp @header:RenderStyleGetters
 animation/CSSAnimation.cpp
 animation/CSSAnimationEvent.cpp
@@ -718,6 +720,8 @@ animation/StyleOriginatedAnimation.cpp
 animation/StyleOriginatedAnimationEvent.cpp
 animation/StyleOriginatedTimelinesController.cpp
 animation/TimelineRangeValue.cpp
+animation/TimelineTrigger.cpp
+animation/TimelineTriggerRange.cpp
 animation/ViewTimeline.cpp @header:RenderStyleGetters
 animation/ViewTimelineInsetValue.cpp
 animation/WebAnimation.cpp
@@ -1027,6 +1031,7 @@ css/CSSPaintImageValue.cpp
 css/CSSParamValue.cpp
 css/CSSPathValue.cpp
 css/CSSPinnedAnchorNameValue.cpp
+css/CSSPortalStageValue.cpp
 css/CSSShorthandSubstitutionValue.cpp
 css/CSSPositionTryDescriptors.cpp
 css/CSSPositionTryRule.cpp
@@ -1081,6 +1086,7 @@ css/DOMMatrix.cpp
 css/DOMMatrixReadOnly.cpp @cost:4
 css/FontFace.cpp @cost:5
 css/FontFaceSet.cpp @cost:3
+css/FontFeatureValues.cpp
 css/ImmutableStyleProperties.cpp
 css/MediaList.cpp
 css/MediaQueryList.cpp
@@ -1318,6 +1324,7 @@ css/values/shapes/CSSPolygonFunction.cpp
 css/values/shapes/CSSRectFunction.cpp
 css/values/shapes/CSSShapeFunction.cpp
 css/values/shapes/CSSXywhFunction.cpp
+css/values/spatial/CSSPortalStage.cpp
 cssjit/SelectorCompiler.cpp
 dom/AbortController.cpp
 dom/AbortSignal.cpp
@@ -1436,6 +1443,7 @@ dom/InternalObserverMap.cpp
 dom/InternalObserverReduce.cpp
 dom/InternalObserverSome.cpp
 dom/InternalObserverTake.cpp
+dom/InternalObserverToArray.cpp
 dom/KeyboardEvent.cpp
 dom/LiveNodeList.cpp
 dom/LoadableClassicScript.cpp
@@ -1464,6 +1472,7 @@ dom/NodeList.cpp
 dom/NodeRareData.cpp
 dom/NodeTraversal.cpp
 dom/Observable.cpp
+dom/ObservableEventTarget.cpp
 dom/PageRevealEvent.cpp
 dom/PageSwapEvent.cpp
 dom/PageTransitionEvent.cpp
@@ -1485,6 +1494,7 @@ dom/Range.cpp
 dom/RejectedPromiseTracker.cpp
 dom/Scheduler.cpp
 dom/ScopedEventQueue.cpp
+dom/ScriptDisallowedScope.cpp
 dom/ScriptElement.cpp
 dom/ScriptElementCachedScriptFetcher.cpp
 dom/ScriptExecutionContext.cpp
@@ -1550,6 +1560,7 @@ dom/messageports/MessagePortChannel.cpp
 dom/messageports/MessagePortChannelProvider.cpp
 dom/messageports/MessagePortChannelProviderImpl.cpp
 dom/messageports/MessagePortChannelRegistry.cpp
+dom/messageports/MessagePortDirectDelivery.cpp
 dom/messageports/WorkerMessagePortChannelProvider.cpp
 domjit/DOMJITHelpers.cpp
 domjit/JSDocumentDOMJIT.cpp
@@ -1671,7 +1682,6 @@ html/DateTimeLocalInputType.cpp
 html/DirectoryFileListCreator.cpp
 html/EmailInputType.cpp
 html/EnterKeyHint.cpp
-html/FallbackPopupMenu.cpp
 html/FileInputType.cpp
 html/FormAssociatedCustomElement.cpp
 html/FormAssociatedElement.cpp
@@ -1825,6 +1835,7 @@ html/ValidatedFormListedElement.cpp
 html/ValidationMessage.cpp @header:RenderStyleGetters @cost:5
 html/WeekInputType.cpp
 html/canvas/ANGLEInstancedArrays.cpp
+html/canvas/CanvasElementGeometryUpdateEvent.cpp
 html/canvas/CanvasElementImage.cpp
 html/canvas/CanvasFilterContextSwitcher.cpp
 html/canvas/CanvasGradient.cpp
@@ -1834,6 +1845,7 @@ html/canvas/CanvasLayerContextSwitcher.cpp
 html/canvas/CanvasPaintEvent.cpp
 html/canvas/CanvasPath.cpp
 html/canvas/CanvasPattern.cpp
+html/canvas/CanvasPrintRecorder.cpp
 html/canvas/CanvasRenderingContext.cpp
 html/canvas/CanvasRenderingContext2D.cpp @header:RenderStyleGetters @cost:8
 html/canvas/CanvasRenderingContext2DBase.cpp @header:RenderStyleGetters @cost:9
@@ -2099,6 +2111,7 @@ layout/formattingContexts/flex/FlexLineBreaker.cpp
 layout/formattingContexts/grid/AutoRepeatResolver.cpp
 layout/formattingContexts/grid/BaselineAlignmentResolver.cpp
 layout/formattingContexts/grid/BaselineSharingGroups.cpp
+layout/formattingContexts/grid/ContentAligner.cpp
 layout/formattingContexts/grid/ExplicitGridResolver.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/ExtraSpaceDistributor.cpp
 layout/formattingContexts/grid/GridContainerBaselines.cpp
@@ -2107,7 +2120,6 @@ layout/formattingContexts/grid/GridItemAligner.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemPlacer.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemSizer.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemSizingFunctions.cpp
-layout/formattingContexts/grid/GridLayout.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridLayoutUtils.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridSizer.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/ImplicitGrid.cpp @header:RenderStyleGetters
@@ -2209,6 +2221,7 @@ loader/NavigationAction.cpp
 loader/NavigationRequester.cpp
 loader/NavigationScheduler.cpp
 loader/NetscapePlugInStreamLoader.cpp
+loader/NetworkClientSettings.cpp
 loader/OriginAgentClusterPolicy.cpp
 loader/PingLoader.cpp
 loader/PolicyChecker.cpp
@@ -2504,7 +2517,6 @@ platform/AudioDecoder.cpp
 platform/AudioEncoder.cpp
 platform/BoxExtents.cpp
 platform/CaretAnimator.cpp
-platform/CommonAtomStrings.cpp
 platform/ContextMenu.cpp
 platform/ContextMenuItem.cpp
 platform/Cursor.cpp
@@ -2526,6 +2538,7 @@ platform/LLVMProfiling.cpp
 platform/LayoutUnit.cpp
 platform/LegacySchemeRegistry.cpp
 platform/LocalizedStrings.cpp
+platform/LocalizedStringsBase.cpp
 platform/LogInitialization.cpp
 platform/Logging.cpp
 platform/LowPowerModeNotifier.cpp
@@ -2635,8 +2648,6 @@ platform/audio/AudioChannel.cpp
 platform/audio/AudioDSPKernelProcessor.cpp
 platform/audio/AudioDestinationResampler.cpp
 platform/audio/AudioHardwareListener.cpp
-platform/audio/AudioResampler.cpp
-platform/audio/AudioResamplerKernel.cpp
 platform/audio/AudioUtilities.cpp
 platform/audio/Biquad.cpp
 platform/audio/Cone.cpp
@@ -2706,9 +2717,9 @@ platform/graphics/ColorSerialization.cpp
 platform/graphics/ColorSpace.cpp
 platform/graphics/ColorSpaceName.cpp
 platform/graphics/ColorUtilities.cpp
-platform/graphics/ComplexTextController.cpp
 platform/graphics/ContentsFormat.cpp
 platform/graphics/CornerRadii.cpp
+platform/graphics/DebugText.cpp
 platform/graphics/DisplayRefreshMonitor.cpp
 platform/graphics/DisplayRefreshMonitorClient.cpp
 platform/graphics/DisplayRefreshMonitorManager.cpp
@@ -2717,27 +2728,22 @@ platform/graphics/DoublePoint.cpp
 platform/graphics/DoubleRect.cpp
 platform/graphics/DoubleSize.cpp
 platform/graphics/FloatLine.cpp
-platform/graphics/FloatPlane3D.cpp
 platform/graphics/FloatPoint.cpp
 platform/graphics/FloatPoint3D.cpp
 platform/graphics/FloatPointGraph.cpp
 platform/graphics/FloatPolygon.cpp
-platform/graphics/FloatPolygon3D.cpp
 platform/graphics/FloatQuad.cpp
 platform/graphics/FloatRect.cpp
 platform/graphics/FloatRoundedRect.cpp
 platform/graphics/FloatSegment.cpp
 platform/graphics/FloatSize.cpp
 platform/graphics/Font.cpp
+platform/graphics/FontAccessor.cpp
 platform/graphics/FontBase.cpp
 platform/graphics/FontCache.cpp
-platform/graphics/FontCascade.cpp
-platform/graphics/FontCascadeCache.cpp
-platform/graphics/FontCascadeDescription.cpp
-platform/graphics/FontCascadeFonts.cpp
 platform/graphics/FontDescription.cpp
+platform/graphics/FontDescriptionKey.cpp
 platform/graphics/FontFamilySpecificationNull.cpp
-platform/graphics/FontFeatureValues.cpp
 platform/graphics/FontGenericFamilies.cpp
 platform/graphics/FontPlatformData.cpp
 platform/graphics/FontPalette.cpp
@@ -2745,7 +2751,6 @@ platform/graphics/FontPaletteMix.cpp
 platform/graphics/FontRanges.cpp
 platform/graphics/FontRenderOptions.cpp
 platform/graphics/FontSelectionAlgorithm.cpp
-platform/graphics/FontSelector.cpp
 platform/graphics/FontTaggedSettings.cpp
 platform/graphics/FourCC.cpp
 platform/graphics/FreeformGradient.cpp
@@ -2764,7 +2769,6 @@ platform/graphics/GraphicsLayer.cpp
 platform/graphics/GraphicsLayerAnimation.cpp
 platform/graphics/GraphicsLayerContentsDisplayDelegate.cpp
 platform/graphics/GraphicsLayerKeyframeValueList.cpp
-platform/graphics/GraphicsLayerTransform.cpp
 platform/graphics/GraphicsStyle.cpp
 platform/graphics/GraphicsTZoneImpls.cpp
 platform/graphics/GraphicsTypes.cpp
@@ -2794,7 +2798,6 @@ platform/graphics/MediaSourceTypeSupportedCache.cpp
 platform/graphics/MediaPlaybackTargetWirelessPlayback.cpp
 platform/graphics/MediaPlayer.cpp
 platform/graphics/MediaPlayerPrivate.cpp
-platform/graphics/MediaPlayerPrivateWirelessPlayback.cpp
 platform/graphics/MediaResourceSniffer.cpp
 platform/graphics/MediaSampleConverter.cpp
 platform/graphics/MediaSourcePrivate.cpp
@@ -2822,22 +2825,20 @@ platform/graphics/PlanarImageConverter.cpp
 platform/graphics/PlatformDynamicRangeLimit.cpp
 platform/graphics/PlatformTimeRanges.cpp
 platform/graphics/PlatformVideoColorSpace.cpp
-platform/graphics/Polygon4D.cpp
 platform/graphics/RasterDrawingOptions.cpp
 platform/graphics/Region.cpp
 platform/graphics/RenderingMode.cpp
 platform/graphics/RotationDirection.cpp
 platform/graphics/ShadowBlur.cpp
+platform/graphics/ShapedText.cpp
 platform/graphics/ShareableBitmap.cpp
 platform/graphics/ShareableBitmapHandle.cpp
 platform/graphics/SharedPDFDocument.cpp
 platform/graphics/SourceBrush.cpp
 platform/graphics/SourceBufferPrivate.cpp
 platform/graphics/SourceImage.cpp
-platform/graphics/StringTruncator.cpp
 platform/graphics/SystemFallbackFontCache.cpp
 platform/graphics/SystemFontDatabase.cpp
-platform/graphics/TextRun.cpp
 platform/graphics/TextTrackRepresentation.cpp
 platform/graphics/TextTransform.cpp
 platform/graphics/TrackBuffer.cpp
@@ -2849,13 +2850,11 @@ platform/graphics/VelocityData.cpp
 platform/graphics/WOFFFileFormat.cpp
 platform/graphics/WebGPUFramePacer.cpp
 platform/graphics/WebMResourceClient.cpp
-platform/graphics/WidthIterator.cpp
 platform/graphics/controls/ApplePayButtonPart.cpp
 platform/graphics/controls/ControlFactory.cpp
 platform/graphics/controls/ControlPart.cpp
 platform/graphics/controls/ControlStyle.cpp
 platform/graphics/controls/PlatformControl.cpp
-platform/graphics/controls/EmptyControlFactory.cpp
 platform/graphics/controls/MeterPart.cpp
 platform/graphics/controls/ProgressBarPart.cpp
 platform/graphics/controls/SliderTrackPart.cpp
@@ -2957,8 +2956,6 @@ platform/mediastream/MediaStreamPrivate.cpp
 platform/mediastream/MediaStreamTrackDataHolder.cpp
 platform/mediastream/MediaStreamTrackPrivate.cpp
 platform/mediastream/RTCDataChannelHandlerClient.cpp
-platform/mediastream/RTCIceCandidateDescriptor.cpp
-platform/mediastream/RTCSessionDescriptionDescriptor.cpp
 platform/mediastream/RealtimeIncomingAudioSource.cpp
 platform/mediastream/RealtimeIncomingVideoSource.cpp
 platform/mediastream/RealtimeMediaSource.cpp
@@ -2970,14 +2967,11 @@ platform/mediastream/RealtimeOutgoingVideoSource.cpp
 platform/mediastream/RealtimeVideoCaptureSource.cpp
 platform/mediastream/WebRTCProvider.cpp
 platform/mock/DeviceOrientationClientMock.cpp
-platform/mock/GeolocationClientMock.cpp
 platform/mock/MockRealtimeAudioSource.cpp
 platform/mock/MockRealtimeMediaSourceCenter.cpp
 platform/mock/MockRealtimeVideoSource.cpp
 platform/mock/PlatformMediaEngineConfigurationFactoryMock.cpp
 platform/mock/PlatformSpeechSynthesizerMock.cpp
-platform/mock/RTCDataChannelHandlerMock.cpp
-platform/mock/RTCNotifiersMock.cpp
 platform/mock/ScrollbarThemeMock.cpp
 platform/mock/ScrollbarsControllerMock.cpp
 platform/mock/mediasource/MockBox.cpp
@@ -3036,6 +3030,7 @@ platform/text/QuotedPrintable.cpp
 platform/text/SegmentedString.cpp
 platform/text/TextBoundaries.cpp
 platform/text/TextFlags.cpp
+platform/text/TextRenderingPolicies.cpp
 platform/text/TextSpacing.cpp
 platform/text/UnicodeBidi.cpp
 platform/text/UnicodeHelpers.cpp
@@ -3071,6 +3066,7 @@ rendering/HitTestLocation.cpp
 rendering/HitTestRequest.cpp @header:RenderStyleGetters @cost:4
 rendering/HitTestResult.cpp @header:RenderStyleGetters @cost:7
 rendering/HitTestingTransformState.cpp
+rendering/ImageMap.cpp
 rendering/ImageQualityController.cpp @header:RenderStyleGetters @cost:5
 rendering/LayerAncestorClippingStack.cpp
 rendering/LayerOverlapMap.cpp
@@ -3112,7 +3108,6 @@ rendering/RenderHTMLCanvas.cpp @header:RenderStyleGetters @cost:6
 rendering/RenderHighlight.cpp
 rendering/RenderIFrame.cpp @header:RenderStyleGetters @cost:5
 rendering/RenderImage.cpp @header:RenderStyleGetters @cost:8
-rendering/RenderImageResource.cpp @header:RenderStyleGetters @cost:5
 rendering/RenderLayer.cpp @header:RenderStyleGetters @cost:11
 rendering/RenderLayerBacking.cpp @header:RenderStyleGetters @cost:10
 rendering/RenderLayerBackingSVGAdditions.cpp @header:RenderStyleGetters @cost:7
@@ -3134,6 +3129,7 @@ rendering/RenderMultiColumnFlow.cpp @header:RenderStyleGetters @cost:5
 rendering/RenderMultiColumnSet.cpp @header:RenderStyleGetters @cost:6
 rendering/RenderMultiColumnSpannerPlaceholder.cpp @header:RenderStyleGetters @cost:6
 rendering/RenderObject.cpp @header:RenderStyleGetters @cost:9
+rendering/RenderObjectTypeSwitch.cpp @header:RenderStyleGetters @cost:5
 rendering/RenderProgress.cpp @header:RenderStyleGetters @cost:5
 rendering/RenderReplaced.cpp @header:RenderStyleGetters @cost:8
 rendering/RenderReplica.cpp @header:RenderStyleGetters @cost:5
@@ -3144,6 +3140,7 @@ rendering/RenderSearchField.cpp @header:RenderStyleGetters @cost:7
 rendering/RenderSelection.cpp @header:RenderStyleGetters @cost:6
 rendering/RenderSelectionGeometry.cpp
 rendering/RenderSlider.cpp @header:RenderStyleGetters @cost:6
+rendering/RenderSliderContainer.cpp @header:RenderStyleGetters
 rendering/RenderTable.cpp @header:RenderStyleGetters
 rendering/RenderTableCaption.cpp @header:RenderStyleGetters
 rendering/RenderTableCell.cpp @header:RenderStyleGetters
@@ -3171,6 +3168,7 @@ rendering/TableLayout.cpp @header:RenderStyleGetters
 rendering/TextAutoSizing.cpp @header:RenderStyleGetters
 rendering/TextBoxTrimmer.cpp @header:RenderStyleGetters
 rendering/TransformOperationData.cpp
+rendering/display/DisplayIteratorBox.cpp @header:RenderStyleGetters
 rendering/mathml/MathMLStyle.cpp @header:RenderStyleGetters
 rendering/mathml/MathOperator.cpp @header:RenderStyleGetters
 rendering/mathml/RenderMathMLBlock.cpp @header:RenderStyleGetters
@@ -3209,6 +3207,7 @@ rendering/paint/PaintClipPathScope.cpp
 rendering/paint/PaintContentsClip.cpp @header:RenderStyleGetters
 rendering/paint/PaintDispatcher.cpp
 rendering/paint/PaintOrderIterator.cpp @header:RenderStyleGetters @cost:3
+rendering/paint/PaintSelectionFillTracker.cpp
 rendering/paint/PaintTextStyle.cpp @header:RenderStyleGetters
 rendering/paint/ReplacedHitTester.cpp
 rendering/paint/ReplacedPainter.cpp @header:RenderStyleGetters @cost:4
@@ -3305,6 +3304,20 @@ rendering/svg/legacy/LegacyRenderSVGViewportContainer.cpp
 rendering/svg/legacy/SVGResources.cpp @header:RenderStyleGetters
 rendering/svg/legacy/SVGResourcesCache.cpp @header:RenderStyleGetters
 rendering/svg/legacy/SVGResourcesCycleSolver.cpp
+rendering/text/ComplexTextController.cpp
+rendering/text/FontCascade.cpp
+rendering/text/FontCascadeCache.cpp
+rendering/text/FontCascadeDescription.cpp
+rendering/text/FontCascadeFonts.cpp
+rendering/text/FontFeatureResolution.cpp
+rendering/text/FontSelector.cpp
+rendering/text/GlyphInkIntersections.cpp
+rendering/text/GlyphPainter.cpp
+rendering/text/SmallCapsSynthesis.cpp
+rendering/text/StringTruncator.cpp
+rendering/text/TextExpansion.cpp
+rendering/text/TextRun.cpp
+rendering/text/WidthIterator.cpp
 rendering/updating/RenderTreeBuilder.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreeBuilderBlock.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreeBuilderBlockFlow.cpp
@@ -3322,7 +3335,9 @@ rendering/updating/RenderTreePosition.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreeUpdater.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreeUpdaterElementState.cpp
 rendering/updating/RenderTreeUpdaterGeneratedContent.cpp @header:RenderStyleGetters
+rendering/updating/RenderTreeUpdaterObservers.cpp
 rendering/updating/RenderTreeUpdaterViewTransition.cpp @header:RenderStyleGetters
+rendering/updating/StyleChangeInvalidation.cpp @header:RenderStyleGetters
 storage/Storage.cpp
 storage/StorageEvent.cpp
 storage/StorageEventDispatcher.cpp
@@ -3416,7 +3431,6 @@ style/computed/data/StyleSVGFillData.cpp @cost:5
 style/computed/data/StyleSVGLayoutData.cpp @cost:5
 style/computed/data/StyleSVGMarkerResourceData.cpp @cost:5
 style/computed/data/StyleSVGNonInheritedMiscData.cpp @cost:5
-style/computed/data/StyleSVGShadowData.cpp @cost:5
 style/computed/data/StyleSVGStopData.cpp @cost:5
 style/computed/data/StyleSVGStrokeData.cpp @cost:5
 style/computed/data/StyleSurroundData.cpp
@@ -3559,8 +3573,8 @@ style/values/images/StyleImageOrientation.cpp
 style/values/images/StyleImageWrapper.cpp
 style/values/images/StyleMeshGradient.cpp
 style/values/images/StyleObjectViewBox.cpp
+style/values/inline/StyleBaselineShift.cpp
 style/values/inline/StyleLineHeight.cpp @header:RenderStyleGetters @cost:5
-style/values/inline/StyleVerticalAlign.cpp
 style/values/inline/StyleWebKitInitialLetter.cpp
 style/values/link-params/StyleLinkParameters.cpp
 style/values/lists/StyleCounterIncrement.cpp
@@ -3597,6 +3611,7 @@ style/values/overflow/StyleTextOverflow.cpp
 style/values/overflow/StyleOverflowClipMargin.cpp
 style/values/page/StylePageSize.cpp
 style/values/pointerevents/StyleTouchAction.cpp
+style/values/position/StylePositionType.cpp
 style/values/primitives/StyleCalcSizeValue+Interpolation.cpp
 style/values/primitives/StyleCalcSizeValue.cpp
 style/values/primitives/StyleCustomIdent.cpp
@@ -3638,8 +3653,8 @@ style/values/sizing/StyleAspectRatio.cpp @header:RenderStyleGetters @cost:5
 style/values/sizing/StyleContainIntrinsicSize.cpp
 style/values/sizing/StylePreferredSize.cpp
 style/values/spatial/StyleEnvironmentMap.cpp
+style/values/spatial/StylePortalStage.cpp
 style/values/speech/StyleSpeakAs.cpp
-style/values/svg/StyleSVGBaselineShift.cpp
 style/values/svg/StyleSVGGlyphOrientationVertical.cpp
 style/values/svg/StyleSVGPaint.cpp @header:RenderStyleGetters @cost:6
 style/values/svg/StyleSVGPaintOrder.cpp
@@ -3973,6 +3988,7 @@ JSAbortController.cpp
 JSAbortSignal.cpp
 JSAbstractRange.cpp
 JSAbstractWorker.cpp
+JSAccuracyMode.cpp
 JSAddEventListenerOptions.cpp
 JSAddressErrors.cpp
 JSAesCbcCfbParams.cpp
@@ -3988,8 +4004,7 @@ JSAnimationPlaybackEvent.cpp
 JSAnimationPlaybackEventInit.cpp
 JSAnimationTimeline.cpp
 JSAnimationTrigger.cpp
-JSAnimationTriggerBehavior.cpp
-JSAnimationTriggerOptions.cpp
+JSAnimationTriggerAction.cpp
 JSAriaNotifyOptions.cpp
 JSAttestationConveyancePreference.cpp
 JSAttr.cpp
@@ -4158,6 +4173,7 @@ JSCanvasDrawElementImage.cpp
 JSCanvasDrawElementImageOptions.cpp
 JSCanvasDrawImage.cpp
 JSCanvasDrawPath.cpp
+JSCanvasElementGeometryUpdateEvent.cpp
 JSCanvasElementImage.cpp
 JSCanvasFillRule.cpp
 JSCanvasFillStrokeStyles.cpp
@@ -4874,6 +4890,7 @@ JSOESTextureHalfFloat.cpp
 JSOESTextureHalfFloatLinear.cpp
 JSOESVertexArrayObject.cpp
 JSObservable.cpp
+JSObservableEventListenerOptions.cpp
 JSObservableInspector.cpp
 JSObservableInspectorAbortCallback.cpp
 JSOfflineAudioCompletionEvent.cpp
@@ -5306,6 +5323,9 @@ JSTextTrackCueList.cpp
 JSTextTrackList.cpp
 JSTimeRanges.cpp
 JSTimelineRangeOffset.cpp
+JSTimelineTrigger.cpp
+JSTimelineTriggerRange.cpp
+JSTimelineTriggerRangeInit.cpp
 JSToggleEvent.cpp
 JSTrackEvent.cpp
 JSTransferFunction.cpp

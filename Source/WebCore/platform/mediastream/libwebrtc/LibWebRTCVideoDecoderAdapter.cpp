@@ -51,8 +51,33 @@ namespace WebCore {
 
 static constexpr size_t maxPendingFramesWhileCreatingDecoder = 30;
 
-static webrtc::scoped_refptr<webrtc::VideoFrameBuffer> createWebRTCVideoFrameBuffer(Ref<VideoFrame>&& videoFrame)
+// The static analyzer can't see into libwebrtc's virtual EncodedImageBufferInterface::data(), which can't destroy WebKit
+// objects.
+SUPPRESS_NODELETE NODELETE static const uint8_t* encodedImageData(const webrtc::EncodedImageBufferInterface& buffer)
 {
+    return buffer.data();
+}
+
+class EncodedImageDataSegment final : public DataSegment {
+public:
+    static Ref<EncodedImageDataSegment> create(webrtc::scoped_refptr<webrtc::EncodedImageBufferInterface>&& buffer, size_t size) { return adoptRef(*new EncodedImageDataSegment(WTF::move(buffer), size)); }
+
+    std::span<const uint8_t> span() const LIFETIME_BOUND final { return unsafeMakeSpan(encodedImageData(*m_buffer), m_size); }
+
+private:
+    EncodedImageDataSegment(webrtc::scoped_refptr<webrtc::EncodedImageBufferInterface>&& buffer, size_t size)
+        : m_buffer(WTF::move(buffer))
+        , m_size(size)
+    {
+    }
+
+    const webrtc::scoped_refptr<webrtc::EncodedImageBufferInterface> m_buffer;
+    size_t m_size;
+};
+
+static webrtc::scoped_refptr<webrtc::VideoFrameBuffer> createWebRTCVideoFrameBuffer(Ref<VideoFrame>&& videoFrameMoveIn)
+{
+    Ref videoFrame = WTF::move(videoFrameMoveIn);
     if (RefPtr webrtcFrame = dynamicDowncast<VideoFrameLibWebRTC>(videoFrame))
         return webrtcFrame->buffer();
 
@@ -129,7 +154,7 @@ private:
 
 LibWebRTCVideoDecoderAdapterBackend::LibWebRTCVideoDecoderAdapterBackend(String&& codec)
     : m_queue(WorkQueue::create("LibWebRTCVideoDecoderAdapter queue"_s, WorkQueue::QOS::UserInitiated))
-    , m_codec(WTF::move(codec).isolatedCopy())
+    , m_codec(WTF::move(codec))
 {
 }
 
@@ -363,7 +388,7 @@ void LibWebRTCVideoDecoderAdapterBackend::decoderOutput(std::expected<VideoDecod
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LibWebRTCVideoDecoderAdapter);
 
 LibWebRTCVideoDecoderAdapter::LibWebRTCVideoDecoderAdapter(Description&& description)
-    : m_description(WTF::move(description).isolatedCopy())
+    : m_description(WTF::move(description))
     , m_hardwareAcceleration(m_description.hardwareAcceleration)
     , m_backend(LibWebRTCVideoDecoderAdapterBackend::create(String { m_description.codec }))
 {
@@ -428,9 +453,7 @@ int32_t LibWebRTCVideoDecoderAdapter::Decode(const webrtc::EncodedImage& image, 
         return WEBRTC_VIDEO_CODEC_ERROR;
 
     VideoEncodedData frame {
-        .data = SharedBuffer::create(DataSegment::Provider {[data = image.GetEncodedData(), size = image.size()] {
-            return unsafeMakeSpan(data->data(), size);
-        } }),
+        .data = SharedBuffer::create(EncodedImageDataSegment::create(image.GetEncodedData(), image.size())),
         .isKeyFrame = isKeyFrame,
         .timestamp = image.RtpTimestamp(),
         .duration = { }

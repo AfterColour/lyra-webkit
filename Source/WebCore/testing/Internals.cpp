@@ -111,6 +111,7 @@
 #include "FrameMemoryMonitor.h"
 #include "FrameSelection.h"
 #include "FrameSnapshotting.h"
+#include "GeolocationController.h"
 #include "GraphicsLayer.h"
 #include "GraphicsTypes.h"
 #include "HEVCUtilities.h"
@@ -155,11 +156,13 @@
 #include "JSFile.h"
 #include "JSInternals.h"
 #include "JSNode.h"
+#include "JSWindowProxy.h"
 #include "LayoutIntegrationLineLayout.h"
 #include "LegacySchemeRegistry.h"
 #include "LoaderStrategy.h"
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
+#include "LocalFrameLoaderClient.h"
 #include "LocalFrameView.h"
 #include "LocalizedStrings.h"
 #include "Location.h"
@@ -196,6 +199,7 @@
 #include "Page.h"
 #include "PageInspectorController.h"
 #include "PageOverlay.h"
+#include "PageOverlayController.h"
 #include "PathUtilities.h"
 #include "PhoneNumberPossessionCoordinator.h"
 #include "PictureInPictureSupport.h"
@@ -208,6 +212,7 @@
 #include "PlatformStrategies.h"
 #include "PluginData.h"
 #include "PluginViewBase.h"
+#include "PolicyContainer.h"
 #include "PrintContext.h"
 #include "PseudoElement.h"
 #include "PushSubscription.h"
@@ -389,6 +394,7 @@
 #endif
 
 #if ENABLE(WEB_RTC)
+#include "RTCDtlsTransport.h"
 #include "RTCPeerConnection.h"
 #endif
 
@@ -732,7 +738,7 @@ void Internals::resetToConsistentState(Page& page)
         window->history().setTotalStateObjectPayloadLimitOverride(std::nullopt);
 
     WTF::clearDefaultPortForProtocolMapForTesting();
-    overrideUserPreferredLanguages(Vector<String>());
+    overrideUserPreferredLanguages({ });
     WebCore::DeprecatedGlobalSettings::setUsesOverlayScrollbars(false);
     Ref editor = localMainFrame->editor();
     if (!editor->isContinuousSpellCheckingEnabled())
@@ -840,7 +846,8 @@ void Internals::resetToConsistentState(Page& page)
     LocalDOMWindow::overrideTransientActivationDurationForTesting(std::nullopt);
 
 #if PLATFORM(IOS) || PLATFORM(VISION)
-    WebCore::setContentSizeCategory(PAL::kCTFontContentSizeCategoryL);
+    if (WebCore::setContentSizeCategory(PAL::kCTFontContentSizeCategoryL))
+        Page::invalidateAllFontCaches();
 #endif
 #if HAVE(TEXT_SCALE_FACTOR)
     WebCore::setTextScaleFactor(std::nullopt);
@@ -913,7 +920,7 @@ Internals::Internals(Document& document)
 
 #if ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
     if (RefPtr mockMediaDeviceRouteController = m_mockMediaDeviceRouteController) {
-        m_mockMediaDeviceRouteController->setEnabled(false);
+        mockMediaDeviceRouteController->setEnabled(false);
         m_mockMediaDeviceRouteController = nullptr;
     }
 #endif
@@ -1045,7 +1052,7 @@ String Internals::description(JSC::JSValue value)
 
 void Internals::log(const String& value)
 {
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(value));
+    SAFE_WTFLOGALWAYS("%s", value);
 }
 
 bool Internals::isPreloaded(const String& url)
@@ -1132,7 +1139,7 @@ String Internals::blobInternalURL(const Blob& blob)
 
 void Internals::isBlobInternalURLRegistered(const String& url, DOMPromiseDeferred<IDLBoolean>&& promise)
 {
-    promise.resolve(!!ThreadableBlobRegistry::blobSize(URL { url }));
+    promise.resolve(!!ThreadableBlobRegistry::blobSize(URL { url.impl() }));
 }
 
 bool Internals::isSharingStyleSheetContents(HTMLLinkElement& a, HTMLLinkElement& b)
@@ -1588,8 +1595,8 @@ double Internals::animationsInterval() const
     if (!document)
         return INFINITY;
 
-    if (RefPtr timeline = document->existingTimeline())
-        return timeline->animationInterval().seconds();
+    if (CheckedPtr timelinesController = document->timelinesController())
+        return timelinesController->animationInterval().seconds();
     return INFINITY;
 }
 
@@ -1660,14 +1667,17 @@ Vector<Internals::AcceleratedAnimation> Internals::acceleratedAnimationsForEleme
 
     Vector<Internals::AcceleratedAnimation> animations;
     for (const auto& acceleratedAnimation : timelinesController->acceleratedAnimationsForElement(element))
-        animations.append({ acceleratedAnimation.property, acceleratedAnimation.speed, acceleratedAnimation.isThreaded, acceleratedAnimation.hasHighImpact });
+        animations.append({ acceleratedAnimation.property, acceleratedAnimation.speed, acceleratedAnimation.isThreaded });
     return animations;
 }
 
 unsigned Internals::numberOfAnimationTimelineInvalidations() const
 {
     RefPtr localFrame = frame();
-    return localFrame ? protect(localFrame->document())->timeline().numberOfAnimationTimelineInvalidationsForTesting() : 0;
+    if (!localFrame)
+        return 0;
+    CheckedPtr timelinesController = protect(localFrame->document())->timelinesController();
+    return timelinesController ? timelinesController->numberOfAnimationTimelineInvalidationsForTesting() : 0;
 }
 
 double Internals::timeToNextAnimationTick(WebAnimation& animation) const
@@ -2277,6 +2287,11 @@ bool Internals::hasPeerConnectionEnabledServiceClass(const RTCPeerConnection& co
 {
     return protect(connection.backend())->shouldEnableServiceClass();
 }
+
+String Internals::dtlsKeyExchangeGroup(const RTCDtlsTransport& transport)
+{
+    return transport.keyExchangeGroupForTesting();
+}
 #endif // ENABLE(WEB_RTC)
 
 #if ENABLE(MEDIA_STREAM)
@@ -2402,6 +2417,28 @@ ExceptionOr<Ref<DOMRectList>> Internals::inspectorHighlightRects()
     return DOMRectList::create(highlight.quads);
 }
 
+ExceptionOr<Ref<DOMRectList>> Internals::inspectorFrameHighlightRects()
+{
+    RefPtr document { contextDocument() };
+    RefPtr frame = document ? document->frame() : nullptr;
+    if (!frame)
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    InspectorOverlay::Highlight highlight;
+    protect(frame->inspectorController())->getHighlight(highlight, InspectorOverlay::CoordinateSystem::Document);
+    return DOMRectList::create(highlight.quads);
+}
+
+ExceptionOr<Ref<DOMRectList>> Internals::inspectorLocalRootHighlightRects()
+{
+    RefPtr document { contextDocument() };
+    if (!document || !document->frame() || !document->page())
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    Ref rootFrame { document->frame()->rootFrame() };
+    return DOMRectList::create(protect(document->page()->inspectorController())->highlightQuadsForLocalRootForTesting(rootFrame));
+}
+
 ExceptionOr<unsigned> Internals::inspectorPaintRectCount()
 {
     RefPtr document = contextDocument();
@@ -2409,6 +2446,31 @@ ExceptionOr<unsigned> Internals::inspectorPaintRectCount()
         return Exception { ExceptionCode::InvalidAccessError };
 
     return protect(document->page()->inspectorController())->paintRectCount();
+}
+
+ExceptionOr<bool> Internals::inspectorDrawsRulerBars()
+{
+    RefPtr document = contextDocument();
+    if (!document || !document->page())
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    return protect(document->page()->inspectorController())->drawsRulerBars();
+}
+
+ExceptionOr<void> Internals::paintInspectorOverlay()
+{
+    RefPtr document = contextDocument();
+    RefPtr view = document ? document->view() : nullptr;
+    if (!view || !document->page())
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    // WebKitTestRunner does not paint the inspector's page overlay, so draw it here the way the overlay would.
+    RefPtr imageBuffer = ImageBuffer::create(view->visibleContentRect().size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+    if (!imageBuffer)
+        return Exception { ExceptionCode::InvalidStateError };
+
+    protect(document->page()->inspectorController())->drawHighlight(imageBuffer->context());
+    return { };
 }
 
 ExceptionOr<unsigned> Internals::markerCountForNode(Node& node, const String& markerType)
@@ -2530,7 +2592,7 @@ ExceptionOr<RefPtr<ImageData>> Internals::snapshotNode(Node& node)
 
 void Internals::invalidateFontCache()
 {
-    FontCache::invalidateAllFontCaches();
+    Page::invalidateAllFontCaches();
 }
 
 ExceptionOr<void> Internals::setLowPowerModeEnabled(bool isEnabled)
@@ -3143,12 +3205,17 @@ void Internals::advanceToNextMisspelling()
 
 Vector<String> Internals::userPreferredLanguages() const
 {
-    return WTF::userPreferredLanguages(ShouldMinimizeLanguages::No);
+    const auto languages = WTF::userPreferredLanguages(ShouldMinimizeLanguages::No);
+    return WTF::map(languages, [](const RefPtr<StringImpl>& language) -> String {
+        return language.get();
+    });
 }
 
 void Internals::setUserPreferredLanguages(const Vector<String>& languages)
 {
-    overrideUserPreferredLanguages(languages);
+    overrideUserPreferredLanguages(WTF::map(languages, [](auto& language) -> RefPtr<StringImpl> {
+        return language.impl();
+    }));
 }
 
 Vector<String> Internals::userPreferredAudioCharacteristics() const
@@ -3776,6 +3843,37 @@ String Internals::documentIdentifier(const Document& document) const
     return document.identifier().object().toString();
 }
 
+static String describeDocumentRecord(const SecurityOriginData& origin, const PolicyContainer& policyContainer)
+{
+    return makeString(
+        "origin: "_s, origin.isOpaque() ? "opaque"_s : origin.toString(), '\n',
+        interleave(policyContainer.contentSecurityPolicyResponseHeaders.headers(), [](auto& builder, auto& header) {
+            builder.append("csp: "_s, header.first, " ("_s, static_cast<unsigned>(header.second), ")\n"_s);
+        }, ""_s),
+        "coep: "_s, static_cast<unsigned>(policyContainer.crossOriginEmbedderPolicy.value), '/', static_cast<unsigned>(policyContainer.crossOriginEmbedderPolicy.reportOnlyValue), '\n',
+        "coop: "_s, static_cast<unsigned>(policyContainer.crossOriginOpenerPolicy.value), '/', static_cast<unsigned>(policyContainer.crossOriginOpenerPolicy.reportOnlyValue), '\n',
+        "document isolation policy: "_s, static_cast<unsigned>(policyContainer.documentIsolationPolicy.value), '\n',
+        "referrer policy: "_s, static_cast<unsigned>(policyContainer.referrerPolicy), '\n',
+        "ip address space: "_s, static_cast<unsigned>(policyContainer.ipAddressSpace), '\n');
+}
+
+String Internals::documentPolicyRecord(const Document& document) const
+{
+    return describeDocumentRecord(document.securityOrigin().data(), document.policyContainer());
+}
+
+void Internals::networkDocumentRecord(const Document& document, DOMPromiseDeferred<IDLNullable<IDLDOMString>>&& promise)
+{
+    RefPtr frame = this->frame();
+    if (!frame)
+        return promise.resolve(String { });
+    frame->loader().client().networkClientSettingsForTesting(document.identifier(), [promise = WTF::move(promise)](std::optional<SecurityOriginData>&& origin, PolicyContainer&& policyContainer) mutable {
+        if (!origin)
+            return promise.resolve(String { });
+        promise.resolve(describeDocumentRecord(*origin, policyContainer));
+    });
+}
+
 ExceptionOr<bool> Internals::isDocumentAlive(const String& documentIdentifier) const
 {
     auto uuid = WTF::UUID::parseVersion4(documentIdentifier);
@@ -3959,6 +4057,11 @@ String Internals::viewTransitionOldCaptureState(Document& document, const AtomSt
     if (capturedElement->oldImage && *capturedElement->oldImage)
         return "local"_s;
     return "none"_s;
+}
+
+unsigned Internals::viewTransitionCapturedElementCount(ViewTransition& viewTransition) const
+{
+    return viewTransition.namedElements().size();
 }
 
 ExceptionOr<uint64_t> Internals::layerIDForElement(Element& element, LayerType layerType)
@@ -4755,7 +4858,7 @@ void Internals::removeURLSchemeRegisteredAsBypassingContentSecurityPolicy(const 
 
 void Internals::registerDefaultPortForProtocol(unsigned short port, const String& protocol)
 {
-    registerDefaultPortForProtocolForTesting(port, protocol);
+    registerDefaultPortForProtocolForTesting(port, protocol.impl());
 }
 
 Ref<MallocStatistics> Internals::mallocStatistics() const
@@ -5146,11 +5249,11 @@ ExceptionOr<String> Internals::getCurrentCursorInfo()
     if (cursor.image()) {
         FloatSize size = cursor.image()->size();
         result.append(" image="_s, size.width(), 'x', size.height());
-    }
 #if ENABLE(MOUSE_CURSOR_SCALE)
-    if (cursor.imageScaleFactor() != 1)
-        result.append(" scale="_s, cursor.imageScaleFactor());
+        if (cursor.size() != size)
+            result.append(" size="_s, cursor.size().width(), 'x', cursor.size().height());
 #endif
+    }
     return String { result.toString() };
 #else
     return "FAIL: Cursor details not available on this platform."_str;
@@ -5190,6 +5293,24 @@ JSC::JSValue Internals::evaluateInWorldIgnoringException(const String& name, con
     CheckedRef scriptController = document->frame()->script();
     auto world = ScriptController::createWorld(name);
     return scriptController->executeScriptInWorldIgnoringException(world, source, JSC::SourceTaintedOrigin::Untainted);
+}
+
+void Internals::clearWorldWrappers(const String& name)
+{
+    RefPtr document = contextDocument();
+    RefPtr frame = document ? document->frame() : nullptr;
+    if (!frame)
+        return;
+
+    Vector<Ref<DOMWrapperWorld>> worldsToClear;
+    for (auto& windowProxy : protect(frame->windowProxy())->jsWindowProxiesAsVector()) {
+        Ref world = windowProxy->world();
+        if (world->isNonNormal() && world->name() == name)
+            worldsToClear.append(WTF::move(world));
+    }
+
+    for (auto& world : borrow(worldsToClear))
+        world->clearWrappers();
 }
 
 #if !PLATFORM(MAC)
@@ -6354,6 +6475,15 @@ ExceptionOr<unsigned> Internals::mediaSessionStatusUpdateCount() const
     return manager->sessionStatusUpdateCountForTesting();
 }
 
+ExceptionOr<unsigned> Internals::activeMediaElementPageSearchCount() const
+{
+    RefPtr manager = sessionManager();
+    if (!manager)
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    return manager->pageSearchCountForTesting();
+}
+
 
 #if ENABLE(VIDEO)
 RefPtr<HTMLMediaElement> Internals::bestMediaElementForRemoteControls(Internals::PlaybackControlsPurpose purpose)
@@ -6591,6 +6721,15 @@ ExceptionOr<String> Internals::pageOverlayLayerTreeAsText(unsigned short flags) 
     return MockPageOverlayClient::singleton().layerTreeAsText(protect(*document->page()), protect(frame->rootFrame()), toLayerTreeAsTextOptions(flags));
 }
 
+ExceptionOr<unsigned> Internals::pageOverlayCount() const
+{
+    RefPtr document { contextDocument() };
+    if (!document || !document->page())
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    return document->page()->pageOverlayController().pageOverlays().size();
+}
+
 void Internals::setPageMuted(StringView statesString)
 {
     RefPtr document = contextDocument();
@@ -6747,7 +6886,7 @@ void Internals::asyncCreateFile(const String& path, DOMPromiseDeferred<IDLInterf
     }
 
     if (RefPtr page = document->page()) {
-        auto fileSystemPath = url.fileSystemPath();
+        String fileSystemPath = url.fileSystemPath();
         page->chrome().client().registerBlobPathForTesting(fileSystemPath, [promise = WTF::move(promise), weakDocument = WeakPtr { *document }, url = WTF::move(url)] () mutable {
             RefPtr document = weakDocument;
             if (!document) {
@@ -6771,7 +6910,7 @@ String Internals::createTemporaryFile(const String& name, const String& contents
         return nullString();
 
     file.write(utf8Bytes(contents));
-    return path;
+    return path.get();
 }
 
 String Internals::documentIPAddressSpace() const
@@ -6820,7 +6959,7 @@ void Internals::queueMicroTask(int testNumber)
     if (!document)
         return;
 
-    protect(document->eventLoop())->queueMicrotask(document->vm(), [document, testNumber]() {
+    document->queueMicrotask([document, testNumber] {
         document->addConsoleMessage(MessageSource::JS, MessageLevel::Debug, makeString("MicroTask #"_s, testNumber, " has run."_s));
     });
 }
@@ -7148,8 +7287,8 @@ bool Internals::hasHistoryActionActivation()
 
 bool Internals::consumeHistoryActionUserActivation()
 {
-    if (auto* document = contextDocument()) {
-        if (auto* window = document->window())
+    if (RefPtr document = contextDocument()) {
+        if (RefPtr window = document->window())
             return window->consumeHistoryActionUserActivation();
     }
     return false;
@@ -7308,7 +7447,7 @@ ExceptionOr<void> Internals::queueTask(ScriptExecutionContext& context, const St
     if (!source)
         return Exception { ExceptionCode::NotSupportedError };
 
-    protect(context.eventLoop())->queueTask(*source, [callback = WTF::move(callback)] {
+    context.queueTask(*source, [callback = WTF::move(callback)] {
         callback->invoke();
     });
 
@@ -7322,9 +7461,8 @@ ExceptionOr<void> Internals::queueTaskToQueueMicrotask(Document& document, const
         return Exception { ExceptionCode::NotSupportedError };
 
     ScriptExecutionContext& context = document; // This avoids unnecessarily exporting Document::eventLoop.
-    protect(context.eventLoop())->queueTask(*source, [movedCallback = WTF::move(callback), protectedDocument = Ref { document }]() mutable {
-        ScriptExecutionContext& context = protectedDocument.get();
-        protect(context.eventLoop())->queueMicrotask(context.vm(), [callback = WTF::move(movedCallback)] {
+    context.queueTask(*source, [movedCallback = WTF::move(callback), protectedDocument = Ref { document }] mutable {
+        protectedDocument->queueMicrotask([callback = WTF::move(movedCallback)] {
             callback->invoke();
         });
     });
@@ -7905,7 +8043,7 @@ void Internals::sendH2Ping(const String& url, DOMPromiseDeferred<IDLDouble>&& pr
         return;
     }
 
-    frame->loader().client().sendH2Ping(URL { url }, [promise = WTF::move(promise)] (std::expected<Seconds, ResourceError>&& result) mutable {
+    frame->loader().client().sendH2Ping(URL { url.impl() }, [promise = WTF::move(promise)](std::expected<Seconds, ResourceError>&& result) mutable {
         if (result.has_value())
             promise.resolve(result.value().value());
         else
@@ -8668,6 +8806,22 @@ void Internals::resetNavigationRateLimiter(DOMWindow& window)
         localWindow->navigation().rateLimiterForTesting().resetForTesting();
 }
 
+#if ENABLE(GEOLOCATION)
+Internals::ReceivedGeolocationPosition Internals::lastReceivedGeolocationPosition()
+{
+    RefPtr page = contextDocument() ? contextDocument()->page() : nullptr;
+    if (!page)
+        return { };
+    CheckedPtr controller = GeolocationController::from(page.get());
+    if (!controller)
+        return { };
+    auto position = controller->lastPosition();
+    if (!position)
+        return { };
+    return { true, position->latitude, position->longitude, position->accuracy, position->altitude, position->altitudeAccuracy, position->heading, position->speed, position->floorLevel };
+}
+#endif
+
 ExceptionOr<String> Internals::systemColorForCSSValue(const String& cssValue, bool useDarkModeAppearance, bool useElevatedUserInterfaceLevel)
 {
     CSSValueID id = cssValueKeywordID(cssValue);
@@ -8703,7 +8857,7 @@ void Internals::setSystemHasBatteryForTesting(bool hasBattery)
 
 void Internals::setSystemHasACForTesting(bool hasAC)
 {
-#if PLATFORM(COCOA)
+#if PLATFORM(MAC)
     SystemBatteryStatusTestingOverrides::singleton().setHasAC(hasAC);
 #else
     UNUSED_PARAM(hasAC);
@@ -8911,8 +9065,10 @@ void Internals::setContentSizeCategory(Internals::ContentSizeCategory category)
         ctCategory = kCTFontContentSizeCategoryXXXL;
         break;
     }
-    WebCore::setContentSizeCategory(ctCategory);
-    Page::updateStyleForAllPagesAfterGlobalChangeInEnvironment();
+    if (WebCore::setContentSizeCategory(ctCategory))
+        Page::invalidateAllFontCaches();
+    else
+        Page::updateStyleForAllPagesAfterGlobalChangeInEnvironment();
 #else
     UNUSED_PARAM(category);
 #endif
@@ -9003,8 +9159,7 @@ void Internals::loadArtworkImage(String&& url, ArtworkImagePromise&& promise)
     }
     m_artworkImagePromise = makeUnique<ArtworkImagePromise>(WTF::move(promise));
     Ref document = *contextDocument();
-    auto rendition = ImageRenditionOptions::forDocument(document);
-    rendition.setImageURL(document, document->parseURL(url));
+    auto rendition = ImageRenditionOptions::forDocument(document, document->parseURL(url));
     m_artworkLoader = ArtworkImageLoader::create(document, url, [weakThis = WeakPtr { *this }, rendition = WTF::move(rendition)](Image* image) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
@@ -9015,7 +9170,7 @@ void Internals::loadArtworkImage(String&& url, ArtworkImagePromise&& promise)
             return;
 
         auto promise = std::exchange(protectedThis->m_artworkImagePromise, { });
-        RefPtr nativeImage = image ? image->nativeImage(ImageDrawDescriptor { MediaSessionArtworkSizing { }.resolve(image->naturalDimensions()), rendition }) : nullptr;
+        RefPtr nativeImage = image ? image->nativeImage(ImageDrawDescriptor { MediaSessionArtworkSizing { }.resolve(image->naturalDimensions(rendition)), rendition }) : nullptr;
         if (!nativeImage) {
             promise->reject(Exception { ExceptionCode::InvalidAccessError, "No image retrieved."_s });
             return;
@@ -9280,7 +9435,7 @@ JSC::JSValue Internals::dumpJSNodeStatistics()
         return obj;
     };
     result->putDirect(vm, JSC::Identifiers::nodesAtom(), makeEntry(totals));
-    for (auto& [key, entry] : stats)
+    for (auto& [key, entry] : borrow(stats))
         result->putDirect(vm, JSC::Identifier::fromString(vm, key), makeEntry(entry));
 
     return result;
@@ -9518,7 +9673,7 @@ bool Internals::isNetworkInterceptionConfiguredForTesting(const String& url)
     if (!document || !document->page())
         return false;
 
-    return document->page()->networkInterception().isConfiguredForURL(URL { url });
+    return document->page()->networkInterception().isConfiguredForURL(URL { url.impl() });
 }
 
 ExceptionOr<void> Internals::lowerAllFrameMemoryMonitorLimits()
@@ -9540,7 +9695,7 @@ void Internals::setTopDocumentURLForQuirks(const String& urlString)
         return;
 
     protect(document->page())->settings().setNeedsSiteSpecificQuirks(true);
-    document->quirks().setTopDocumentURLForTesting(URL { urlString });
+    document->quirks().setTopDocumentURLForTesting(URL { urlString.impl() });
 }
 
 void Internals::setSubframeURLForQuirks(const String& urlString)
@@ -9551,7 +9706,7 @@ void Internals::setSubframeURLForQuirks(const String& urlString)
 
     Ref page = *protect(document->page());
     page->settings().setNeedsSiteSpecificQuirks(true);
-    page->setQuirksSubframeURLForTesting(URL { urlString });
+    page->setQuirksSubframeURLForTesting(URL { urlString.impl() });
 }
 
 void Internals::setTopDocumentHostForQuirks(const String& host)
@@ -9576,7 +9731,16 @@ ExceptionOr<void> Internals::setQuirkTableForTesting(JSDOMGlobalObject& globalOb
     String json = JSC::JSONStringify(&globalObject, table, 0u);
     RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
 
-    auto result = parseQuirkTable(json);
+    RefPtr root = JSON::Value::parseJSON(json);
+    RefPtr rows = root ? root->asArray() : nullptr;
+    if (!rows)
+        return Exception { ExceptionCode::SyntaxError, "the quirk table must be an array of rows"_s };
+
+    StringBuilder lines;
+    for (auto& row : *rows)
+        lines.append(row->toJSONString(), '\n');
+
+    auto result = parseQuirkTable(lines.toString());
     if (!result.errors.isEmpty()) {
         StringBuilder message;
         for (auto& error : borrow(result.errors))
@@ -9634,6 +9798,15 @@ ExceptionOr<Vector<Internals::FrameDamage>> Internals::getFrameDamageHistory() c
     });
 
     return damageDetails;
+}
+
+ExceptionOr<bool> Internals::hasPendingRenderingUpdatesForTesting() const
+{
+    RefPtr document = contextDocument();
+    if (!document || !document->page())
+        return Exception { ExceptionCode::NotSupportedError };
+
+    return document->page()->chrome().client().hasPendingRenderingUpdatesForTesting();
 }
 #endif
 
@@ -9776,6 +9949,31 @@ void Internals::modelSceneGraphAsText(Element& element, const ModelSceneGraphAsT
 
     completionHandler({ });
 }
+
+void Internals::modelLayerTreeAsText(Element& element, unsigned options, DOMPromiseDeferred<IDLDOMString>&& promise)
+{
+    protect(element.document())->updateStyleIfNeeded();
+
+    auto completionHandler = [promise = WTF::move(promise)](String&& layerTree) mutable {
+        if (layerTree.isNull()) {
+            promise.reject(Exception { ExceptionCode::InvalidStateError, "The element has no loaded model"_s });
+            return;
+        }
+        promise.resolve(WTF::move(layerTree));
+    };
+
+#if ENABLE(SPATIAL_PORTAL)
+    CheckedPtr controller = element.spatialPortalController();
+    if (controller) {
+        controller->layerTreeAsTextForTesting(options, WTF::move(completionHandler));
+        return;
+    }
+#else
+    UNUSED_PARAM(options);
+#endif
+
+    completionHandler({ });
+}
 #endif
 
 #if ENABLE(SPATIAL_PORTAL)
@@ -9853,6 +10051,23 @@ String Internals::effectiveEnvironmentMap(Element& element)
 String Internals::volumetricScenePresentationMode(Element& element)
 {
     return ElementVolumetricScene::presentationModeForTesting(element);
+}
+
+void Internals::volumetricSceneAsText(Element& element, DOMPromiseDeferred<IDLDOMString>&& promise)
+{
+    RefPtr page = protect(element.document())->page();
+    if (!page) {
+        promise.reject(Exception { ExceptionCode::InvalidStateError, "The element has no page"_s });
+        return;
+    }
+
+    page->chrome().client().volumetricSceneAsTextForTesting(element, [promise = WTF::move(promise)](String&& sceneDescription) mutable {
+        if (sceneDescription.isNull()) {
+            promise.reject(Exception { ExceptionCode::InvalidStateError, "The element is not presented in a volumetric scene"_s });
+            return;
+        }
+        promise.resolve(WTF::move(sceneDescription));
+    });
 }
 #endif
 

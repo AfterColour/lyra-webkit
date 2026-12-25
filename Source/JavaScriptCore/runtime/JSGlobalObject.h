@@ -42,7 +42,10 @@
 struct OpaqueJSClass;
 struct OpaqueJSClassContextData;
 
+#if JSC_OBJC_API_ENABLED
 OBJC_CLASS JSWrapperMap;
+void invalidateWrapperMap(JSWrapperMap*); // Defined in JSWrapperMap.mm.
+#endif
 
 namespace Inspector {
 class JSGlobalObjectInspectorController;
@@ -579,9 +582,9 @@ public:
     void installObjectPropertyChangeAdaptiveWatchpoint(const ObjectPropertyCondition&, InlineWatchpointSet&);
     void installChainedWatchpoint(InlineWatchpointSet& from, InlineWatchpointSet& to);
 
-    NODELETE inline std::unique_ptr<ObjectAdaptiveStructureWatchpoint>& typedArrayConstructorSpeciesAbsenceWatchpoint(TypedArrayType);
-    NODELETE inline std::unique_ptr<ObjectAdaptiveStructureWatchpoint>& typedArrayPrototypeSymbolIteratorAbsenceWatchpoint(TypedArrayType);
-    NODELETE inline std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>& typedArrayPrototypeConstructorWatchpoint(TypedArrayType);
+    NODELETE inline std::unique_ptr<ObjectAdaptiveStructureWatchpoint>& typedArrayConstructorSpeciesAbsenceWatchpoint(TypedArrayType) LIFETIME_BOUND;
+    NODELETE inline std::unique_ptr<ObjectAdaptiveStructureWatchpoint>& typedArrayPrototypeSymbolIteratorAbsenceWatchpoint(TypedArrayType) LIFETIME_BOUND;
+    NODELETE inline std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>& typedArrayPrototypeConstructorWatchpoint(TypedArrayType) LIFETIME_BOUND;
 
     void addWeakTicket(DeferredWorkTimer::Ticket&);
     void clearWeakTickets();
@@ -622,16 +625,16 @@ public:
     InlineWatchpointSet& arrayToStringWatchpointSet() LIFETIME_BOUND { return m_arrayToStringWatchpointSet; }
     InlineWatchpointSet& arrayNegativeOneWatchpointSet() LIFETIME_BOUND { return m_arrayNegativeOneWatchpointSet; }
     InlineWatchpointSet& arrayIsConcatSpreadableWatchpointSet() LIFETIME_BOUND { return m_arrayIsConcatSpreadableWatchpointSet; }
-    InlineWatchpointSet& numberToStringWatchpointSet()
+    InlineWatchpointSet& numberToStringWatchpointSet() LIFETIME_BOUND
     {
         RELEASE_ASSERT(Options::useJIT());
         return m_numberToStringWatchpointSet;
     }
     InlineWatchpointSet& structureCacheClearedWatchpointSet() LIFETIME_BOUND { return m_structureCacheClearedWatchpointSet; }
-    inline InlineWatchpointSet& arrayBufferSpeciesWatchpointSet(ArrayBufferSharingMode);
+    inline InlineWatchpointSet& arrayBufferSpeciesWatchpointSet(ArrayBufferSharingMode) LIFETIME_BOUND;
 
-    inline InlineWatchpointSet& typedArraySpeciesWatchpointSet(TypedArrayType);
-    inline InlineWatchpointSet& typedArrayIteratorProtocolWatchpointSet(TypedArrayType);
+    inline InlineWatchpointSet& typedArraySpeciesWatchpointSet(TypedArrayType) LIFETIME_BOUND;
+    inline InlineWatchpointSet& typedArrayIteratorProtocolWatchpointSet(TypedArrayType) LIFETIME_BOUND;
     InlineWatchpointSet& typedArrayConstructorSpeciesWatchpointSet() LIFETIME_BOUND { return m_typedArrayConstructorSpeciesWatchpointSet; }
     InlineWatchpointSet& typedArrayPrototypeIteratorProtocolWatchpointSet() LIFETIME_BOUND { return m_typedArrayPrototypeIteratorProtocolWatchpointSet; }
     InlineWatchpointSet& propertyDescriptorFastPathWatchpointSet() LIFETIME_BOUND { return m_propertyDescriptorFastPathWatchpointSet; }
@@ -655,6 +658,7 @@ public:
     bool m_webAssemblyEnabled { true };
     bool m_needsSiteSpecificQuirks { false };
     bool m_canDoASCIIUCADUCETLocaleCompare { false };
+    bool m_reportsAPIExceptionsToConsoleClient { false };
     unsigned m_globalLexicalBindingEpoch { 1 };
     String m_evalDisabledErrorMessage;
     String m_webAssemblyDisabledErrorMessage;
@@ -681,8 +685,8 @@ public:
     WeakGCSetJSCustomGetterFunction m_customGetterFunctionSet;
     WeakGCSetJSCustomSetterFunction m_customSetterFunctionSet;
 
-    WeakGCSetJSCustomGetterFunction& customGetterFunctionSet() { return m_customGetterFunctionSet; }
-    WeakGCSetJSCustomSetterFunction& customSetterFunctionSet() { return m_customSetterFunctionSet; }
+    WeakGCSetJSCustomGetterFunction& customGetterFunctionSet() LIFETIME_BOUND { return m_customGetterFunctionSet; }
+    WeakGCSetJSCustomSetterFunction& customSetterFunctionSet() LIFETIME_BOUND { return m_customSetterFunctionSet; }
 
     const Ref<ImportMap> m_importMap;
 
@@ -718,7 +722,7 @@ public:
     const RuntimeFlags& runtimeFlags() const LIFETIME_BOUND { return m_runtimeFlags; }
 
 #if ENABLE(DFG_JIT)
-    WatchpointSet* getReferencedPropertyWatchpointSet(UniquedStringImpl*);
+    NODELETE WatchpointSet* getReferencedPropertyWatchpointSet(UniquedStringImpl*);
     WatchpointSet& ensureReferencedPropertyWatchpointSet(UniquedStringImpl*);
 #endif
 
@@ -964,6 +968,7 @@ public:
     Structure* customSetterFunctionStructure() const { return m_customSetterFunctionStructure.get(this); }
     Structure* nativeStdFunctionStructure() const { return m_nativeStdFunctionStructure.get(this); }
     Structure* numberObjectStructure() const { return m_numberObjectStructure.get(this); }
+    Structure* numberObjectStructureConcurrently() const { return m_numberObjectStructure.getConcurrently(); }
     Structure* regExpStructure() const { return m_regExpStructure.get(); }
     Structure* generatorStructure() const { return m_generatorStructure.get(); }
     Structure* asyncFunctionGeneratorStructure() const { return m_asyncFunctionGeneratorStructure.get(); }
@@ -1086,7 +1091,7 @@ public:
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
     NODELETE Inspector::JSGlobalObjectInspectorController& inspectorController() const;
-    JSGlobalObjectDebuggable& inspectorDebuggable() { return *m_inspectorDebuggable; }
+    JSGlobalObjectDebuggable& inspectorDebuggable() LIFETIME_BOUND { return *m_inspectorDebuggable; }
 #endif
 
     void bumpGlobalLexicalBindingEpoch(VM&);
@@ -1097,11 +1102,14 @@ public:
     NODELETE JS_EXPORT_PRIVATE void setConsoleClient(WeakPtr<ConsoleClient>&&);
     NODELETE JS_EXPORT_PRIVATE CheckedPtr<ConsoleClient> consoleClient() const;
 
+    bool reportsAPIExceptionsToConsoleClient() const { return m_reportsAPIExceptionsToConsoleClient; }
+    void setReportsAPIExceptionsToConsoleClient(bool reports) { m_reportsAPIExceptionsToConsoleClient = reports; }
+
     void setName(const String&);
     const String& name() const LIFETIME_BOUND { return m_name; }
 
     StructureCache& structureCache() LIFETIME_BOUND { return m_structureCache; }
-    WeakGCMap<SymbolTable*, SymbolTable>& symbolTableCache() { return m_symbolTableCache; }
+    WeakGCMap<SymbolTable*, SymbolTable>& symbolTableCache() LIFETIME_BOUND { return m_symbolTableCache; }
 
     inline void setUnhandledRejectionCallback(VM&, JSObject*);
     JSObject* unhandledRejectionCallback() const LIFETIME_BOUND { return m_unhandledRejectionCallback.get(); }
@@ -1140,10 +1148,10 @@ public:
 
 #undef DEFINE_ACCESSORS_FOR_LAZY_TYPE
 
-    inline LazyClassStructure& lazyTypedArrayStructure(TypedArrayType);
-    inline const LazyClassStructure& lazyTypedArrayStructure(TypedArrayType) const;
-    inline LazyProperty<JSGlobalObject, Structure>& lazyResizableOrGrowableSharedTypedArrayStructure(TypedArrayType);
-    inline const LazyProperty<JSGlobalObject, Structure>& lazyResizableOrGrowableSharedTypedArrayStructure(TypedArrayType) const;
+    inline LazyClassStructure& lazyTypedArrayStructure(TypedArrayType) LIFETIME_BOUND;
+    inline const LazyClassStructure& lazyTypedArrayStructure(TypedArrayType) const LIFETIME_BOUND;
+    inline LazyProperty<JSGlobalObject, Structure>& lazyResizableOrGrowableSharedTypedArrayStructure(TypedArrayType) LIFETIME_BOUND;
+    inline const LazyProperty<JSGlobalObject, Structure>& lazyResizableOrGrowableSharedTypedArrayStructure(TypedArrayType) const LIFETIME_BOUND;
     inline Structure* typedArrayStructure(TypedArrayType, bool isResizableOrGrowableShared) const;
     inline Structure* typedArrayStructureConcurrently(TypedArrayType, bool isResizableOrGrowableShared) const;
     inline bool isOriginalTypedArrayStructure(Structure*, bool isResizableOrGrowableShared);
@@ -1160,13 +1168,13 @@ public:
     inline JSObject* asyncGeneratorPrototypeNextFunction() const;
     inline JSObject* asyncIteratorPrototypeSymbolAsyncIteratorFunction() const;
 
-    WatchpointSet& masqueradesAsUndefinedWatchpointSet() { return m_masqueradesAsUndefinedWatchpointSet.get(); }
-    WatchpointSet& havingABadTimeWatchpointSet() { return m_havingABadTimeWatchpointSet.get(); }
-    WatchpointSet& varInjectionWatchpointSet() { return m_varInjectionWatchpointSet.get(); }
-    WatchpointSet& varReadOnlyWatchpointSet() { return m_varReadOnlyWatchpointSet.get(); }
-    WatchpointSet& regExpRecompiledWatchpointSet() { return m_regExpRecompiledWatchpointSet.get(); }
-    WatchpointSet& regExpLastIndexWritableWatchpointSet() { return m_regExpLastIndexWritableWatchpointSet.get(); }
-    WatchpointSet& arrayBufferDetachWatchpointSet() { return m_arrayBufferDetachWatchpointSet.get(); }
+    WatchpointSet& masqueradesAsUndefinedWatchpointSet() LIFETIME_BOUND { return m_masqueradesAsUndefinedWatchpointSet.get(); }
+    WatchpointSet& havingABadTimeWatchpointSet() LIFETIME_BOUND { return m_havingABadTimeWatchpointSet.get(); }
+    WatchpointSet& varInjectionWatchpointSet() LIFETIME_BOUND { return m_varInjectionWatchpointSet.get(); }
+    WatchpointSet& varReadOnlyWatchpointSet() LIFETIME_BOUND { return m_varReadOnlyWatchpointSet.get(); }
+    WatchpointSet& regExpRecompiledWatchpointSet() LIFETIME_BOUND { return m_regExpRecompiledWatchpointSet.get(); }
+    WatchpointSet& regExpLastIndexWritableWatchpointSet() LIFETIME_BOUND { return m_regExpLastIndexWritableWatchpointSet.get(); }
+    WatchpointSet& arrayBufferDetachWatchpointSet() LIFETIME_BOUND { return m_arrayBufferDetachWatchpointSet.get(); }
 
     bool isHavingABadTime() const
     {
@@ -1283,8 +1291,8 @@ public:
     void installTypedArrayPrototypeIteratorProtocolWatchpoint(JSTypedArrayViewPrototype*);
     void tryInstallPropertyDescriptorFastPathWatchpoint();
 
-    const ImportMap& importMap() const { return m_importMap.get(); }
-    ImportMap& importMap() { return m_importMap.get(); }
+    const ImportMap& importMap() const LIFETIME_BOUND { return m_importMap.get(); }
+    ImportMap& importMap() LIFETIME_BOUND { return m_importMap.get(); }
 
     QueuedTaskResult microtaskRunnability() const { return m_microtaskRunnability; }
     void setMicrotaskRunnability(QueuedTaskResult runnability) { m_microtaskRunnability = runnability; }

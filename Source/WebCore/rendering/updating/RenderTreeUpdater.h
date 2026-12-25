@@ -26,6 +26,8 @@
 #pragma once
 
 #include "RenderTreeBuilder.h"
+#include "RenderTreeDocumentState.h"
+#include "RenderTreePageSettings.h"
 #include "RenderTreePosition.h"
 #include "StyleChange.h"
 #include "StyleTreeResolver.h"
@@ -54,13 +56,18 @@ public:
 
     void commit(std::unique_ptr<Style::Update>);
 
+    static RenderTreeDocumentState documentState(const Document&);
+    static RenderTreePageSettings pageSettings(const Document&);
+
     static void tearDownRenderers(Element&);
+    static void tearDownRenderersForDisplayNoneFrame(Element&);
     static void tearDownRenderersForShadowRootInsertion(Element&);
     static void tearDownRenderersAfterSlotChange(Element& host);
     static void tearDownRenderersAfterSlotReassignment(Element&);
     static void tearDownRenderer(Text&);
 
 private:
+    class Observers;
     class ViewTransition;
 
     void updateRenderTree(ContainerNode& root);
@@ -115,6 +122,8 @@ private:
     static void tearDownLeftoverPaginationRenderersIfNeeded(Element&, RenderTreeBuilder&);
 
     void updateRebuildRoots();
+    void updateNonRenderedElementsRequiringStyle();
+    void updateAnimationsForNewlyRegisteredAnchors();
 
     NODELETE RenderView& renderView();
 

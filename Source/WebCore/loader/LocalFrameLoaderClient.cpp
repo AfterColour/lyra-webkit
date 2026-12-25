@@ -30,7 +30,9 @@
 #include "FrameLoader.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
+#include "PolicyContainer.h"
 #include "ResourceTiming.h"
+#include "SecurityOriginData.h"
 
 namespace WebCore {
 
@@ -54,10 +56,27 @@ void LocalFrameLoaderClient::deref() const
 void LocalFrameLoaderClient::didExceedNetworkUsageThreshold()
 {
 }
+
+void LocalFrameLoaderClient::addNetworkUsageToParentFrameResourceMonitor(size_t)
+{
+}
 #endif
 
 void LocalFrameLoaderClient::applyMonitorUnloadToOwnerFrame(IFrameUnloadReason)
 {
+}
+
+void LocalFrameLoaderClient::documentCommitted(ScriptExecutionContextIdentifier, ScriptExecutionContextIdentifier)
+{
+}
+
+void LocalFrameLoaderClient::documentDestroyed(ScriptExecutionContextIdentifier)
+{
+}
+
+void LocalFrameLoaderClient::networkClientSettingsForTesting(ScriptExecutionContextIdentifier, CompletionHandler<void(std::optional<SecurityOriginData>&&, PolicyContainer&&)>&& completionHandler)
+{
+    completionHandler(std::nullopt, { });
 }
 
 // The three notifications below are entry points for the multi-process BFCache
@@ -79,6 +98,10 @@ void LocalFrameLoaderClient::didTakeBackForwardItemForRestoration(BackForwardIte
 RefPtr<Frame> LocalFrameLoaderClient::provisionalParentFrame() const
 {
     return nullptr;
+}
+
+void LocalFrameLoaderClient::renderFallbackContentInOwnerElementInAnotherProcess()
+{
 }
 
 bool LocalFrameLoaderClient::isProvisionalFrame() const

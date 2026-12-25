@@ -45,6 +45,7 @@
 #include <WebCore/TextIteratorBehavior.h>
 #include <WebCore/VisibleSelection.h>
 #include <WebCore/Widget.h>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/ObjectIdentifier.h>
 #include <wtf/OrderedHashSet.h>
@@ -283,7 +284,7 @@ struct AccessibilitySearchTextCriteria {
 
         StringBuilder allSearchStrings;
         for (unsigned i = 0; i < searchStrings.size(); i++) {
-            allSearchStrings.append(searchStrings[i]);
+            allSearchStrings.append(copy(searchStrings[i]));
             if (i != searchStrings.size() - 1)
                 allSearchStrings.append(", "_s);
         }
@@ -338,6 +339,7 @@ enum class DescendIntoContainers : bool { No, Yes };
 enum class DidTimeout : bool { No, Yes };
 enum class IncludeListMarkerText : bool { No, Yes };
 enum class IncludeImageAltText : bool { No, Yes };
+enum class IncludeARIAHiddenText : bool { No, Yes };
 enum class TrimWhitespace : bool { No, Yes };
 
 struct TextUnderElementMode {
@@ -860,6 +862,12 @@ public:
     virtual bool supportsPosInSet() const = 0;
     virtual int setSize() const = 0;
     virtual int posInSet() const = 0;
+    struct SetPosition {
+        int position { 0 };
+        int size { 0 };
+    };
+    // The position used when the author doesn't specify aria-posinset and aria-setsize.
+    std::optional<SetPosition> implicitSetPosition() const;
 
     // ARIA drag and drop
     virtual bool supportsDropping() const = 0;
@@ -1399,6 +1407,7 @@ public:
     // Fenced components.
     virtual String mathFencedOpenString() const = 0;
     virtual String mathFencedCloseString() const = 0;
+    virtual String mathEncloseNotation() const = 0;
     virtual int mathLineThickness() const = 0;
 
     // Multiscripts components.
@@ -1501,7 +1510,7 @@ private:
     virtual void detachRemoteParts(AccessibilityDetachmentType) = 0;
     virtual void detachPlatformWrapper(AccessibilityDetachmentType) = 0;
 
-    void ariaTreeRows(AXCoreObject::AccessibilityChildrenVector& rows, AXCoreObject::AccessibilityChildrenVector& ancestors);
+    void ariaTreeRows(OrderedHashSet<Ref<AXCoreObject>>& rows, HashSet<Ref<AXCoreObject>>& ancestors);
 
     size_t indexInSiblings(const AccessibilityChildrenVector&) const;
 
@@ -1565,15 +1574,15 @@ void AXCoreObject::traverseDescendantsIncludingIgnored(NOESCAPE const Visitor& v
     ancestors.append({ *this });
 
     while (!ancestors.isEmpty()) {
-        auto& ancestor = ancestors.last();
-        Ref ancestorObject = ancestor.object;
+        Ref ancestorObject = ancestors.last().object;
+        size_t childIndex = ancestors.last().nextChildIndex++;
         const auto& siblings = ancestorObject->childrenIncludingIgnored(/* updateChildrenIfNeeded */ false);
-        if (ancestor.nextChildIndex >= siblings.size()) {
+        if (childIndex >= siblings.size()) {
             ancestors.removeLast();
             continue;
         }
 
-        Ref descendant = siblings[ancestor.nextChildIndex++];
+        Ref descendant = siblings[childIndex];
         AXTraversalResult result = visitor(descendant.get());
         if (result == AXTraversalResult::Stop)
             return;
@@ -1886,7 +1895,7 @@ void enumerateUnignoredDescendants(T& object, bool includeSelf, NOESCAPE const F
     // Children go onto the stack last to first, so that they come off it in document order.
     Vector<Ref<AXCoreObject>> stack;
     const auto& children = object.unignoredChildren();
-    for (const auto& child : children | std::views::reverse)
+    for (const auto& child : borrow(children).get() | std::views::reverse)
         stack.append(child);
 
     unsigned iterationCount = 0;
@@ -1907,7 +1916,7 @@ void enumerateUnignoredDescendants(T& object, bool includeSelf, NOESCAPE const F
 #endif
         lambda(current.get());
         const auto& currentChildren = current->unignoredChildren();
-        for (const auto& child : currentChildren | std::views::reverse)
+        for (const auto& child : borrow(currentChildren).get() | std::views::reverse)
             stack.append(child);
     }
 }

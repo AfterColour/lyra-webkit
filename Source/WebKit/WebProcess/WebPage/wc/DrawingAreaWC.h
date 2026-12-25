@@ -87,6 +87,8 @@ private:
     void graphicsLayerAdded(GraphicsLayerWC&) override;
     void graphicsLayerRemoved(GraphicsLayerWC&) override;
     void commitLayerUpdateInfo(WCLayerUpdateInfo&&) override;
+    bool mayPaintTileAhead() override;
+    void scrollingHitTestPropertiesChanged(GraphicsLayerWC&) override;
     RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor) override;
 
     bool isCompositingMode();
@@ -119,6 +121,8 @@ private:
     bool m_hasDeferredRenderingUpdate { false };
     bool m_inUpdateRendering { false };
     bool m_waitDidUpdate { false };
+    unsigned m_tilesPaintedAhead { 0 };         // Lyra: in this frame
+    bool m_hasTilesToPaintAhead { false };      // Lyra: there were more
     bool m_updateRenderingPosted { false };   // Windows: an update posted to the run loop
     MonotonicTime m_lastRenderingUpdateStart;   // Windows: for the ~60 fps cap (power saving)
     bool m_pacedUpdatePending { false };        // Windows: a capped frame waits on the pacing timer
@@ -148,6 +152,7 @@ private:
     // moves straight to the GPU process once the layer tree host exists there.
     WebCore::ScrollingLayerSinkWC* scrollingLayerSink();
     void takeScrollingLayerUpdates(WCUpdateInfo&);
+    void updateScrollingHitTestLayers(const WCUpdateInfo&);
     void updateScrollingLayerSender();
     RefPtr<WebCore::ScrollingLayerSinkWC> m_scrollingLayerSink;
 #endif

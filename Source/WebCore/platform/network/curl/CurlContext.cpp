@@ -172,7 +172,7 @@ CurlStreamScheduler& CurlContext::streamScheduler()
 void CurlContext::clearAlternativeServicesStorageFile()
 {
     if (!m_alternativeServicesStorageFile.isEmpty())
-        FileSystem::deleteFile(m_alternativeServicesStorageFile);
+        FileSystem::deleteFile(m_alternativeServicesStorageFile.impl());
 }
 
 // CurlShareHandle --------------------------------------------
@@ -346,8 +346,8 @@ void CurlHandle::enableSSL()
 #if OS(WINDOWS)
     curl_easy_setopt(m_handle, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
     // A sandboxed network process cannot read the Windows store, so the UI process hands over its roots as PEM.
-    if (auto data = std::get_if<CertificateInfo::Certificate>(&sslHandle.getCACertInfo()))
-        setCACertBlob(const_cast<uint8_t*>(data->span().data()), data->size());
+    auto data = sslHandle.caCertData();
+    setCACertBlob(const_cast<uint8_t*>(data.data()), data.size());
 #else
     if (auto* path = std::get_if<String>(&sslHandle.getCACertInfo()))
         setCACertPath(makeUTF8CString(*path));
@@ -395,7 +395,7 @@ void CurlHandle::enableShareHandle()
 
 void CurlHandle::setURL(const URL& url, LocalhostAlias localhostAlias)
 {
-    m_url = url.isolatedCopy();
+    m_url = url;
 
     URL curlUrl = url;
 

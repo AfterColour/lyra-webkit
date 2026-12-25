@@ -285,8 +285,8 @@ void LOLJIT::privateCompileMainPass()
 
         std::optional<JITSizeStatistics::Marker> sizeMarker;
         if (Options::dumpBaselineJITSizeStatistics()) [[unlikely]] {
-            String id = makeString("Baseline_fast_"_s, opcodeNames[opcodeID]);
-            sizeMarker = m_vm->jitSizeStatistics->markStart(id, *this);
+            RefPtr<StringImpl> id = makeString("Baseline_fast_"_s, opcodeNames[opcodeID]).releaseImpl();
+            sizeMarker = m_vm->jitSizeStatistics->markStart(WTF::move(id), *this);
         }
 
         if (m_compilation) [[unlikely]] {
@@ -612,8 +612,8 @@ void LOLJIT::privateCompileSlowCases()
 
         std::optional<JITSizeStatistics::Marker> sizeMarker;
         if (Options::dumpBaselineJITSizeStatistics()) [[unlikely]] {
-            String id = makeString("Baseline_slow_"_s, opcodeNames[opcodeID]);
-            sizeMarker = m_vm->jitSizeStatistics->markStart(id, *this);
+            RefPtr<StringImpl> id = makeString("Baseline_slow_"_s, opcodeNames[opcodeID]).releaseImpl();
+            sizeMarker = m_vm->jitSizeStatistics->markStart(WTF::move(id), *this);
         }
 
         // FIXME: Does this do anything? we usually link in the emitSlow path.
@@ -935,7 +935,7 @@ void LOLJIT::emitLoadCharacterString(RegisterID src, RegisterID dst, JumpList& f
     failures.append(branch32(NotEqual, MacroAssembler::Address(dst, StringImpl::lengthMemoryOffset()), TrustedImm32(1)));
 
     // FIXME: We could deduplicate the String's data load if we had an extra scratch but we'd have find one for all our callers, which for emitCompareImpl likely entails teaching the allocator about constants.
-    auto is16Bit = branchTest32(Zero, Address(dst, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
+    auto is16Bit = branchTest64(Zero, Address(dst, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     loadPtr(MacroAssembler::Address(dst, StringImpl::dataOffset()), dst);
     load8(MacroAssembler::Address(dst, 0), dst);
     auto done = jump();
@@ -1898,7 +1898,7 @@ void LOLJIT::emit_op_typeof_is_undefined(const JSInstruction* currentInstruction
     Jump notMasqueradesAsUndefined = jump();
 
     isMasqueradesAsUndefined.link(this);
-    emitLoadStructure(vm(), operandGPR, s_scratch);
+    emitLoadStructure(operandGPR, s_scratch);
     // We don't need operandGPR anymore so it's ok to use dstGPR even if it is operandGPR.
     loadGlobalObject(dstGPR);
     loadPtr(Address(s_scratch, Structure::realmOffset()), s_scratch);
@@ -1976,7 +1976,7 @@ void LOLJIT::emit_op_is_number(const JSInstruction* currentInstruction)
     auto [ operandGPR ] = allocations.uses;
     auto [ dstGPR ] = allocations.defs;
 
-    test64(NonZero, operandGPR, numberTagRegister, dstGPR);
+    testIsNumber(operandGPR, dstGPR);
 
     boxBoolean(dstGPR, dstGPR);
 
@@ -2026,7 +2026,7 @@ void LOLJIT::emit_op_has_structure_with_flags(const JSInstruction* currentInstru
     auto [ dstGPR ] = allocations.defs;
     unsigned flags = bytecode.m_flags;
 
-    emitLoadStructure(vm(), operandGPR, s_scratch);
+    emitLoadStructure(operandGPR, s_scratch);
     test32(NonZero, Address(s_scratch, Structure::bitFieldOffset()), TrustedImm32(flags), dstGPR);
     boxBoolean(dstGPR, dstGPR);
 
@@ -2046,7 +2046,7 @@ void LOLJIT::emit_op_get_prototype_of(const JSInstruction* currentInstruction)
 
     GPRReg resultGPR = dstGPR == valueGPR ? s_scratch : dstGPR;
 
-    emitLoadPrototype(vm(), valueGPR, resultGPR, slowCases);
+    emitLoadPrototype(valueGPR, resultGPR, slowCases);
     addSlowCase(slowCases);
 
     move(resultGPR, dstGPR);
@@ -2209,7 +2209,7 @@ void LOLJIT::emit_op_jeq_null(const JSInstruction* currentInstruction)
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
     Jump isNotMasqueradesAsUndefined = branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
-    emitLoadStructure(vm(), valueGPR, s_scratch);
+    emitLoadStructure(valueGPR, s_scratch);
     loadGlobalObject(regT0);
     addJump(branchPtr(Equal, Address(s_scratch, Structure::realmOffset()), regT0), target);
     Jump masqueradesGlobalObjectIsForeign = jump();
@@ -2236,7 +2236,7 @@ void LOLJIT::emit_op_jneq_null(const JSInstruction* currentInstruction)
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
     addJump(branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)), target);
-    emitLoadStructure(vm(), valueGPR, s_scratch);
+    emitLoadStructure(valueGPR, s_scratch);
     loadGlobalObject(regT0);
     addJump(branchPtr(NotEqual, Address(s_scratch, Structure::realmOffset()), regT0), target);
     Jump wasNotImmediate = jump();
@@ -2398,7 +2398,7 @@ void LOLJIT::emit_op_switch_char(const JSInstruction* currentInstruction)
     auto isRope = branchIfRopeStringImpl(regT4);
     addJump(branch32(NotEqual, Address(regT4, StringImpl::lengthMemoryOffset()), TrustedImm32(1)), defaultOffset);
     loadPtr(Address(regT4, StringImpl::dataOffset()), regT5);
-    auto is8Bit = branchTest32(NonZero, Address(regT4, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
+    auto is8Bit = branchTest64(NonZero, Address(regT4, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     load16(Address(regT5), regT5);
     auto loaded = jump();
     is8Bit.link(this);

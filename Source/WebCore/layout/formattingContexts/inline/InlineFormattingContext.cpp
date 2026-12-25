@@ -414,7 +414,7 @@ void InlineFormattingContext::layoutFloatContentOnly(const ConstraintsForInlineC
     auto floatingContext = this->floatingContext();
     auto& placedFloats = layoutState().placedFloats();
 
-    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState->securityOrigin() }.build({ });
+    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState->securityOrigin(), m_globalLayoutState->shouldNotForceLineBreakAtLineSeparator() }.build({ });
 
     for (auto& inlineItem : inlineContentCache.inlineItems().content()) {
         if (inlineItem.isFloat()) {
@@ -647,10 +647,8 @@ void InlineFormattingContext::initializeInlineLayoutState(const LayoutState& glo
 }
 
 #if ASSERT_ENABLED
-static inline bool isOkToAccessBoxGeometry(const Box& layoutBox, const ElementBox& rootBlockContainer, std::optional<InlineFormattingContext::EscapeReason> escapeReason)
+static inline bool isOkToAccessBoxGeometry(const Box& layoutBox, const ElementBox& rootBlockContainer)
 {
-    if (escapeReason == InlineFormattingContext::EscapeReason::InkOverflowNeedsInitialContiningBlockForStrokeWidth && is<InitialContainingBlock>(layoutBox))
-        return true;
     // This is the non-escape case of accessing a box's geometry information within the same formatting context when computing static position for out-of-flow boxes.
     if (layoutBox.isOutOfFlowPositioned())
         return true;
@@ -666,15 +664,15 @@ static inline bool isOkToAccessBoxGeometry(const Box& layoutBox, const ElementBo
 };
 #endif
 
-const BoxGeometry& InlineFormattingContext::geometryForBox(const Box& layoutBox, std::optional<EscapeReason> escapeReason) const
+const BoxGeometry& InlineFormattingContext::geometryForBox(const Box& layoutBox) const
 {
-    ASSERT_UNUSED(escapeReason, isOkToAccessBoxGeometry(layoutBox, root(), escapeReason));
+    ASSERT(isOkToAccessBoxGeometry(layoutBox, root()));
     return m_globalLayoutState->geometryForBox(layoutBox);
 }
 
 BoxGeometry& InlineFormattingContext::geometryForBox(const Box& layoutBox)
 {
-    ASSERT(isOkToAccessBoxGeometry(layoutBox, root(), { }));
+    ASSERT(isOkToAccessBoxGeometry(layoutBox, root()));
     return m_globalLayoutState->ensureGeometryForBox(layoutBox);
 }
 
@@ -705,7 +703,7 @@ void InlineFormattingContext::rebuildInlineItemListIfNeeded(InlineDamage* lineDa
         // Unsupported damage. Need to run full build/layout.
         return { };
     };
-    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState->securityOrigin() }.build(startPositionForInlineItemsBuilding());
+    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState->securityOrigin(), m_globalLayoutState->shouldNotForceLineBreakAtLineSeparator() }.build(startPositionForInlineItemsBuilding());
     if (lineDamage)
         lineDamage->setInlineItemListClean();
     inlineContentCache.clearMaximumIntrinsicWidthLineContent();

@@ -424,6 +424,8 @@ void DrawingAreaWC::updateRendering()
     if (m_inUpdateRendering)
         return;
     SetForScope change(m_inUpdateRendering, true);
+    m_tilesPaintedAhead = 0;
+    m_hasTilesToPaintAhead = false;
 
     ASSERT(!m_waitDidUpdate);
     m_waitDidUpdate = true;
@@ -490,6 +492,7 @@ void DrawingAreaWC::sendUpdateAC()
         rootLayer.layer->flushCompositingStateForThisLayerOnly();
 #if ENABLE(SCROLLING_THREAD)
         takeScrollingLayerUpdates(m_updateInfo);
+        updateScrollingHitTestLayers(m_updateInfo);
         if (RefPtr frameView = isMainFrame ? m_webPage->localMainFrameView() : nullptr) {
             auto color = frameView->documentBackgroundColor();
             if (!color.isVisible())
@@ -588,6 +591,39 @@ void DrawingAreaWC::takeScrollingLayerUpdates(WCUpdateInfo& updateInfo)
     updateInfo.scrollingLayers = WTF::map(mainThreadUpdates.updates, [](auto& update) {
         return WCScrollingLayerUpdate { update.layerID, update.point, update.isBoundsOrigin };
     });
+}
+
+// What the scene gets, for finding the scroller under the mouse on the scrolling thread.
+void DrawingAreaWC::updateScrollingHitTestLayers(const WCUpdateInfo& updateInfo)
+{
+    RefPtr sink = scrollingLayerSink();
+    if (!sink)
+        return;
+    auto& hitTestLayers = sink->hitTestLayers();
+    for (auto& update : updateInfo.changedLayers) {
+        static constexpr OptionSet<WCLayerChange> geometry { WCLayerChange::MaskLayer, WCLayerChange::Position, WCLayerChange::AnchorPoint,
+            WCLayerChange::Size, WCLayerChange::BoundsOrigin, WCLayerChange::MasksToBounds, WCLayerChange::Transform };
+        if (update.changes.containsAny(geometry)) {
+            hitTestLayers.update(update.id, [&](auto& layer) {
+                if (update.changes & WCLayerChange::MaskLayer)
+                    layer.mask = update.maskLayer;
+                if (update.changes & WCLayerChange::Position && layer.scrollingSequence <= updateInfo.scrollingSequence)
+                    layer.position = update.position;
+                if (update.changes & WCLayerChange::BoundsOrigin && layer.scrollingSequence <= updateInfo.scrollingSequence)
+                    layer.boundsOrigin = update.boundsOrigin;
+                if (update.changes & WCLayerChange::AnchorPoint)
+                    layer.anchorPoint = update.anchorPoint;
+                if (update.changes & WCLayerChange::Size)
+                    layer.size = update.size;
+                if (update.changes & WCLayerChange::MasksToBounds)
+                    layer.masksToBounds = update.masksToBounds;
+                if (update.changes & WCLayerChange::Transform)
+                    layer.transform = update.transform;
+            });
+        }
+        if (update.changes & WCLayerChange::Children)
+            hitTestLayers.setChildren(update.id, update.children);
+    }
 }
 
 void DrawingAreaWC::updateScrollingLayerSender()
@@ -738,12 +774,43 @@ void DrawingAreaWC::graphicsLayerAdded(GraphicsLayerWC& layer)
 void DrawingAreaWC::graphicsLayerRemoved(GraphicsLayerWC& layer)
 {
     m_liveGraphicsLayers.remove(&layer);
+#if ENABLE(SCROLLING_THREAD)
+    if (m_scrollingLayerSink)
+        m_scrollingLayerSink->hitTestLayers().remove(*layer.primaryLayerID());
+#endif
     m_updateInfo.removedLayers.append(*layer.primaryLayerID());
 }
 
 void DrawingAreaWC::commitLayerUpdateInfo(WCLayerUpdateInfo&& info)
 {
     m_updateInfo.changedLayers.append(WTF::move(info));
+}
+
+// Lyra: four tiles of 512 px a frame keep ahead of any scroll at 60 frames a second and more, and
+// cost a fraction of a millisecond.
+bool DrawingAreaWC::mayPaintTileAhead()
+{
+    static constexpr unsigned maximumTilesPaintedAheadPerFrame = 4;
+    if (m_tilesPaintedAhead >= maximumTilesPaintedAheadPerFrame) {
+        m_hasTilesToPaintAhead = true;
+        return false;
+    }
+    ++m_tilesPaintedAhead;
+    return true;
+}
+
+void DrawingAreaWC::scrollingHitTestPropertiesChanged(GraphicsLayerWC& layer)
+{
+#if ENABLE(SCROLLING_THREAD)
+    if (RefPtr sink = scrollingLayerSink()) {
+        sink->hitTestLayers().update(*layer.primaryLayerID(), [&](auto& hitTestLayer) {
+            hitTestLayer.eventRegion = layer.eventRegion();
+            hitTestLayer.scrollingNodeID = layer.scrollingNodeID();
+        });
+    }
+#else
+    UNUSED_PARAM(layer);
+#endif
 }
 
 // MyBrowser: page tiles painted with Skia on the GPU in the GPU process (see WCTileTextureRegistry).
@@ -850,7 +917,7 @@ void DrawingAreaWC::displayDidRefresh(MonotonicTime)
         else
             m_forceRepaintCompletionHandler();
     }
-    if (m_hasDeferredRenderingUpdate) {
+    if (m_hasDeferredRenderingUpdate || std::exchange(m_hasTilesToPaintAhead, false)) {
         m_hasDeferredRenderingUpdate = false;
         triggerRenderingUpdate();
     }

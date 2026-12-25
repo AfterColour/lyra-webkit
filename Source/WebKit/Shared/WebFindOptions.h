@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/FindOptions.h>
 
 namespace WebKit {
@@ -50,11 +51,16 @@ enum class FindDecorationStyle : uint8_t {
     Highlighted,
 };
 
+enum class FindOverlayOwnerType : uint8_t {
+    FindController = 1 << 0,
+    WebFoundTextRangeController = 1 << 1,
+};
+
 inline bool willFindAllMatches(OptionSet<FindOptions> options)
 {
     return options.containsAny({ FindOptions::ShowOverlay, FindOptions::ShowHighlight, FindOptions::DetermineMatchIndex });
 }
 
-NODELETE WebCore::FindOptions core(OptionSet<FindOptions>);
+NODELETE WEBKIT_SHARED_EXPORT WebCore::FindOptions core(OptionSet<FindOptions>);
 
 } // namespace WebKit

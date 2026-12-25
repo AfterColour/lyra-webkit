@@ -177,7 +177,7 @@ void ScrollingTreeFrameScrollingNodeWC::repositionRelatedLayers()
     delegate().updateVisibleLengths();
 }
 
-// MARK: Overflow scrolling (stays on the main thread in this port; kept for completeness)
+// MARK: Overflow scrolling
 
 Ref<ScrollingTreeOverflowScrollingNode> ScrollingTreeOverflowScrollingNodeWC::create(ScrollingTree& scrollingTree, ScrollingNodeID nodeID)
 {

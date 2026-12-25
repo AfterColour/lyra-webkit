@@ -477,7 +477,7 @@ private:
         Locker lock { m_lock };
         PROMISE_LOG(resolveSite, " resolving ", *this);
         if constexpr (WithCrossThreadCopy || WithAutomaticCrossThreadCopy)
-            settleImpl(crossThreadCopy(std::forward<ResolveValueType_>(resolveValue)), lock);
+            settleImpl(crossThreadCopyIfNeeded(std::forward<ResolveValueType_>(resolveValue)), lock);
         else
             settleImpl(std::forward<ResolveValueType_>(resolveValue), lock);
     }
@@ -497,7 +497,7 @@ private:
         Locker lock { m_lock };
         PROMISE_LOG(rejectSite, " rejecting ", *this);
         if constexpr (WithCrossThreadCopy || WithAutomaticCrossThreadCopy)
-            settleImpl(std::unexpected<RejectValueT>(crossThreadCopy(std::forward<RejectValueType_>(rejectValue))), lock);
+            settleImpl(std::unexpected<RejectValueT>(crossThreadCopyIfNeeded(std::forward<RejectValueType_>(rejectValue))), lock);
         else
             settleImpl(std::unexpected<RejectValueT>(std::forward<RejectValueType_>(rejectValue)), lock);
     }
@@ -516,7 +516,7 @@ private:
         Locker lock { m_lock };
         PROMISE_LOG(site, " settling ", *this);
         if constexpr (WithCrossThreadCopy || WithAutomaticCrossThreadCopy)
-            settleImpl(crossThreadCopy(std::forward<SettleValueType>(result)), lock);
+            settleImpl(crossThreadCopyIfNeeded(std::forward<SettleValueType>(result)), lock);
         else
             settleImpl(std::forward<SettleValueType>(result), lock);
     }
@@ -691,7 +691,7 @@ public:
         auto producer = adoptRef(new AllSettledPromiseProducer(promises.size()));
         auto promise = producer->promise();
         for (size_t i = 0; i < promises.size(); ++i) {
-            promises[i]->whenSettled([producer, i] (ResultParam result) {
+            protect(promises[i])->whenSettled([producer, i](ResultParam result) {
                 producer->settle(i, maybeMove(result));
             });
         }
@@ -853,8 +853,9 @@ private:
         CallBackType m_settleFunction;
     };
 
-    void maybeSettle(Ref<ThenCallbackBase>&& thenCallback, const Logger::LogSiteIdentifier& callSite)
+    void maybeSettle(Ref<ThenCallbackBase>&& thenCallbackMoveIn, const Logger::LogSiteIdentifier& callSite)
     {
+        Ref thenCallback = WTF::move(thenCallbackMoveIn);
         Locker lock { m_lock };
         ASSERT(!IsExclusive || !m_haveRequest, "Using an exclusive promise in a non-exclusive fashion");
         m_haveRequest = true;
@@ -895,7 +896,7 @@ private:
         // Allow calling ->then()/whenSettled() again for more promise chaining or ->track() to
         // end chaining and track the request for future disconnection.
         // Defined -> operator for consistency in calling pattern.
-        ThenCommand* operator->() { return this; }
+        ThenCommand* operator->() LIFETIME_BOUND { return this; }
 
         operator RefPtr<PromiseType>()
         {
@@ -1609,17 +1610,17 @@ auto invokeAsync(SerialFunctionDispatcher& targetQueue, Function&& function, con
 
 template<typename ResolveValueT, typename RejectValueT, unsigned options>
 struct LogArgument<NativePromise<ResolveValueT, RejectValueT, options>> {
-    static String toString(const NativePromise<ResolveValueT, RejectValueT, options>& p)
+    static RefPtr<StringImpl> toString(const NativePromise<ResolveValueT, RejectValueT, options>& p)
     {
-        return makeString("NativePromise"_s, LogArgument<const void*>::toString(&p), '<', LogArgument<Logger::LogSiteIdentifier>::toString(p.logSiteIdentifier()), '>');
+        return makeString("NativePromise"_s, LogArgument<const void*>::toString(&p), '<', LogArgument<Logger::LogSiteIdentifier>::toString(p.logSiteIdentifier()), '>').releaseImpl();
     }
 };
 
 template<>
 struct LogArgument<GenericPromise> {
-    static String toString(const GenericPromise& p)
+    static RefPtr<StringImpl> toString(const GenericPromise& p)
     {
-        return makeString("GenericPromise"_s, LogArgument<const void*>::toString(&p), '<', LogArgument<Logger::LogSiteIdentifier>::toString(p.logSiteIdentifier()), '>');
+        return makeString("GenericPromise"_s, LogArgument<const void*>::toString(&p), '<', LogArgument<Logger::LogSiteIdentifier>::toString(p.logSiteIdentifier()), '>').releaseImpl();
     }
 };
 

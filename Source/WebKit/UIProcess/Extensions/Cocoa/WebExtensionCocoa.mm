@@ -78,7 +78,7 @@ WebExtension::WebExtension(NSBundle *appExtensionBundle, NSURL *resourceURL, Ref
 
     if (m_resourceBaseURL.isValid()) {
         BOOL isDirectory;
-        if (![NSFileManager.defaultManager fileExistsAtPath:m_resourceBaseURL.fileSystemPath().createNSString().get() isDirectory:&isDirectory]) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:createNSString(m_resourceBaseURL.fileSystemPath()).get() isDirectory:&isDirectory]) {
             outError = createError(Error::Unknown);
             return;
         }
@@ -228,7 +228,7 @@ std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForP
 
     if (allowInlineResourceURLs == AllowInlineResourceURLs::Yes) {
         if ([cocoaPath hasPrefix:@"data:"]) {
-            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
+            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path.impl() }))
                 return API::Data::create(decodedURL.value().data);
 
             ASSERT([cocoaPath isEqualToString:@"data:"]);

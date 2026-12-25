@@ -26,7 +26,6 @@
 #include "config.h"
 #include "NetworkLoadMetrics.h"
 
-#include <wtf/CrossThreadCopier.h>
 #include <wtf/NeverDestroyed.h>
 
 namespace WebCore {
@@ -138,67 +137,19 @@ const NetworkLoadMetrics& NetworkLoadMetrics::emptyMetrics()
     return metrics.get();
 }
 
-Ref<AdditionalNetworkLoadMetricsForWebInspector> AdditionalNetworkLoadMetricsForWebInspector::isolatedCopy()
+Ref<AdditionalNetworkLoadMetricsForWebInspector> AdditionalNetworkLoadMetricsForWebInspector::copy() const
 {
     auto copy = AdditionalNetworkLoadMetricsForWebInspector::create();
     copy->priority = priority;
-    copy->remoteAddress = remoteAddress.isolatedCopy();
-    copy->connectionIdentifier = connectionIdentifier.isolatedCopy();
-    copy->tlsProtocol = tlsProtocol.isolatedCopy();
-    copy->tlsCipher = tlsCipher.isolatedCopy();
-    copy->requestHeaders = requestHeaders.isolatedCopy();
+    copy->remoteAddress = remoteAddress;
+    copy->connectionIdentifier = connectionIdentifier;
+    copy->tlsProtocol = tlsProtocol;
+    copy->tlsCipher = tlsCipher;
+    copy->requestHeaders = requestHeaders;
     copy->requestHeaderBytesSent = requestHeaderBytesSent;
     copy->responseHeaderBytesReceived = responseHeaderBytesReceived;
     copy->requestBodyBytesSent = requestBodyBytesSent;
     copy->isProxyConnection = isProxyConnection;
-    return copy;
-}
-
-NetworkLoadMetrics NetworkLoadMetrics::isolatedCopy() const
-{
-    NetworkLoadMetrics copy;
-
-    copy.redirectStart = redirectStart.isolatedCopy();
-    copy.fetchStart = fetchStart.isolatedCopy();
-    copy.domainLookupStart = domainLookupStart.isolatedCopy();
-    copy.domainLookupEnd = domainLookupEnd.isolatedCopy();
-    copy.connectStart = connectStart.isolatedCopy();
-    copy.secureConnectionStart = secureConnectionStart.isolatedCopy();
-    copy.connectEnd = connectEnd.isolatedCopy();
-    copy.requestStart = requestStart.isolatedCopy();
-    copy.responseStart = responseStart.isolatedCopy();
-    copy.responseEnd = responseEnd.isolatedCopy();
-    copy.workerStart = workerStart.isolatedCopy();
-    copy.firstInterimResponseStart = firstInterimResponseStart.isolatedCopy();
-
-    copy.protocol = protocol.isolatedCopy();
-
-    copy.redirectCount = redirectCount;
-
-    copy.complete = complete;
-    copy.cellular = cellular;
-    copy.expensive = expensive;
-    copy.constrained = constrained;
-    copy.multipath = multipath;
-    copy.isReusedConnection = isReusedConnection;
-    copy.failsTAOCheck = failsTAOCheck;
-    copy.hasCrossOriginRedirect = hasCrossOriginRedirect;
-    copy.fromPrefetch = fromPrefetch;
-    copy.fromCache = fromCache;
-
-    copy.privacyStance = privacyStance;
-
-    copy.responseBodyBytesReceived = responseBodyBytesReceived;
-    copy.responseBodyDecodedSize = responseBodyDecodedSize;
-
-    copy.workerRouterEvaluationStart = workerRouterEvaluationStart.isolatedCopy();
-    copy.workerCacheLookupStart = workerCacheLookupStart.isolatedCopy();
-    copy.workerMatchedRouterSource = crossThreadCopy(workerMatchedRouterSource);
-    copy.workerFinalRouterSource = crossThreadCopy(workerFinalRouterSource);
-
-    if (RefPtr metrics = additionalNetworkLoadMetricsForWebInspector)
-        copy.additionalNetworkLoadMetricsForWebInspector = metrics->isolatedCopy();
-
     return copy;
 }
 

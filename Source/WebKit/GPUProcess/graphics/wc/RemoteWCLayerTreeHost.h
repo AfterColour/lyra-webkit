@@ -57,6 +57,8 @@ public:
     // Lyra: layers moved by the scrolling thread of the web process.
     void updateScrollingLayers(uint64_t sequence, Vector<WCScrollingLayerUpdate>&&);
 
+    void presentWindowAgain(uint64_t nativeWindow);
+
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
@@ -69,9 +71,10 @@ private:
     IPC::Connection* messageSenderConnection() const override;
     uint64_t messageSenderDestinationID() const override;
 
-    WeakPtr<GPUConnectionToWebProcess> m_connectionToWebProcess;
+    ThreadSafeWeakPtr<GPUConnectionToWebProcess> m_connectionToWebProcess;
     WebCore::ProcessIdentifier m_webProcessIdentifier;
     WCLayerTreeHostIdentifier m_identifier;
+    const uint64_t m_nativeWindow;
     RefPtr<WCSharedSceneContextHolder::Holder> m_sharedSceneContextHolder;
     std::unique_ptr<WCScene> m_scene;
 };

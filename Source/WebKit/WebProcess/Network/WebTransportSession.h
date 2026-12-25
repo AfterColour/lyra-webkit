@@ -46,7 +46,7 @@ struct ClientOrigin;
 struct WebTransportConnectionInfo;
 struct WebTransportOptions;
 struct WebTransportStreamIdentifierType;
-using WebTransportStreamIdentifier = ObjectIdentifier<WebTransportStreamIdentifierType>;
+using WebTransportStreamIdentifier = AtomicObjectIdentifier<WebTransportStreamIdentifierType>;
 using WebTransportSendPromise = NativePromise<std::optional<Exception>, void>;
 using WebTransportSessionErrorCode = uint32_t;
 using WebTransportStreamErrorCode = uint64_t;
@@ -75,6 +75,7 @@ public:
     void streamSendError(WebCore::WebTransportStreamIdentifier, uint64_t);
     void didFail(std::optional<uint32_t>&&, String&&);
     void didDrain();
+    void didUpdateMaxDatagramSize(uint32_t);
 
     WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 

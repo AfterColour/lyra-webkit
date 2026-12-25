@@ -88,6 +88,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useDFGJIT, jitEnabledByDefault(), Normal, "allows the DFG JIT to be used if true"_s) \
     v(Bool, useRegExpJIT, jitEnabledByDefault(), Normal, "allows the RegExp JIT to be used if true"_s) \
     v(Bool, useDOMJIT, jitEnabledByDefault(), Normal, "allows the DOMJIT to be used if true"_s) \
+    v(Bool, useCSSJIT, jitEnabledByDefault(), Normal, "allows the CSS selector JIT to be used if true"_s) \
     \
     v(Bool, reportMustSucceedExecutableAllocations, false, Normal, nullptr) \
     \
@@ -249,6 +250,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, dumpSizeClasses, false, Normal, nullptr) \
     v(Bool, stealEmptyBlocksFromOtherAllocators, true, Normal, nullptr) \
     v(Unsigned, weakBlockPoolDivisor, 16, Normal, "MarkedBlocks per empty WeakBlock the Heap keeps pooled for reuse. 0 pools nothing.") \
+    v(Unsigned, parallelArrayBufferSweepThreshold, 8192, Normal, "how many ArrayBuffers a collection must sweep before the marking helpers share the sweep"_s) \
     v(Bool, eagerlyUpdateTopCallFrame, false, Normal, nullptr) \
     v(Bool, dumpZappedCellCrashData, false, Normal, nullptr) \
     \
@@ -545,6 +547,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, maxB3WasmGCEpochSnapshotEntries, 1024 * 1024, Normal, "blocks times version counters above which B3 reduceStrength gives all wasm-GC struct fields one shared counter rather than one each"_s) \
     v(Bool, useB3SpecializeSelect, true, Normal, "turn Selects consumed by a nearby Check into control flow in B3"_s) \
     v(Bool, useAirOptimizePairedLoadStore, true, Normal, nullptr) \
+    v(Bool, useAirTailCallCodeGenerator, true, Normal, nullptr) \
     \
     v(Bool, useDollarVM, false, Restricted, "installs the $vm debugging tool in global objects"_s) \
     v(OptionString, functionOverrides, nullptr, Restricted, "file with debugging overrides for function bodies"_s) \
@@ -670,11 +673,14 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useWasmFaultSignalHandler, true, Normal, nullptr) \
     v(Bool, dumpUnlinkedDFGValidation, false, Normal, nullptr) \
     v(Bool, dumpWasmOpcodeStatistics, false, Normal, nullptr) \
+    v(Bool, useWasmParserReleaseDispatch, false, Normal, "In assertion-enabled builds, parse wasm functions with the release opcode dispatch, skipping the per-opcode hooks that exist only to run assertions."_s) \
     v(Bool, dumpWasmWarnings, false, Normal, nullptr) \
     v(Bool, useRecursiveJSONParse, true, Normal, nullptr) \
     v(Bool, useBackgroundPrefaultForLargeBuffers, true, Normal, "have a helper thread fault in large buffers that are written from start to end, such as JSON.stringify results, while they are written; off in mini mode"_s) \
     v(Unsigned, thresholdForStringReplaceCache, 0x1000, Normal, nullptr) \
     v(Bool, useWasmIPInt, ipintEnabledByDefault(), Normal, "Use the in-place interpereter for WASM instead of LLInt."_s) \
+    v(Bool, useWasmIPIntLazyParsing, true, Normal, "IPInt should lazily generate metadata on first call to a function. This defers function-body validation until first call for Module/compile/instantiate while WebAssembly.validate() stays eager."_s) \
+    v(Bool, acceptEagerWasmValidationOption, false, Normal, "Enable the non-standard `eagerValidate: true` field in WebAssembly compile/instantiate/Module options bags, which forces eager validation."_s) \
     v(Bool, useWasmIPIntPrologueOSR, true, Normal, "Allow IPInt to tier up during function prologues"_s) \
     v(Bool, useWasmIPIntLoopOSR, true, Normal, "Allow IPInt to tier up during loop iterations"_s) \
     v(Bool, useWasmIPIntEpilogueOSR, true, Normal, "Allow IPInt to tier up during function epilogues"_s) \

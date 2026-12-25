@@ -132,6 +132,7 @@ private:
     void getWebCenterBundlesDirectoryForTesting(CompletionHandler<void(String&&)>&&);
     void setBuiltInNotificationsEnabledForTesting(bool enabled, CompletionHandler<void()>&&);
     void getBuiltInNotificationsEnabledForTesting(CompletionHandler<void(bool)>&&);
+    void activateLatestWebCenterNotificationForTesting(const String& centerIdentifier, unsigned activationCount, CompletionHandler<void(unsigned)>&&);
     void setProtocolVersionForTesting(unsigned, CompletionHandler<void()>&&);
 
     void getPendingNotificationClicks(CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
@@ -141,7 +142,7 @@ private:
     String m_hostAppCodeSigningIdentifier;
     bool m_hostAppHasPushInjectEntitlement { false };
     String m_pushPartitionString;
-    Markable<WTF::UUID> m_dataStoreIdentifier;
+    const Markable<WTF::UUID> m_dataStoreIdentifier;
     bool m_declarativeWebPushEnabled { false };
     bool m_builtInNotificationsEnabled { false };
     HashSet<WebCore::SecurityOriginData> m_inspectedServiceWorkerOrigins;

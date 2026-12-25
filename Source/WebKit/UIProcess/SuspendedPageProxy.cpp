@@ -49,7 +49,6 @@
 #include <wtf/DebugUtilities.h>
 #include <wtf/HexNumber.h>
 #include <wtf/TZoneMallocInlines.h>
-#include <wtf/URL.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextStream.h>
 
@@ -124,7 +123,6 @@ static const MessageNameSet& messageNamesToIgnoreWhileSuspended()
         messageNames.add(IPC::MessageName::WebPageProxy_DidStartProgress);
         messageNames.add(IPC::MessageName::WebPageProxy_DidStartProvisionalLoadForFrame);
         messageNames.add(IPC::MessageName::WebPageProxy_EditorStateChanged);
-        messageNames.add(IPC::MessageName::WebPageProxy_PageExtendedBackgroundColorDidChange);
         messageNames.add(IPC::MessageName::WebPageProxy_SetRenderTreeSize);
         messageNames.add(IPC::MessageName::WebPageProxy_SetNetworkRequestsInProgress);
         return messageNames;
@@ -171,7 +169,7 @@ void SuspendedPageProxy::sendWithAsyncReply(M&& message, C&& completionHandler)
     m_process->sendWithAsyncReply(std::forward<M>(message), std::forward<C>(completionHandler), m_webPageID);
 }
 
-void SuspendedPageProxy::startSuspension(std::optional<BackForwardFrameItemIdentifier> mainFrameItemID)
+void SuspendedPageProxy::startSuspension(std::optional<BackForwardFrameItemIdentifier> mainFrameItemID, const HashSet<Ref<WebProcessProxy>>& subframeProcesses)
 {
     ASSERT(m_suspensionState == SuspensionState::BeforeStart);
     ASSERT(!m_browsingContextGroup->hasMultiplePages());
@@ -179,10 +177,9 @@ void SuspendedPageProxy::startSuspension(std::optional<BackForwardFrameItemIdent
     m_process->addSuspendedPageProxy(*this);
     m_suspensionState = SuspensionState::Suspending;
 
-    if (mainFrameItemID) {
-        m_suspendedFrameItemID = *mainFrameItemID;
-        suspendSubframeProcesses(*mainFrameItemID);
-    } else
+    if (mainFrameItemID)
+        suspendSubframeProcesses(*mainFrameItemID, subframeProcesses);
+    else
         m_allSubframesSuspended = true;
 
     m_messageReceiverRegistration.startReceivingMessages(m_process, m_webPageID, *this, *this);
@@ -213,32 +210,39 @@ SuspendedPageProxy::~SuspendedPageProxy()
             handler(nullptr);
         });
     }
-    teardown();
-}
 
-void SuspendedPageProxy::teardown()
-{
     allSuspendedPages().remove(*this);
 
-    if (RefPtr page = m_page.get()) {
-        if (hasSuspensionStarted() && m_suspendedFrameItemID) {
-            m_browsingContextGroup->forEachRemotePage(*page, [suspendedPage = Ref { *this }](auto& remotePage) {
-                Ref process = remotePage.siteIsolatedProcess();
-                // Mirror the suspendSubframeProcesses() filter: only processes that received addSuspendedPageProxy() need the matching remove.
-                if (!suspendedPage->hasSubframeInProcess(process->coreProcessIdentifier()))
-                    return;
-                process->removeSuspendedPageProxy(suspendedPage);
-            });
-        }
-        if (m_suspensionState != SuspensionState::Resumed)
-            m_browsingContextGroup->closeRemotePagesForPage(*page);
+    m_suspensionTimeoutTimer.stop();
+#if USE(RUNNINGBOARD)
+    m_suspensionActivity = nullptr;
+#endif
+    m_messageReceiverRegistration.stopReceivingMessages();
+
+    // Hold shutdown-preventing scopes until WeakHashSet removals finish and weak pointers to `this`
+    // are revoked, so process shutdown cannot cancel a pending async reply and resurrect `this`.
+    Vector<WebProcessProxy::ShutdownPreventingScopeCounter::Token> shutdownScopes;
+    const auto suspendedSubframeProcesses = std::exchange(m_suspendedSubframeProcesses, { });
+    for (Ref process : suspendedSubframeProcesses) {
+        shutdownScopes.append(process->shutdownPreventingScope());
+        process->removeSuspendedPageProxy(*this);
     }
+
+    if (RefPtr page = m_page; page && m_suspensionState != SuspensionState::Resumed)
+        m_browsingContextGroup->closeRemotePagesForPage(*page);
 
     if (m_suspensionState != SuspensionState::Resumed)
         close();
 
-    if (hasSuspensionStarted())
+    if (hasSuspensionStarted()) {
+        shutdownScopes.append(m_process->shutdownPreventingScope());
         m_process->removeSuspendedPageProxy(*this);
+    }
+
+    // WeakPtrFactory lives in the IPC::MessageReceiver base class, so it outlives data members.
+    // Revoke weak pointers before ~m_mainFrame can shut down m_process and cancel pending replies,
+    // which would otherwise resolve weakThis and call into already-destroyed members.
+    weakPtrFactory().revokeAll();
 }
 
 void SuspendedPageProxy::didDestroyNavigation(WebCore::NavigationIdentifier navigationID)
@@ -273,43 +277,13 @@ void SuspendedPageProxy::waitUntilReadyToUnsuspend(CompletionHandler<void(Suspen
     }
 }
 
-void SuspendedPageProxy::unsuspend(WebCore::BackForwardFrameItemIdentifier mainFrameItemID)
+void SuspendedPageProxy::unsuspend()
 {
     ASSERT(m_suspensionState == SuspensionState::Suspended);
 
     m_suspensionState = SuspensionState::Resumed;
     sendWithAsyncReply(Messages::WebPage::SetIsSuspended(false), [](std::optional<bool> didSuspend) {
         ASSERT(!didSuspend.has_value());
-    });
-
-    RefPtr page = m_page.get();
-    if (!page)
-        return;
-
-    // Notify each subframe process to restore from BFCache.
-    // Each process finds its own local frames and restores their cached pages.
-    auto aggregator = MainRunLoopSuccessCallbackAggregator::create([weakPage = m_page](bool success) {
-        if (success)
-            return;
-        RefPtr page = weakPage.get();
-        if (!page)
-            return;
-        RELEASE_LOG_ERROR(ProcessSwapping, "SuspendedPageProxy::unsuspend: subframe restoration failed, reloading page");
-        page->reload(WebCore::ReloadOption::ExpiredOnly);
-    });
-
-    // The cross-site navigation left each iframe process's top-document URL stale, so the restore would
-    // resolve the first party for cookies to the wrong site and terminate the iframe. Send the authoritative
-    // URL+origin from the committed main frame (origin not derived from the URL, so sandbox/opaque cases survive).
-    Ref mainFrameOrigin = m_mainFrame->securityOrigin();
-    std::optional<std::pair<URL, WebCore::SecurityOriginData>> mainFrameURLAndOrigin { { m_mainFrame->url(), mainFrameOrigin->data() } };
-
-    m_browsingContextGroup->forEachRemotePage(*page, [suspendedPage = Ref { *this }, &aggregator, mainFrameItemID, mainFrameURLAndOrigin = WTF::move(mainFrameURLAndOrigin)](auto& remotePage) {
-        Ref process = remotePage.siteIsolatedProcess();
-        if (!suspendedPage->hasSubframeInProcess(process->coreProcessIdentifier()))
-            return;
-        RELEASE_LOG(ProcessSwapping, "%p - SuspendedPageProxy::unsuspend: Sending RestoreWithFrameItem to pid %i", &suspendedPage, process->processID());
-        process->sendWithAsyncReply(Messages::WebPage::RestoreWithFrameItem(mainFrameItemID, mainFrameURLAndOrigin), aggregator->chain(), remotePage.identifierInSiteIsolatedProcess());
     });
 }
 
@@ -332,6 +306,9 @@ void SuspendedPageProxy::didProcessRequestToSuspend(SuspensionState newSuspensio
     RELEASE_LOG(ProcessSwapping, "%p - SuspendedPageProxy::didProcessRequestToSuspend() success? %d", this, newSuspensionState == SuspensionState::Suspended);
 
     ASSERT(newSuspensionState == SuspensionState::Suspended || newSuspensionState == SuspensionState::FailedToSuspend);
+#if CHECK_REF_COUNTED_LIFECYCLE
+    RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!refCountDebugger().deletionHasBegun());
+#endif
 
     if (m_suspensionState != SuspensionState::Suspending)
         return;
@@ -361,10 +338,10 @@ void SuspendedPageProxy::suspensionTimedOut()
         return;
 
     RELEASE_LOG_ERROR(ProcessSwapping, "%p - SuspendedPageProxy::suspensionTimedOut() destroying the suspended page because it failed to suspend in time", this);
-    protect(backForwardCache())->removeEntry(*this); // Will destroy |this|.
+    protect(backForwardCache())->removeEntry(*this); // Will destroy `this`.
 }
 
-void SuspendedPageProxy::suspendSubframeProcesses(BackForwardFrameItemIdentifier mainFrameItemID)
+void SuspendedPageProxy::suspendSubframeProcesses(BackForwardFrameItemIdentifier mainFrameItemID, const HashSet<Ref<WebProcessProxy>>& subframeProcesses)
 {
     ASSERT(!m_allSubframesSuspended);
     ASSERT(!m_readyToUnsuspendHandler);
@@ -380,7 +357,7 @@ void SuspendedPageProxy::suspendSubframeProcesses(BackForwardFrameItemIdentifier
     // Its destructor fires the callback when all chain() handlers have been
     // called (or destroyed). On failure, we remove the WebBackForwardCache
     // entry, which is the sole owner of this SuspendedPageProxy — dropping
-    // it triggers our destructor -> teardown() -> process cleanup.
+    // it triggers our destructor -> process cleanup.
     auto aggregator = MainRunLoopSuccessCallbackAggregator::create([weakThis = WeakPtr { *this }](bool success) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis || protectedThis->m_suspensionState != SuspensionState::Suspending)
@@ -390,7 +367,7 @@ void SuspendedPageProxy::suspendSubframeProcesses(BackForwardFrameItemIdentifier
             RELEASE_LOG_ERROR(ProcessSwapping, "%p - SuspendedPageProxy::suspendSubframeProcesses: failed, invalidating cache entry", protectedThis.get());
             // removeEntry drops the WebBackForwardCache's Ref to this
             // SuspendedPageProxy. If no other Ref exists, this triggers
-            // destruction -> teardown() -> subframe process cleanup.
+            // destruction -> subframe process cleanup.
             protect(protectedThis->backForwardCache())->removeEntry(*protectedThis);
             return;
         }
@@ -398,35 +375,17 @@ void SuspendedPageProxy::suspendSubframeProcesses(BackForwardFrameItemIdentifier
         protectedThis->maybeCompleteSuspension();
     });
 
-    m_browsingContextGroup->forEachRemotePage(*page, [suspendedPage = Ref { *this }, &aggregator, mainFrameItemID](auto& remotePage) {
+    m_browsingContextGroup->forEachRemotePage(*page, [suspendedPage = Ref { *this }, &aggregator, mainFrameItemID, &subframeProcesses](auto& remotePage) {
         Ref process = remotePage.siteIsolatedProcess();
-        if (!suspendedPage->hasSubframeInProcess(process->coreProcessIdentifier()))
+        if (process.ptr() == suspendedPage->m_process.ptr() || !subframeProcesses.contains(process))
             return;
-        process->addSuspendedPageProxy(suspendedPage);
+        if (suspendedPage->m_suspendedSubframeProcesses.add(process.get()).isNewEntry)
+            process->addSuspendedPageProxy(suspendedPage);
 
         RELEASE_LOG(ProcessSwapping, "%p - SuspendedPageProxy::suspendSubframeProcesses: Sending SuspendWithFrameItem to pid %i", &suspendedPage, process->processID());
 
         process->sendWithAsyncReply(Messages::WebPage::SuspendWithFrameItem(mainFrameItemID), aggregator->chain(), remotePage.identifierInSiteIsolatedProcess());
     });
-}
-
-bool SuspendedPageProxy::hasSubframeInProcess(WebCore::ProcessIdentifier processIdentifier) const
-{
-    // FIXME: Add WebFrameProxy::forEachDescendant() to avoid manual traverseNext() loops.
-    for (RefPtr frame = m_mainFrame->traverseNext().frame; frame; frame = frame->traverseNext().frame) {
-        if (protect(frame->process())->coreProcessIdentifier() == processIdentifier)
-            return true;
-    }
-    return false;
-}
-
-HashSet<Ref<WebProcessProxy>> SuspendedPageProxy::iframeProcesses() const
-{
-    // FIXME: Add WebFrameProxy::forEachDescendant() to avoid manual traverseNext() loops.
-    HashSet<Ref<WebProcessProxy>> processes;
-    for (RefPtr frame = m_mainFrame->traverseNext().frame; frame; frame = frame->traverseNext().frame)
-        processes.add(Ref { frame->process() });
-    return processes;
 }
 
 void SuspendedPageProxy::maybeCompleteSuspension()
@@ -460,7 +419,7 @@ void SuspendedPageProxy::didReceiveMessage(IPC::Connection& connection, IPC::Dec
 
 #if !LOG_DISABLED
     if (!messageNamesToIgnoreWhileSuspended().contains(decoder.messageName()))
-        LOG(ProcessSwapping, "SuspendedPageProxy received unexpected WebPageProxy message '%s'", description(decoder.messageName()).characters());
+        LOG(ProcessSwapping, "SuspendedPageProxy received unexpected WebPageProxy message '%s'", description(decoder.messageName()));
 #endif
 }
 

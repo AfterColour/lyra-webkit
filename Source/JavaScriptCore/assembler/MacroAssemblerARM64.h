@@ -2299,10 +2299,7 @@ public:
     
     void load8(const void* address, RegisterID dest)
     {
-        moveToCachedReg(TrustedImmPtr(address), cachedMemoryTempRegister());
-        m_assembler.ldrb(dest, memoryTempRegister, ARM64Registers::zr);
-        if (dest == memoryTempRegister)
-            cachedMemoryTempRegister().invalidate();
+        load<8>(address, dest);
     }
 
     void load8(RegisterID src, PostIndex simm, RegisterID dest)
@@ -2832,8 +2829,7 @@ public:
 
     void store8(RegisterID src, const void* address)
     {
-        move(TrustedImmPtr(address), getCachedMemoryTempRegisterIDAndInvalidate());
-        m_assembler.strb(src, memoryTempRegister, 0);
+        store<8>(src, address);
     }
 
     void store8(RegisterID src, Address address)
@@ -4594,9 +4590,21 @@ public:
         m_assembler.csel<64>(dest, src, dest, ARM64Condition(cond));
     }
 
+    void moveConditionallyTest64(ResultCondition cond, RegisterID testReg, TrustedImm64 mask, RegisterID src, RegisterID dest)
+    {
+        test64(testReg, mask);
+        m_assembler.csel<64>(dest, src, dest, ARM64Condition(cond));
+    }
+
     void moveConditionallyTest64(ResultCondition cond, RegisterID left, RegisterID right, RegisterID thenCase, RegisterID elseCase, RegisterID dest)
     {
         m_assembler.tst<64>(left, right);
+        m_assembler.csel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
+    }
+
+    void moveConditionallyTest64(ResultCondition cond, RegisterID left, TrustedImm64 right, RegisterID thenCase, RegisterID elseCase, RegisterID dest)
+    {
+        test64(left, right);
         m_assembler.csel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
     }
 
@@ -4673,6 +4681,12 @@ public:
     void moveDoubleConditionallyTest64(ResultCondition cond, RegisterID left, RegisterID right, FPRegisterID thenCase, FPRegisterID elseCase, FPRegisterID dest)
     {
         m_assembler.tst<64>(left, right);
+        m_assembler.fcsel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
+    }
+
+    void moveDoubleConditionallyTest64(ResultCondition cond, RegisterID left, TrustedImm64 right, FPRegisterID thenCase, FPRegisterID elseCase, FPRegisterID dest)
+    {
+        test64(left, right);
         m_assembler.fcsel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
     }
 
@@ -5002,9 +5016,24 @@ public:
 
     Jump branchTest32(ResultCondition cond, AbsoluteAddress address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        move(TrustedImmPtr(address.m_ptr), getCachedMemoryTempRegisterIDAndInvalidate());
-        load32(Address(memoryTempRegister), memoryTempRegister);
+        load32(address.m_ptr, memoryTempRegister);
         return branchTest32(cond, memoryTempRegister, mask);
+    }
+
+    void test64(RegisterID reg, TrustedImm64 mask)
+    {
+        if (mask.m_value == -1)
+            m_assembler.tst<64>(reg, reg);
+        else {
+            LogicalImmediate logicalImm = LogicalImmediate::create64(mask.m_value);
+            if (logicalImm.isValid())
+                m_assembler.tst<64>(reg, logicalImm);
+            else {
+                ASSERT(reg != dataTempRegister);
+                move(mask, getCachedDataTempRegisterIDAndInvalidate());
+                m_assembler.tst<64>(reg, dataTempRegister);
+            }
+        }
     }
 
     Jump branchTest64(ResultCondition cond, RegisterID reg, RegisterID mask)
@@ -5068,6 +5097,12 @@ public:
     }
 
     Jump branchTest64(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
+    {
+        load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branchTest64(cond, memoryTempRegister, mask);
+    }
+
+    Jump branchTest64(ResultCondition cond, Address address, TrustedImm64 mask)
     {
         load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
         return branchTest64(cond, memoryTempRegister, mask);
@@ -5819,6 +5854,12 @@ public:
             signExtend32ToPtr(mask, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.tst<64>(src, dataTempRegister);
         }
+        m_assembler.cset<32>(dest, ARM64Condition(cond));
+    }
+
+    void test64(ResultCondition cond, RegisterID src, TrustedImm64 mask, RegisterID dest)
+    {
+        test64(src, mask);
         m_assembler.cset<32>(dest, ARM64Condition(cond));
     }
 
@@ -7710,12 +7751,12 @@ protected:
         RELEASE_ASSERT(m_allowScratchRegister);
         return cachedMemoryTempRegister().registerIDInvalidate();
     }
-    ALWAYS_INLINE CachedTempRegister& dataMemoryTempRegister()
+    ALWAYS_INLINE CachedTempRegister& dataMemoryTempRegister() LIFETIME_BOUND
     {
         RELEASE_ASSERT(m_allowScratchRegister);
         return m_dataMemoryTempRegister;
     }
-    ALWAYS_INLINE CachedTempRegister& cachedMemoryTempRegister()
+    ALWAYS_INLINE CachedTempRegister& cachedMemoryTempRegister() LIFETIME_BOUND
     {
         RELEASE_ASSERT(m_allowScratchRegister);
         return m_cachedMemoryTempRegister;
@@ -7865,6 +7906,27 @@ protected:
         }
     }
 
+    // Returns the low halfword of the address when the access can carry it as its immediate and the remaining base takes one instruction fewer to materialize.
+    template<int datasize>
+    static unsigned absoluteAddressFoldableOffset(intptr_t address)
+    {
+        unsigned offset = address & maskHalfWord0;
+        if (!offset || !Assembler::canEncodePImmOffset<datasize>(offset))
+            return 0;
+        if (LogicalImmediate::create64(static_cast<uint64_t>(address)).isValid())
+            return 0;
+        // moveInternal only drops the cleared halfword when it builds the value with movz.
+        int zeroOrNegateVote = 0;
+        for (int i = 1; i < 4; ++i) {
+            uint16_t halfword = getHalfword(address, i);
+            if (!halfword)
+                zeroOrNegateVote++;
+            else if (halfword == 0xffff)
+                zeroOrNegateVote--;
+        }
+        return zeroOrNegateVote >= 0 ? offset : 0;
+    }
+
     template<int datasize>
     ALWAYS_INLINE void load(const void* address, RegisterID dest)
     {
@@ -7892,23 +7954,20 @@ protected:
                 m_assembler.movk<64>(memoryTempRegister, addressAsInt & maskHalfWord0, 0);
                 if (dest != memoryTempRegister)
                     cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
-                if constexpr (datasize == 16)
-                    m_assembler.ldrh(dest, memoryTempRegister, ARM64Registers::zr);
-                else
-                    m_assembler.ldr<datasize>(dest, memoryTempRegister, ARM64Registers::zr);
+                loadUnsignedImmediate<datasize>(dest, memoryTempRegister, 0);
                 return;
             }
         }
 
-        move(TrustedImmPtr(address), memoryTempRegister);
+        intptr_t addressAsInt = reinterpret_cast<intptr_t>(address);
+        unsigned offset = absoluteAddressFoldableOffset<datasize>(addressAsInt);
+        intptr_t base = addressAsInt - offset;
+        move(TrustedImmPtr(reinterpret_cast<void*>(base)), memoryTempRegister);
         if (dest == memoryTempRegister)
             cachedMemoryTempRegister().invalidate();
         else
-            cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
-        if constexpr (datasize == 16)
-            m_assembler.ldrh(dest, memoryTempRegister, ARM64Registers::zr);
-        else
-            m_assembler.ldr<datasize>(dest, memoryTempRegister, ARM64Registers::zr);
+            cachedMemoryTempRegister().setValue(base);
+        loadUnsignedImmediate<datasize>(dest, memoryTempRegister, offset);
     }
 
     template<int datasize>
@@ -7935,20 +7994,17 @@ protected:
             if ((addressAsInt & (~maskHalfWord0)) == (currentRegisterContents & (~maskHalfWord0))) {
                 m_assembler.movk<64>(memoryTempRegister, addressAsInt & maskHalfWord0, 0);
                 cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
-                if constexpr (datasize == 16)
-                    m_assembler.strh(src, memoryTempRegister, ARM64Registers::zr);
-                else
-                    m_assembler.str<datasize>(src, memoryTempRegister, ARM64Registers::zr);
+                storeUnsignedImmediate<datasize>(src, memoryTempRegister, 0);
                 return;
             }
         }
 
-        move(TrustedImmPtr(address), memoryTempRegister);
-        cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
-        if constexpr (datasize == 16)
-            m_assembler.strh(src, memoryTempRegister, ARM64Registers::zr);
-        else
-            m_assembler.str<datasize>(src, memoryTempRegister, ARM64Registers::zr);
+        intptr_t addressAsInt = reinterpret_cast<intptr_t>(address);
+        unsigned offset = absoluteAddressFoldableOffset<datasize>(addressAsInt);
+        intptr_t base = addressAsInt - offset;
+        move(TrustedImmPtr(reinterpret_cast<void*>(base)), memoryTempRegister);
+        cachedMemoryTempRegister().setValue(base);
+        storeUnsignedImmediate<datasize>(src, memoryTempRegister, offset);
     }
 
     template <int dataSize>

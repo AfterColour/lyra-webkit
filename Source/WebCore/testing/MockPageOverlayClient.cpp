@@ -65,9 +65,9 @@ void MockPageOverlayClient::uninstallAllOverlays()
 {
     while (!m_overlays.isEmpty()) {
         RefPtr mockOverlay = m_overlays.takeAny();
-        PageOverlayController* overlayController = mockOverlay->overlay()->controller();
-        ASSERT(overlayController);
-        overlayController->uninstallPageOverlay(*mockOverlay->overlay(), PageOverlay::FadeMode::DoNotFade);
+        // The overlay has no controller when its page was closed, for instance a popup.
+        if (PageOverlayController* overlayController = mockOverlay->overlay()->controller())
+            overlayController->uninstallPageOverlay(*mockOverlay->overlay(), PageOverlay::FadeMode::DoNotFade);
     }
 }
 
@@ -130,6 +130,14 @@ bool MockPageOverlayClient::mouseEvent(PageOverlay& overlay, const PlatformMouse
             if (RefPtr document = localMainFrame->document())
                 document->addConsoleMessage(MessageSource::Other, MessageLevel::Debug, makeString("MockPageOverlayClient::mouseEvent location ("_s, flooredIntPoint(event.position()).x(), ", "_s, flooredIntPoint(event.position()).y(), ')'));
         }
+    }
+
+    if (event.type() != PlatformEvent::Type::MousePressed)
+        return false;
+
+    for (auto& mockOverlay : m_overlays) {
+        if (mockOverlay->overlay() == &overlay)
+            return mockOverlay->handlesMousePresses();
     }
     return false;
 }

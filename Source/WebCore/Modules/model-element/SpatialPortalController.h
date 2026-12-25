@@ -52,6 +52,7 @@
 namespace WebCore {
 
 class Color;
+class Document;
 class Element;
 class EnvironmentMapLoader;
 class Event;
@@ -96,6 +97,8 @@ public:
     ~SpatialPortalController();
 
     void prepareForRemoval();
+    void prepareForDocumentSuspension();
+    void resumeFromDocumentSuspension();
 
     void unregisterChildModel(HTMLModelElement&);
     void registerChildModel(HTMLModelElement&);
@@ -117,8 +120,13 @@ public:
     static bool isNodeInSpatialPortal(const Node&);
     void sizeMayHaveChanged();
 
+    // Creates or clears the controllers of the element and of its descendants with `spatial: portal`, after the element's
+    // `spatial` changed or it got a renderer.
+    static void spatialStyleDidChange(Element&);
+
     void updatePortalTransform(const RenderBox&);
     void updatePortalTransform();
+    void updatePortalTransformAndAction(const RenderBox&);
     const std::optional<TransformationMatrix>& resolvedPortalTransform() const LIFETIME_BOUND { return m_resolvedPortalTransform; }
 
     void setPortalAction(PortalActionKind);
@@ -145,6 +153,7 @@ public:
 
 #if ENABLE(MODEL_PROCESS)
     WEBCORE_EXPORT void sceneGraphAsTextForTesting(std::optional<NodeIdentifier> rootNode, const ModelSceneGraphAsTextOptions&, CompletionHandler<void(String&&)>&&);
+    WEBCORE_EXPORT void layerTreeAsTextForTesting(uint64_t options, CompletionHandler<void(String&&)>&&);
 #endif
 
 #if ENABLE(MODEL_ELEMENT_STAGE_MODE_INTERACTION)
@@ -196,6 +205,7 @@ private:
     void modelDidUnload(ModelPlayer&);
     void modelDidUpdate(ModelPlayer&);
     void modelDidUpdatePortalTransform(ModelPlayer&, const TransformationMatrix&);
+    void modelDidUpdateAnchoredPortalChildTransforms(ModelPlayer&);
     void logWarning(ModelPlayer&, const String&);
     RefPtr<GraphicsLayer> portalGraphicsLayer() const;
     void viewportIntersectionChanged(bool isIntersecting);
@@ -231,7 +241,12 @@ private:
     void pushPromotedChildrenToPlayer();
     bool refreshPromotedChildTransforms();
     void updateSelectionOcclusionState();
+    std::optional<Vector<PortalHostedLayerSelection>> computeHostedLayerSelections() const;
     void notifySelectionProjectionChanged();
+    void applyHostedContentOrbit(TransformationMatrix&) const;
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    void updatePortalInteractionLayers();
+#endif
     Vector<NodeIdentifier> promotedChildRoots() const;
 
 #if ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
@@ -248,6 +263,7 @@ private:
 #endif
 
     const WeakPtr<Element, WeakPtrImplWithEventTargetData> m_portalElement;
+    WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;
 
     HashMap<NodeIdentifier, HostedModel> m_hostedModels;
     Vector<PortalPromotedChild> m_promotedChildren;
@@ -269,6 +285,7 @@ private:
     std::optional<LayoutSize> m_lastPushedContentSize;
     std::optional<NodeIdentifier> m_selectedPromotedChild;
     std::optional<TransformationMatrix> m_resolvedPortalTransform;
+    std::optional<FloatPoint> m_savedPortalOrbitRotation;
     UsedPortalTransform m_portalTransform;
     PortalActionKind m_portalAction { PortalActionKind::None };
 #if ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
@@ -285,6 +302,8 @@ private:
     bool m_anchorUpdateScheduled { false };
     bool m_handlesGesture { false };
     bool m_isIntersectingViewport { false };
+    bool m_isSuspended { false };
+    bool m_isBeingDestroyed { false };
 };
 
 } // namespace WebCore

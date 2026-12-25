@@ -216,6 +216,13 @@ if (DATADETECTORSCORE_FRAMEWORK)
     list(APPEND WebCore_LIBRARIES ${DATADETECTORSCORE_FRAMEWORK})
 endif ()
 
+find_library(URLFORMATTING_FRAMEWORK URLFormatting HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
+if (URLFORMATTING_FRAMEWORK)
+    # Only Objective-C category methods are used, so keep the framework despite -dead_strip_dylibs.
+    get_filename_component(_url_formatting_frameworks_dir "${URLFORMATTING_FRAMEWORK}" DIRECTORY)
+    list(APPEND WebCore_EXTRA_LINK_OPTIONS "-F${_url_formatting_frameworks_dir}" "LINKER:-needed_framework,URLFormatting")
+endif ()
+
 set(_libwebrtc_fwd "${CMAKE_BINARY_DIR}/libwebrtc-forwarding")
 file(MAKE_DIRECTORY "${_libwebrtc_fwd}/libwebrtc")
 foreach (_h opus_defines.h opus_types.h)
@@ -236,6 +243,12 @@ unset(_libwebrtc_fwd)
 unset(_h)
 
 list(APPEND WebCore_PRIVATE_DEFINITIONS WEBRTC_WEBKIT_BUILD)
+
+list(APPEND WebCore_PRIVATE_DEFINITIONS
+    WEBCORE_VERSION_MAJOR=${WEBKIT_MAC_VERSION_MAJOR}
+    WEBCORE_VERSION_MINOR=${WEBKIT_MAC_VERSION_MINOR}
+    WEBCORE_VERSION_TINY=${WEBKIT_MAC_VERSION_TINY}
+)
 
 list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${CMAKE_SOURCE_DIR}/Source/WebCore/accessibility/cocoa"
@@ -271,7 +284,6 @@ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/platform/gamepad/cocoa"
     "${WEBCORE_DIR}/platform/graphics/angle"
     "${WEBCORE_DIR}/platform/graphics/avfoundation"
-    "${WEBCORE_DIR}/platform/graphics/avfoundation/cf"
     "${WEBCORE_DIR}/platform/graphics/avfoundation/objc"
     "${WEBCORE_DIR}/platform/graphics/ca"
     "${WEBCORE_DIR}/platform/graphics/ca/cocoa"
@@ -335,11 +347,6 @@ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WebCore_PRIVATE_FRAMEWORK_HEADERS_DIR}"
 )
 
-list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES
-    "${CMAKE_OSX_SYSROOT}/usr/include/libxslt"
-    "${CMAKE_OSX_SYSROOT}/usr/include/libxml2"
-)
-
 list(APPEND WebCore_SOURCES
     Modules/geolocation/cocoa/GeolocationPositionDataCocoa.mm
 
@@ -366,13 +373,14 @@ list(APPEND WebCore_SOURCES
 
     loader/cocoa/PrivateClickMeasurementCocoa.mm
 
-    loader/images/pdf/PDFDocumentImage.cpp
+    loader/images/pdf/PDFDocumentImage.mm
 
     page/ViewportConfiguration.cpp
 
     platform/CPUMonitor.cpp
     platform/DictationCaretAnimator.cpp
     platform/LocalizedStrings.cpp
+    platform/LocalizedStringsBase.cpp
     platform/OpacityCaretAnimator.cpp
     platform/ScrollableArea.cpp
 
@@ -398,6 +406,7 @@ list(APPEND WebCore_SOURCES
     platform/cocoa/LocalizedStringsCocoa.mm
     platform/cocoa/LoggingCocoa.mm
     platform/cocoa/MIMETypeRegistryCocoa.mm
+    platform/cocoa/MediaPlayerSoftLink.mm
     platform/cocoa/MediaRemoteSoftLink.mm
     platform/cocoa/NetworkExtensionContentFilter.mm
     platform/cocoa/ParentalControlsContentFilter.mm
@@ -525,13 +534,13 @@ list(APPEND WebCore_SOURCES
     platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm
     platform/graphics/cocoa/WebProcessGraphicsContextGLCocoa.mm
 
-    platform/graphics/coretext/ComplexTextControllerCoreText.mm
-    platform/graphics/coretext/FontCascadeCoreText.cpp
     platform/graphics/coretext/FontCoreText.cpp
     platform/graphics/coretext/FontCustomPlatformDataCoreText.cpp
     platform/graphics/coretext/FontPlatformDataCoreText.cpp
     platform/graphics/coretext/GlyphPageCoreText.cpp
     platform/graphics/coretext/SimpleFontDataCoreText.cpp
+    platform/graphics/coretext/TextMatrixCoreText.cpp
+    platform/graphics/coretext/TextShaperCoreText.mm
 
     platform/graphics/cv/CVUtilities.mm
     platform/graphics/cv/ImageRotationSessionVT.mm
@@ -604,8 +613,6 @@ list(APPEND WebCore_SOURCES
     editing/mac/EditorMac.mm
     editing/mac/TextUndoInsertionMarkupMac.mm
 
-    loader/images/pdf/mac/PDFDocumentImageMac.mm
-
     page/mac/EventHandlerMac.mm
     page/mac/ServicesOverlayController.mm
     page/mac/WheelEventDeltaFilterMac.mm
@@ -643,7 +650,6 @@ list(APPEND WebCore_SOURCES
     platform/mac/UserActivityMac.mm
     platform/mac/ValidationBubbleMac.mm
     platform/mac/WebCoreFullScreenPlaceholderView.mm
-    platform/mac/WebCoreFullScreenWarningView.mm
     platform/mac/WebCoreFullScreenWindow.mm
     platform/mac/WidgetMac.mm
 
@@ -984,6 +990,7 @@ list(REMOVE_ITEM WebCore_PRIVATE_FRAMEWORK_HEADERS
     layout/integration/LayoutIntegrationBoxGeometryUpdater.h
     layout/integration/LayoutIntegrationBoxTreeUpdater.h
 
+    layout/integration/grid/LayoutIntegrationGridContent.h
     layout/integration/grid/LayoutIntegrationGridLayout.h
 
     layout/integration/inline/LayoutIntegrationInlineContentBuilder.h
@@ -1049,7 +1056,6 @@ list(REMOVE_ITEM WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     platform/mediastream/AudioTrackPrivateMediaStream.h
     platform/mediastream/RTCIceConnectionState.h
-    platform/mediastream/RTCPeerConnectionHandlerClient.h
     platform/mediastream/VideoTrackPrivateMediaStream.h
 
     platform/mock/mediasource/MockMediaSourcePrivate.h
@@ -1118,6 +1124,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/applepay/ApplePayPaymentTokenContext.h
     Modules/applepay/ApplePayRecurringPaymentDateUnit.h
     Modules/applepay/ApplePayRecurringPaymentRequest.h
+    Modules/applepay/ApplePayReferenceRequest.h
     Modules/applepay/ApplePaySetupConfiguration.h
     Modules/applepay/ApplePaySetupFeatureWebCore.h
     Modules/applepay/ApplePayShippingContactEditingMode.h
@@ -1238,13 +1245,11 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/audio/cocoa/AudioSampleBufferList.h
     platform/audio/cocoa/AudioSampleDataConverter.h
     platform/audio/cocoa/AudioSampleDataSource.h
-    platform/audio/cocoa/AudioSessionCocoa.h
     platform/audio/cocoa/AudioUtilitiesCocoa.h
     platform/audio/cocoa/CAAudioStreamDescription.h
     platform/audio/cocoa/CARingBuffer.h
     platform/audio/cocoa/MediaSessionManagerCocoa.h
     platform/audio/cocoa/SpatialAudioExperienceHelper.h
-    platform/audio/cocoa/SpatialAudioPlaybackHelper.h
     platform/audio/cocoa/WebAudioBufferList.h
 
     platform/audio/ios/MediaSessionHelperIOS.h
@@ -1253,11 +1258,11 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/cf/MediaAccessibilitySoftLink.h
 
     platform/cocoa/AppleVisualEffect.h
+    platform/cocoa/CFDataSegment.h
     platform/cocoa/CocoaBezierPath.h
     platform/cocoa/CocoaView.h
     platform/cocoa/CocoaWritingToolsTypes.h
     platform/cocoa/CoreLocationGeolocationProvider.h
-    platform/cocoa/CoreVideoExtras.h
     platform/cocoa/CoreVideoSoftLink.h
     platform/cocoa/LocalCurrentGraphicsContext.h
     platform/cocoa/NSURLUtilities.h
@@ -1309,7 +1314,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
     platform/graphics/avfoundation/ISOFairPlayStreamingPsshBox.h
     platform/graphics/avfoundation/ImageDecoderFactoryAVF.h
-    platform/graphics/avfoundation/InbandTextTrackPrivateAVF.h
     platform/graphics/avfoundation/MediaPlaybackTargetCocoa.h
     platform/graphics/avfoundation/MediaPlayerPrivateAVFoundation.h
     platform/graphics/avfoundation/SampleBufferDisplayLayer.h
@@ -1324,7 +1328,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/avfoundation/objc/MediaSampleAVFObjC.h
     platform/graphics/avfoundation/objc/VideoLayerManagerObjC.h
 
-    platform/graphics/ca/FrameProcessIndicators.h
     platform/graphics/ca/GraphicsLayerCA.h
     platform/graphics/ca/PlatformCAAnimation.h
     platform/graphics/ca/PlatformCAFilters.h
@@ -1345,7 +1348,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cg/GraphicsContextCG.h
     platform/graphics/cg/IOSurfacePool.h
     platform/graphics/cg/ImageBufferCGBackend.h
-    platform/graphics/cg/ImageBufferCGBitmapBackend.h
     platform/graphics/cg/ImageBufferIOSurfaceBackend.h
     platform/graphics/cg/ImageDecoderCG.h
     platform/graphics/cg/PDFDocumentBuffer.h
@@ -1360,7 +1362,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cocoa/ColorCocoa.h
     platform/graphics/cocoa/DynamicContentScalingDisplayList.h
     platform/graphics/cocoa/FontCacheCoreText.h
-    platform/graphics/cocoa/FontCascadeCocoaInlines.h
     platform/graphics/cocoa/FontCocoa.h
     platform/graphics/cocoa/FontDatabase.h
     platform/graphics/cocoa/FontFamilySpecificationCoreText.h
@@ -1370,7 +1371,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cocoa/HEVCUtilitiesCocoa.h
     platform/graphics/cocoa/IOSurface.h
     platform/graphics/cocoa/IOSurfaceDrawingBuffer.h
-    platform/graphics/cocoa/ISOBMFFPreParser.h
     platform/graphics/cocoa/ISOBMFFTrackInfoParser.h
     platform/graphics/cocoa/MediaPlayerEnumsCocoa.h
     platform/graphics/cocoa/MeshGradientRendererMetal.h
@@ -1387,7 +1387,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cocoa/TextTrackRepresentationCocoa.h
     platform/graphics/cocoa/VP9UtilitiesCocoa.h
     platform/graphics/cocoa/VideoMediaSampleRenderer.h
-    platform/graphics/cocoa/VideoTargetFactory.h
+    platform/graphics/cocoa/VideoTargetCocoa.h
     platform/graphics/cocoa/WebActionDisablingCALayerDelegate.h
     platform/graphics/cocoa/WebCoreCALayerExtras.h
     platform/graphics/cocoa/WebCoreDecompressionSession.h
@@ -1441,13 +1441,10 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/ios/wak/WebCoreThreadRun.h
     platform/ios/wak/WebCoreThreadSystemInterface.h
 
-    platform/mediarecorder/MediaRecorderPrivateOptions.h
-
     platform/mediastream/AudioMediaStreamTrackRenderer.h
     platform/mediastream/RealtimeIncomingVideoSource.h
     platform/mediastream/RealtimeMediaSourceIdentifier.h
 
-    platform/mediastream/cocoa/AVVideoCaptureSource.h
     platform/mediastream/cocoa/AudioMediaStreamTrackRendererInternalUnit.h
     platform/mediastream/cocoa/AudioMediaStreamTrackRendererUnit.h
     platform/mediastream/cocoa/BaseAudioCaptureUnit.h
@@ -1515,6 +1512,7 @@ list(APPEND WebCore_IDL_FILES
     Modules/applepay/ApplePayDateComponents.idl
     Modules/applepay/ApplePayDateComponentsRange.idl
     Modules/applepay/ApplePayDeferredPaymentRequest.idl
+    Modules/applepay/ApplePayDelegateSessionUpdate.idl
     Modules/applepay/ApplePayDetailsUpdateBase.idl
     Modules/applepay/ApplePayDisbursementRequest.idl
     Modules/applepay/ApplePayError.idl
@@ -1640,7 +1638,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     page/scrolling/mac/ScrollerMac.h
     page/scrolling/mac/ScrollerPairMac.h
-    page/scrolling/mac/ScrollingCoordinatorMac.h
     page/scrolling/mac/ScrollingTreeFrameScrollingNodeMac.h
     page/scrolling/mac/ScrollingTreeOverflowScrollingNodeMac.h
     page/scrolling/mac/ScrollingTreePluginScrollingNodeMac.h
@@ -1739,7 +1736,7 @@ set(WebCore_BUNDLE_RESOURCES
     ${WEBCORE_DIR}/Resources/panIcon.png
     ${WEBCORE_DIR}/Resources/textAreaResizeCorner.png
     ${WEBCORE_DIR}/Resources/textAreaResizeCorner@2x.png
-    ${WEBCORE_DIR}/page/QuirkTable.json
+    ${WebCore_DERIVED_SOURCES_DIR}/QuirkTable.jsonl
 )
 
 # Modern media controls button icons. RenderThemeCocoa::mediaControlsImageDataForIconNameAndType
@@ -1875,7 +1872,7 @@ set(WebCore_BUNDLE_RESOURCES
     ${WEBCORE_DIR}/Resources/modelDefaultSpecularData
     ${WEBCORE_DIR}/Resources/textAreaResizeCorner.png
     ${WEBCORE_DIR}/Resources/textAreaResizeCorner@2x.png
-    ${WEBCORE_DIR}/page/QuirkTable.json
+    ${WebCore_DERIVED_SOURCES_DIR}/QuirkTable.jsonl
 )
 
 # The controls load their images from images/, which Xcode populates with this platform's set.
@@ -1918,6 +1915,7 @@ WEBKIT_COPY_FILES(WebCore_CopyBundleResources
     FILES ${WebCore_BUNDLE_RESOURCES}
     FLATTENED NO_SYMLINK ${_wc_copy_stamp})
 add_dependencies(WebCore WebCore_CopyBundleResources)
+add_dependencies(WebCore_CopyBundleResources WebCore_GenerateQuirkTable)
 
 WEBKIT_COPY_FILES(WebCore_CopyAudioResources
     DESTINATION "${WebCore_RESOURCES_DIR}/audio"

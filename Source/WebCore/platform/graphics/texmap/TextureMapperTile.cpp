@@ -83,8 +83,12 @@ void TextureMapperTile::updateContentsFromTexture(unsigned textureID, const IntR
     IntPoint sourceOffset = targetRect.location();
     sourceOffset.move(-dirtyRect.x(), -dirtyRect.y());
     targetRect.move(-m_rect.x(), -m_rect.y());
-    if (!m_texture)
+    if (!m_texture) {
         m_texture = BitmapTexture::create(targetRect.size(), { BitmapTexture::Flags::SupportsAlpha });
+        // Undefined contents are often those of a texture deleted earlier, a tile of another part of
+        // the page: it showed up here when the copy below failed (out of video memory).
+        m_texture->clearContents();
+    }
     // copyFromExternalTexture() requires the copy to fit the texture on both sides.
     auto textureSize = m_texture->size();
     if (targetRect.maxX() > textureSize.width() || targetRect.maxY() > textureSize.height()

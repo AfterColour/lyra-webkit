@@ -605,11 +605,14 @@ static void testWebViewRunAsyncFunctions(WebViewTest* test, gconstpointer)
     g_variant_dict_init(&dict, nullptr);
     g_variant_dict_insert(&dict, "count", "u", 42);
     auto* args = g_variant_dict_end(&dict);
+    g_variant_ref(args);
     value = test->runAsyncJavaScriptFunctionInWorldAndWaitUntilFinished("return new Promise((resolve) => { resolve(count); });", args, nullptr, &error.outPtr());
     g_assert_nonnull(value);
     test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
     g_assert_no_error(error.get());
     g_assert_cmpfloat(WebViewTest::javascriptResultToNumber(value), ==, 42);
+    g_assert_false(g_variant_is_floating(args));
+    g_variant_unref(args);
 
     g_variant_dict_init(&dict, nullptr);
     g_variant_dict_insert(&dict, "motto", "s", "Never gonna give you up");
@@ -645,9 +648,12 @@ static void testWebViewRunAsyncFunctions(WebViewTest* test, gconstpointer)
     g_variant_dict_init(&dict, nullptr);
     g_variant_dict_insert(&dict, "count", "(u)", 42);
     args = g_variant_dict_end(&dict);
+    g_variant_ref(args);
     value = test->runAsyncJavaScriptFunctionInWorldAndWaitUntilFinished("return new Promise((resolve) => { resolve(count); });", args, nullptr, &error.outPtr());
     g_assert_null(value);
     g_assert_error(error.get(), WEBKIT_JAVASCRIPT_ERROR, WEBKIT_JAVASCRIPT_ERROR_INVALID_PARAMETER);
+    g_assert_false(g_variant_is_floating(args));
+    g_variant_unref(args);
 
     {
         // Set a value in main world.
@@ -895,6 +901,51 @@ static void testWebViewRunJavaScript(WebViewTest* test, gconstpointer)
         g_object_set(G_OBJECT(newSettings.get()), "enable-javascript-markup", TRUE, NULL);
         webkit_web_view_set_settings(test->webView(), newSettings.get());
     }
+}
+
+static void testWebViewRunJavaScriptWithoutUserGesture(WebViewTest* test, gconstpointer)
+{
+    test->loadHtml("<html><body></body></html>", "file:///");
+    test->waitUntilLoadFinished();
+
+    // Without a user gesture, the script has no transient activation, and the page gets no sticky activation.
+    GUniqueOutPtr<GError> error;
+    JSCValue* value = test->runJavaScriptWithoutUserGestureAndWaitUntilFinished("navigator.userActivation.isActive", &error.outPtr());
+    g_assert_nonnull(value);
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
+    g_assert_no_error(error.get());
+    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
+
+    value = test->runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished("return navigator.userActivation.isActive;", nullptr, nullptr, &error.outPtr());
+    g_assert_nonnull(value);
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
+    g_assert_no_error(error.get());
+    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
+
+    value = test->runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished("return navigator.userActivation.isActive;", nullptr, "WebExtensionTestScriptWorld", &error.outPtr());
+    g_assert_nonnull(value);
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
+    g_assert_no_error(error.get());
+    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
+
+    value = test->runJavaScriptWithoutUserGestureAndWaitUntilFinished("navigator.userActivation.hasBeenActive", &error.outPtr());
+    g_assert_nonnull(value);
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
+    g_assert_no_error(error.get());
+    g_assert_false(WebViewTest::javascriptResultToBoolean(value));
+
+    // With a user gesture, the script has transient activation, and the page keeps sticky activation.
+    value = test->runJavaScriptAndWaitUntilFinished("navigator.userActivation.isActive", &error.outPtr());
+    g_assert_nonnull(value);
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
+    g_assert_no_error(error.get());
+    g_assert_true(WebViewTest::javascriptResultToBoolean(value));
+
+    value = test->runJavaScriptWithoutUserGestureAndWaitUntilFinished("navigator.userActivation.hasBeenActive", &error.outPtr());
+    g_assert_nonnull(value);
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(value));
+    g_assert_no_error(error.get());
+    g_assert_true(WebViewTest::javascriptResultToBoolean(value));
 }
 
 class FullScreenClientTest: public WebViewTest {
@@ -2837,6 +2888,7 @@ void beforeAll()
     WebViewTest::add("WebKitWebView", "zoom-level", testWebViewZoomLevel);
     WebViewTest::add("WebKitWebView", "magnification", testWebViewMagnification);
     WebViewTest::add("WebKitWebView", "run-javascript", testWebViewRunJavaScript);
+    WebViewTest::add("WebKitWebView", "run-javascript-without-user-gesture", testWebViewRunJavaScriptWithoutUserGesture);
     WebViewTest::add("WebKitWebView", "run-async-js-functions", testWebViewRunAsyncFunctions);
 #if ENABLE(FULLSCREEN_API)
     FullScreenClientTest::add("WebKitWebView", "fullscreen", testWebViewFullScreen);

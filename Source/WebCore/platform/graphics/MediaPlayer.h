@@ -132,8 +132,6 @@ struct MediaEngineSupportParameters {
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
     MediaPlaybackTargetType playbackTargetType { MediaPlaybackTargetType::None };
 #endif
-
-    MediaEngineSupportParameters isolatedCopy() const;
 };
 
 struct MediaPlayerEngineSelection {
@@ -541,6 +539,10 @@ public:
     NODELETE bool muted() const;
     void setMuted(bool);
 
+    // The volume of the page, 1 = unchanged, up to 3 (applied after the volume of the element).
+    float pageVolume() const { return m_pageVolume; }
+    void setPageVolume(float);
+
     bool hasClosedCaptions() const;
     void setClosedCaptionsVisible(bool closedCaptionsVisible);
 
@@ -875,6 +877,7 @@ private:
     IntSize m_presentationSize;
     Preload m_preload { Preload::Auto };
     double m_volume { 1 };
+    float m_pageVolume { 1 };
     bool m_pageIsVisible { false };
     bool m_visibleForCanvas { false };
     bool m_muted { false };
@@ -988,13 +991,15 @@ inline bool MediaPlayer::hasMediaEngine() const
 
 } // namespace WebCore
 
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::MediaEngineSupportParameters> = true;
+
 using WebCore::TrackID;
 
 namespace WTF {
 
 template<typename> struct LogArgument;
 template<> struct LogArgument<WebCore::SeekTarget> {
-    static String toString(const WebCore::SeekTarget& target) { return target.toString(); }
+    static RefPtr<StringImpl> toString(const WebCore::SeekTarget& target) { return target.toString().releaseImpl(); }
 };
 
 } // namespace WTF

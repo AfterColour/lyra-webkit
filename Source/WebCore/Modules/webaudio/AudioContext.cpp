@@ -40,7 +40,6 @@
 #include "Logging.h"
 #include "MediaSession.h"
 #include "Navigator.h"
-#include "NavigatorAudioSession.h"
 #include "NavigatorMediaSession.h"
 #include "NowPlayingInfo.h"
 #include "PageInlines.h"
@@ -149,6 +148,7 @@ AudioContext::AudioContext(Document& document, const AudioContextOptions& contex
 
     // Initialize the destination node's muted state to match the page's current muted state.
     pageMutedStateDidChange();
+    pageVolumeDidChange();
 
     applyConstructorSinkId(contextOptions);
 
@@ -263,7 +263,7 @@ void AudioContext::close(DOMPromiseDeferred<void>&& promise)
     protect(destination())->close([activity = makePendingActivity(*this)] {
         activity->object().setState(State::Closed);
         activity->object().uninitialize();
-        activity->object().m_mediaSession->setActive(false);
+        protect(activity->object().m_mediaSession)->setActive(false);
     });
 }
 
@@ -594,7 +594,7 @@ void AudioContext::rejectSinkChangePromise(SinkChangeIdentifier identifier, Exce
 void AudioContext::rejectPendingSinkChangePromises()
 {
     auto pending = std::exchange(m_pendingSinkChangePromises, { });
-    for (auto& promise : pending.values())
+    for (auto& promise : borrow(pending).values())
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Context is closed"_s });
 }
 
@@ -898,14 +898,8 @@ std::optional<MediaSessionGroupIdentifier> AudioContext::mediaSessionGroupIdenti
 static bool hasPlayBackAudioSession(Document* document)
 {
 #if ENABLE(DOM_AUDIO_SESSION)
-    RefPtr window = document ? document->window() : nullptr;
-
-    RefPtr navigator = window ? window->optionalNavigator() : nullptr;
-    if (!navigator)
-        return false;
-
-    Ref audioSession = NavigatorAudioSession::audioSession(*navigator);
-    return audioSession->type() == DOMAudioSessionType::Playback || audioSession->type() == DOMAudioSessionType::PlayAndRecord;
+    auto type = DOMAudioSession::typeForDocument(document);
+    return type == DOMAudioSessionType::Playback || type == DOMAudioSessionType::PlayAndRecord;
 #else
     UNUSED_PARAM(document);
     return false;
@@ -1005,6 +999,14 @@ bool AudioContext::isSuspended() const
 bool AudioContext::isPlaying() const
 {
     return state() == State::Running;
+}
+
+void AudioContext::pageVolumeDidChange()
+{
+#if USE(GSTREAMER)
+    if (RefPtr document = this->document(); document && document->page())
+        destination().setPageVolume(document->page()->mediaVolume());
+#endif
 }
 
 void AudioContext::pageMutedStateDidChange()

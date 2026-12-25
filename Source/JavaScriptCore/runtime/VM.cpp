@@ -228,11 +228,7 @@ static bool enableAssembler()
 bool VM::canUseAssembler()
 {
 #if ENABLE(ASSEMBLER)
-    static std::once_flag onceKey;
-    static bool enabled = false;
-    std::call_once(onceKey, [] {
-        enabled = enableAssembler();
-    });
+    static bool enabled = enableAssembler();
     return enabled;
 #else
     return false; // interpreter only
@@ -264,8 +260,6 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     , clientHeap(heap)
     , vmType(vmType)
     , deferredWorkTimer(DeferredWorkTimer::create(*this))
-    , m_symbolRegistry(makeUniqueRef<SymbolRegistry>())
-    , m_privateSymbolRegistry(makeUniqueRef<SymbolRegistry>(SymbolRegistry::Type::PrivateSymbol))
     , emptyList(new ArgList)
     , machineCodeBytesPerBytecodeWordForBaselineJIT(makeUnique<SimpleStats>())
     , symbolImplToSymbolMap(*this)
@@ -582,6 +576,13 @@ void VM::setCrossTaskToken(RefPtr<CrossTaskToken>&& token)
 
 VM::~VM()
 {
+#if ENABLE(WEBASSEMBLY_DEBUGGER)
+    // This must run before the VM leaves VMManager below. After that, a debugger stop doesn't pause this VM,
+    // but heap.shutDown() still destroys its instances.
+    if (Options::enableWasmDebugger()) [[unlikely]]
+        Wasm::DebugServer::singleton().notifyVMDestruction(*this);
+#endif
+
     // Remove from VMManager before marking as no longer in service or cancelling traps,
     // so requestStopAllInternal() never iterates a VM with m_isShuttingDown set.
     VMManager::singleton().notifyVMDestruction(*this);
@@ -619,6 +620,7 @@ VM::~VM()
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull())
         worklist->cancelAllPlansForVM(*this);
+    ASSERT(!m_numberOfReadyJITPlans);
 #endif // ENABLE(JIT)
     
     // Clear this first to ensure that nobody tries to remove themselves from it.
@@ -646,14 +648,6 @@ VM::~VM()
 
 #if ENABLE(JIT)
     m_sharedJITStubs = nullptr;
-#endif
-
-#if ENABLE(WEBASSEMBLY_DEBUGGER)
-    if (Options::enableWasmDebugger()) [[unlikely]] {
-        auto& debugServer = Wasm::DebugServer::singleton();
-        if (debugServer.isConnected())
-            debugServer.execution().notifyVMDestruction(this);
-    }
 #endif
 }
 
@@ -754,7 +748,7 @@ static StringImpl::StaticStringImpl terminationErrorString { "JavaScript executi
 Exception* VM::ensureTerminationException()
 {
     if (!m_terminationException) {
-        JSString* terminationError = jsNontrivialString(*this, terminationErrorString);
+        JSString* terminationError = jsNontrivialString(*this, RefPtr<StringImpl> { &static_cast<StringImpl&>(terminationErrorString) });
         m_terminationException = Exception::create(*this, terminationError, Exception::StackCaptureAction::DoNotCaptureStack);
     }
     return m_terminationException;
@@ -816,6 +810,10 @@ NODELETE static ThunkGenerator thunkGeneratorForIntrinsic(Intrinsic intrinsic)
 #endif
     case RandomIntrinsic:
         return randomThunkGenerator;
+    case ArrayPushIntrinsic:
+        return arrayPushThunkGenerator;
+    case ArrayPopIntrinsic:
+        return arrayPopThunkGenerator;
     case ObjectIsIntrinsic:
         return objectIsThunkGenerator;
     case BoundFunctionCallIntrinsic:
@@ -861,20 +859,12 @@ static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
     switch (intrinsic) {
 #if ENABLE(WEBASSEMBLY)
     case WasmFunctionIntrinsic: {
-        static LazyNeverDestroyed<Ref<NativeJITCode>> result;
-        static std::once_flag onceKey;
-        std::call_once(onceKey, [&] {
-            result.construct(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(js_to_wasm_wrapper_entry), JITType::HostCallThunk, intrinsic)));
-        });
+        static NeverDestroyed<Ref<NativeJITCode>> result(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(js_to_wasm_wrapper_entry), JITType::HostCallThunk, intrinsic)));
         return result.get();
     }
 #endif
     default: {
-        static LazyNeverDestroyed<Ref<NativeJITCode>> result;
-        static std::once_flag onceKey;
-        std::call_once(onceKey, [&] {
-            result.construct(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_call_trampoline), JITType::HostCallThunk, NoIntrinsic)));
-        });
+        static NeverDestroyed<Ref<NativeJITCode>> result(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_call_trampoline), JITType::HostCallThunk, NoIntrinsic)));
         return result.get();
     }
     }
@@ -882,11 +872,7 @@ static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 
 static Ref<NativeJITCode> jitCodeForConstructTrampoline()
 {
-    static LazyNeverDestroyed<Ref<NativeJITCode>> result;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        result.construct(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_construct_trampoline), JITType::HostCallThunk, NoIntrinsic)));
-    });
+    static NeverDestroyed<Ref<NativeJITCode>> result(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_construct_trampoline), JITType::HostCallThunk, NoIntrinsic)));
     return result.get();
 }
 

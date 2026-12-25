@@ -92,18 +92,42 @@ void ModelProcessModelPlayerManager::deleteModelProcessModelPlayer(WebCore::Mode
 
 void ModelProcessModelPlayerManager::didReceivePlayerMessage(IPC::Connection& connection, IPC::Decoder& decoder)
 {
-    if (const auto& player = m_players.get(WebCore::ModelPlayerIdentifier(decoder.destinationID())))
+    if (RefPtr player = m_players.get(WebCore::ModelPlayerIdentifier(decoder.destinationID())))
         player->didReceiveMessage(connection, decoder);
 }
 
 void ModelProcessModelPlayerManager::didUnloadModelProcessModelPlayer(WebCore::ModelPlayerIdentifier modelPlayerIdentifier)
 {
     auto previousPlayerCount = m_players.size();
-    if (const auto& player = m_players.take(modelPlayerIdentifier))
+    if (RefPtr player = m_players.take(modelPlayerIdentifier))
         player->didUnload();
     if (previousPlayerCount && !m_players.size())
         WebProcess::singleton().send(Messages::WebProcessPool::StoppedPlayingModels(), 0);
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+void ModelProcessModelPlayerManager::portalInteractionRegionContextsDidChange(WebPage& page, WebCore::PlatformLayerIdentifier modelLayerIdentifier)
+{
+    for (auto& weakPlayer : m_players.values()) {
+        if (RefPtr player = weakPlayer)
+            player->portalInteractionRegionContextsDidChange(page, modelLayerIdentifier);
+    }
+}
+
+#if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
+void ModelProcessModelPlayerManager::volumetricSceneDidChange(WebPage& page, WebCore::ModelPlayer& modelPlayer)
+{
+    if (RefPtr player = m_players.get(modelPlayer.identifier()))
+        player->volumetricSceneDidChange(page);
+}
+
+void ModelProcessModelPlayerManager::volumetricSceneInteractionRegionContextsDidChange(WebPage& page, WebCore::ModelPlayer& modelPlayer)
+{
+    if (RefPtr player = m_players.get(modelPlayer.identifier()))
+        player->volumetricSceneInteractionRegionContextsDidChange(page);
+}
+#endif
+#endif
 
 void ModelProcessModelPlayerManager::modelProcessConnectionDidClose(ModelProcessConnection&)
 {

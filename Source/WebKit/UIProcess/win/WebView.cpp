@@ -29,6 +29,8 @@
 
 #include "APIPageConfiguration.h"
 #include "DrawingAreaProxyCoordinatedGraphics.h"
+#include "GPUProcessMessages.h"
+#include "GPUProcessProxy.h"
 #include "Logging.h"
 #include "NativeWebKeyboardEvent.h"
 #include "NativeWebMouseEvent.h"
@@ -1059,7 +1061,8 @@ LRESULT WebView::onMenuCommand(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
     ::GetMenuItemInfo(hMenu, index, TRUE, &menuItemInfo);
 
     String title(buffer.span().data(), menuItemInfo.cch);
-    ContextMenuAction action = static_cast<ContextMenuAction>(menuItemInfo.wID);
+    // The menu holds the public tags, so that a menu built by the embedder works here too.
+    ContextMenuAction action = toImpl(static_cast<WKContextMenuItemTag>(menuItemInfo.wID));
     bool enabled = !(menuItemInfo.fState & MFS_DISABLED);
     bool checked = menuItemInfo.fState & MFS_CHECKED;
     WebContextMenuItemData item(ContextMenuItemType::Action, action, WTF::move(title), enabled, checked);
@@ -1577,11 +1580,16 @@ void WebView::gpuProcessDidExit()
     if (!m_compositingWindow)
         return;
     HWND oldWindow = std::exchange(m_compositingWindow, nullptr);
+    m_willPresentAgain = false; // (its timer goes with the window)
     compositingWindow();
     ::DestroyWindow(oldWindow);
     if (RefPtr page = m_page)
         page->compositingWindowDidChange();
 }
+
+// (PrintWindow is over by then.)
+static constexpr UINT_PTR presentAgainTimer = 1;
+static constexpr UINT presentAgainDelay = 50;
 
 LRESULT CALLBACK WebView::CompositingWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -1598,8 +1606,26 @@ LRESULT CALLBACK WebView::CompositingWindowProc(HWND hWnd, UINT message, WPARAM 
             FloatRect dirtyRect(paintStruct.rcPaint);
             dirtyRect.scale(1 / view->m_page->intrinsicDeviceScaleFactor());
             view->paint(hdc, enclosingIntRect(dirtyRect));
+            // Lyra: any program can make a window paint itself with PrintWindow (screenshots, screen
+            // recording, window switchers). That takes the last frame of a low integrity process, as
+            // the GPU process is, off the screen until it presents another one: the page stayed black
+            // until something on it changed.
+            if (!std::exchange(view->m_willPresentAgain, true))
+                ::SetTimer(hWnd, presentAgainTimer, presentAgainDelay, nullptr);
         }
         ::EndPaint(hWnd, &paintStruct);
+        return 0;
+    }
+    case WM_TIMER: {
+        if (wParam != presentAgainTimer)
+            break;
+        ::KillTimer(hWnd, presentAgainTimer);
+        auto* view = reinterpret_cast<WebView*>(::GetWindowLongPtr(hWnd, GWLP_USERDATA));
+        if (view && view->m_compositingWindow == hWnd) {
+            view->m_willPresentAgain = false;
+            if (RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated())
+                gpuProcess->send(Messages::GPUProcess::PresentWindowAgain(reinterpret_cast<uint64_t>(hWnd)), 0);
+        }
         return 0;
     }
     case WM_PRINTCLIENT: {

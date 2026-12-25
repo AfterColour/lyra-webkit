@@ -156,6 +156,7 @@ private:
     // MediaProducer
     MediaProducerMediaStateFlags mediaState() const final;
     void pageMutedStateDidChange() final;
+    void pageVolumeDidChange() final;
 #if PLATFORM(IOS_FAMILY)
     void sceneIdentifierDidChange() final;
 #endif

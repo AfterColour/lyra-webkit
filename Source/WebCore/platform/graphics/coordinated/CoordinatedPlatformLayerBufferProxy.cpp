@@ -26,7 +26,7 @@
 #include "config.h"
 #include "CoordinatedPlatformLayerBufferProxy.h"
 
-#if USE(COORDINATED_GRAPHICS)
+#if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
 #include "CoordinatedPlatformLayer.h"
 #include "CoordinatedPlatformLayerBuffer.h"
 #include <wtf/threads/BinarySemaphore.h>
@@ -63,7 +63,8 @@ void CoordinatedPlatformLayerBufferProxy::invalidate()
 #endif
 }
 
-void CoordinatedPlatformLayerBufferProxy::setInitialDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer)
+#if USE(GSTREAMER) || USE(EXTERNAL_HOLEPUNCH)
+void CoordinatedPlatformLayerBufferProxy::setInitialDisplayBuffer(RefPtr<CoordinatedPlatformLayerBuffer>&& buffer)
 {
     assertIsMainThread();
     if (!m_layer)
@@ -71,15 +72,16 @@ void CoordinatedPlatformLayerBufferProxy::setInitialDisplayBuffer(std::unique_pt
 
     m_pendingBuffer = WTF::move(buffer);
 }
+#endif
 
-std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferProxy::takePendingBuffer()
+RefPtr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferProxy::takePendingBuffer()
 {
     assertIsMainThread();
     auto buffer = std::exchange(m_pendingBuffer, nullptr);
     return m_layer ? WTF::move(buffer) : nullptr;
 }
 
-void CoordinatedPlatformLayerBufferProxy::setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer)
+void CoordinatedPlatformLayerBufferProxy::setDisplayBuffer(RefPtr<CoordinatedPlatformLayerBuffer>&& buffer)
 {
     if (RefPtr layer = m_layer)
         layer->setVideoContentsBuffer(WTF::move(buffer), CoordinatedPlatformLayer::RequireComposition::Yes);
@@ -115,14 +117,12 @@ void CoordinatedPlatformLayerBufferProxy::dropCurrentBufferWhilePreservingTextur
 }
 #endif
 
-#if !USE(TEXTURE_MAPPER)
 sk_sp<GrContextThreadSafeProxy> CoordinatedPlatformLayerBufferProxy::threadSafeGrContext() const
 {
     RefPtr layer = m_layer;
     return layer ? layer->threadSafeGrContext() : nullptr;
 }
-#endif
 
 } // namespace WebCore
 
-#endif // USE(COORDINATED_GRAPHICS)
+#endif // USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)

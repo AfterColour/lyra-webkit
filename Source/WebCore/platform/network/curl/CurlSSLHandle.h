@@ -30,6 +30,7 @@
 #include <openssl/crypto.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
+#include <wtf/Lock.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/StringHash.h>
 
@@ -67,6 +68,15 @@ public:
     WEBCORE_EXPORT void setCACertData(CertificateInfo::Certificate&&);
     WEBCORE_EXPORT void clearCACertInfo();
 
+    // Certificates that the platform vouches for, found while the process runs. Requests made from
+    // now on trust them too. Only for CA certificates set as data.
+    WEBCORE_EXPORT void addCACertData(const Vector<CertificateInfo::Certificate>&);
+    // The CA certificates as data, if set so. Any thread; the data stays valid.
+    std::span<const uint8_t> caCertData() const;
+
+    // Whether the verification failed only because the issuer is not among the trusted certificates.
+    WEBCORE_EXPORT static bool isUnknownIssuerError(int verificationError);
+
 private:
 #if NEED_OPENSSL_THREAD_SUPPORT
     class ThreadSupport {
@@ -101,6 +111,9 @@ private:
     ASCIICString m_signatureAlgorithmsList;
     ASCIICString m_ecCurves;
     CACertInfo m_caCertInfo;
+    mutable Lock m_caCertDataLock;
+    // Every version of the data is kept: curl requests in flight point to it, and it changes a few times at most.
+    Vector<std::unique_ptr<CertificateInfo::Certificate>> m_caCertData WTF_GUARDED_BY_LOCK(m_caCertDataLock);
 
     bool m_ignoreSSLErrors { false };
 };

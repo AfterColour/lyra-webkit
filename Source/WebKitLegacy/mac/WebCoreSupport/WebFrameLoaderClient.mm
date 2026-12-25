@@ -85,6 +85,7 @@
 #import <WebCore/ContainerNodeInlines.h>
 #import <WebCore/DNS.h>
 #import <WebCore/DOMWrapperWorld.h>
+#import <WebCore/Document.h>
 #import <WebCore/DocumentLoader.h>
 #import <WebCore/DocumentPage.h>
 #import <WebCore/DocumentView.h>
@@ -133,7 +134,6 @@
 #import <wtf/EnumTraits.h>
 #import <wtf/FileSystem.h>
 #import <wtf/MainThread.h>
-#import <wtf/NakedPtr.h>
 #import <wtf/Ref.h>
 #import <wtf/RunLoop.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
@@ -185,9 +185,9 @@ NSString *WebPluginContainerKey = @"WebPluginContainer";
     WebCore::PolicyAction _defaultPolicy;
 }
 
-- (id)initWithFrame:(NakedPtr<WebCore::LocalFrame>)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy;
+- (id)initWithFrame:(WebCore::LocalFrame*)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy;
 #if HAVE(APP_LINKS)
-- (id)initWithFrame:(NakedPtr<WebCore::LocalFrame>)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy appLinkURL:(NSURL *)url referrerURL:(NSURL *)referrerURL;
+- (id)initWithFrame:(WebCore::LocalFrame*)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy appLinkURL:(NSURL *)url referrerURL:(NSURL *)referrerURL;
 #endif
 
 - (void)invalidate;
@@ -351,7 +351,7 @@ void WebFrameLoaderClient::assignIdentifierToInitialRequest(WebCore::ResourceLoa
     [webView.get() _addObject:object.get() forIdentifier:identifier];
 }
 
-void WebFrameLoaderClient::dispatchWillSendRequest(WebCore::DocumentLoader* loader, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest& request, const WebCore::ResourceResponse& redirectResponse)
+void WebFrameLoaderClient::dispatchWillSendRequest(WebCore::DocumentLoader* loader, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest& request, const WebCore::ResourceResponse& redirectResponse, const std::optional<WebCore::NetworkRequestDetails>&)
 {
     RetainPtr nsRedirectResponse = redirectResponse.nsURLResponse();
     RetainPtr webView = getWebView(m_webFrame.get());
@@ -585,7 +585,7 @@ void WebFrameLoaderClient::dispatchDidReceiveServerRedirectForProvisionalLoad()
     if (!provisionalDocumentLoader)
         return;
 
-    m_webFrame->_private->provisionalURL = provisionalDocumentLoader->url().string().createNSString().autorelease();
+    m_webFrame->_private->provisionalURL = createNSString(provisionalDocumentLoader->url().string()).autorelease();
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -613,7 +613,7 @@ void WebFrameLoaderClient::dispatchWillPerformClientRedirect(const URL& url, dou
 
 void WebFrameLoaderClient::dispatchDidChangeLocationWithinPage()
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -626,7 +626,7 @@ void WebFrameLoaderClient::dispatchDidChangeLocationWithinPage()
 
 void WebFrameLoaderClient::dispatchDidPushStateWithinPage()
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -636,7 +636,7 @@ void WebFrameLoaderClient::dispatchDidPushStateWithinPage()
 
 void WebFrameLoaderClient::dispatchDidReplaceStateWithinPage()
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -644,9 +644,9 @@ void WebFrameLoaderClient::dispatchDidReplaceStateWithinPage()
         CallFrameLoadDelegate(implementations->didReplaceStateWithinPageForFrameFunc, webView.get(), @selector(webView:didReplaceStateWithinPageForFrame:), m_webFrame.get());
 }
 
-void WebFrameLoaderClient::dispatchDidPopStateWithinPage()
+void WebFrameLoaderClient::dispatchDidPopStateWithinPage(WebCore::IsNavigationToCurrentFragment)
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -668,7 +668,7 @@ void WebFrameLoaderClient::dispatchWillClose()
 void WebFrameLoaderClient::dispatchDidStartProvisionalLoad()
 {
     ASSERT(!m_webFrame->_private->provisionalURL);
-    m_webFrame->_private->provisionalURL = protect(protect(core(m_webFrame.get()))->loader().provisionalDocumentLoader())->url().string().createNSString();
+    m_webFrame->_private->provisionalURL = createNSString(protect(protect(core(m_webFrame.get()))->loader().provisionalDocumentLoader())->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
 #if !PLATFORM(IOS_FAMILY)
@@ -909,7 +909,7 @@ void WebFrameLoaderClient::dispatchDecidePolicyForNewWindowAction(const WebCore:
     if (tryAppLink) {
         appLinkURL = request.url().createNSURL();
         if (!request.httpReferrer().isEmpty())
-            referrerURL = URL(request.httpReferrer()).createNSURL();
+            referrerURL = URL(request.httpReferrer().releaseImpl()).createNSURL();
     }
 
     [[webView.get() _policyDelegateForwarder] webView:webView.get()
@@ -929,7 +929,7 @@ void WebFrameLoaderClient::dispatchDecidePolicyForNavigationAction(const WebCore
     if (tryAppLink) {
         appLinkURL = request.url().createNSURL();
         if (!request.httpReferrer().isEmpty())
-            referrerURL = URL(request.httpReferrer()).createNSURL();
+            referrerURL = URL(request.httpReferrer().releaseImpl()).createNSURL();
     }
 
     [[webView.get() _policyDelegateForwarder] webView:webView.get()
@@ -1064,7 +1064,7 @@ void WebFrameLoaderClient::updateGlobalHistory()
     if ([view.get() historyDelegate]) {
         WebHistoryDelegateImplementationCache* implementations = WebViewGetHistoryDelegateImplementations(view.get());
         if (implementations->navigatedFunc) {
-            auto data = adoptNS([[WebNavigationData alloc] initWithURLString:loader->url().string().createNSString().get()
+            RetainPtr data = adoptNS([[WebNavigationData alloc] initWithURLString:createNSString(loader->url().string()).get()
                 title:protect(nilOrNSString(loader->title().string))
                 originalRequest:protect(loader->originalRequestCopy().nsURLRequest(WebCore::HTTPBodyUpdatePolicy::UpdateHTTPBody)).get()
                 response:protect(loader->response().nsURLResponse()).get()
@@ -1113,7 +1113,7 @@ void WebFrameLoaderClient::updateGlobalHistoryRedirectLinks()
         if (implementations) {
             if (implementations->serverRedirectFunc) {
                 CallHistoryDelegate(implementations->serverRedirectFunc, view.get(), @selector(webView:didPerformServerRedirectFromURL:toURL:inFrame:),
-                    loader->serverRedirectSourceForHistory().createNSString().get(), loader->serverRedirectDestinationForHistory().createNSString().get(), m_webFrame.get());
+                    loader->serverRedirectSourceForHistory().createNSString().get(), createNSString(loader->serverRedirectDestinationForHistory()).get(), m_webFrame.get());
             }
         } else if (RetainPtr item = [[WebHistory optionalSharedHistory] _itemForURLString:loader->serverRedirectSourceForHistory().createNSString().get()])
             addRedirectURL(item.get(), loader->serverRedirectDestinationForHistory());
@@ -1137,10 +1137,6 @@ void WebFrameLoaderClient::shouldGoToHistoryItemAsync(WebCore::HistoryItem&, Com
 }
 
 void WebFrameLoaderClient::dispatchGoToBackForwardItemAtIndex(int)
-{
-}
-
-void WebFrameLoaderClient::dispatchEnqueueHistoryTraversalDelta(int)
 {
 }
 
@@ -1318,10 +1314,10 @@ void WebFrameLoaderClient::setTitle(const WebCore::StringWithDirection& title, c
         WebHistoryDelegateImplementationCache* implementations = WebViewGetHistoryDelegateImplementations(view.get());
         // FIXME: Use direction of title.
         if (implementations->setTitleFunc)
-            CallHistoryDelegate(implementations->setTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:inFrame:), title.string.createNSString().get(), url.string().createNSString().get(), m_webFrame.get());
+            CallHistoryDelegate(implementations->setTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:inFrame:), title.string.createNSString().get(), createNSString(url.string()).get(), m_webFrame.get());
         else if (implementations->deprecatedSetTitleFunc) {
             IGNORE_WARNINGS_BEGIN("undeclared-selector")
-            CallHistoryDelegate(implementations->deprecatedSetTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:), title.string.createNSString().get(), url.string().createNSString().get());
+            CallHistoryDelegate(implementations->deprecatedSetTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:), title.string.createNSString().get(), createNSString(url.string()).get());
             IGNORE_WARNINGS_END
         }
         return;
@@ -1385,7 +1381,7 @@ void WebFrameLoaderClient::transitionToCommittedForNewPage(InitializingIframe)
 #if PLATFORM(IOS_FAMILY)
     bool willProduceHTMLView;
     // Fast path that skips initialization of objc class objects.
-    if (protect([dataSource _documentLoader].get())->responseMIMEType() == "text/html"_s)
+    if (protect([dataSource _documentLoader])->responseMIMEType() == "text/html"_s)
         willProduceHTMLView = true;
     else
         willProduceHTMLView = [m_webFrame->_private->webFrameView _viewClassForMIMEType:[dataSource _responseMIMEType]] == [WebHTMLView class];
@@ -1455,8 +1451,8 @@ void WebFrameLoaderClient::transitionToCommittedForNewPage(InitializingIframe)
     // The following is a no-op for WebHTMLRepresentation, but for custom document types
     // like the ones that Safari uses for bookmarks it is the only way the DocumentLoader
     // will get the proper title.
-    if (auto documentLoader = [dataSource _documentLoader])
-        protect(documentLoader.get())->setTitle({ [dataSource pageTitle], WebCore::TextDirection::LTR });
+    if (RefPtr documentLoader = [dataSource _documentLoader])
+        documentLoader->setTitle({ [dataSource pageTitle], WebCore::TextDirection::LTR });
 
     if (RefPtr ownerElement = coreFrame->ownerElement())
         coreView->setCanHaveScrollbars(ownerElement->scrollingMode() != WebCore::ScrollbarMode::AlwaysOff);
@@ -1485,10 +1481,10 @@ RetainPtr<WebFramePolicyListener> WebFrameLoaderClient::setUpPolicyListener(WebC
     RetainPtr<WebFramePolicyListener> policyListener;
 #if HAVE(APP_LINKS)
     if (appLinkURL)
-        policyListener = adoptNS([[WebFramePolicyListener alloc] initWithFrame:core(m_webFrame.get()) policyFunction:WTF::move(function) defaultPolicy:defaultPolicy appLinkURL:appLinkURL referrerURL:referrerURL]);
+        policyListener = adoptNS([[WebFramePolicyListener alloc] initWithFrame:protect(core(m_webFrame.get())) policyFunction:WTF::move(function) defaultPolicy:defaultPolicy appLinkURL:appLinkURL referrerURL:referrerURL]);
     else
 #endif
-        policyListener = adoptNS([[WebFramePolicyListener alloc] initWithFrame:core(m_webFrame.get()) policyFunction:WTF::move(function) defaultPolicy:defaultPolicy]);
+        policyListener = adoptNS([[WebFramePolicyListener alloc] initWithFrame:protect(core(m_webFrame.get())) policyFunction:WTF::move(function) defaultPolicy:defaultPolicy]);
 
     m_policyListener = policyListener.get();
 
@@ -1602,7 +1598,7 @@ RefPtr<WebCore::LocalFrame> WebFrameLoaderClient::createFrame(const AtomString& 
     RetainPtr newFrame = kit(result.ptr());
 
     if ([newFrame.get() _dataSource])
-        protect([[newFrame.get() _dataSource] _documentLoader].get())->setOverrideEncoding([[m_webFrame.get() _dataSource] _documentLoader]->overrideEncoding());
+        protect([[newFrame.get() _dataSource] _documentLoader])->setOverrideEncoding([[m_webFrame.get() _dataSource] _documentLoader]->overrideEncoding());
 
     // The creation of the frame may have run arbitrary JavaScript that removed it from the page already.
     if (!result->page())
@@ -1941,7 +1937,7 @@ RefPtr<WebCore::LegacyPreviewLoaderClient> WebFrameLoaderClient::createPreviewLo
 
         ~QuickLookDocumentWriter()
         {
-            FileSystem::deleteFile(m_filePath.get());
+            FileSystem::deleteFile(StringImpl::create(m_filePath.get()).get());
         }
 
     private:
@@ -2082,7 +2078,7 @@ void WebFrameLoaderClient::finishedLoadingIcon(WebCore::FragmentedSharedBuffer* 
     WebCore::initializeMainThreadIfNeeded();
 }
 
-- (id)initWithFrame:(NakedPtr<WebCore::LocalFrame>)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy
+- (id)initWithFrame:(WebCore::LocalFrame*)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy
 {
     self = [self init];
     if (!self)
@@ -2096,7 +2092,7 @@ void WebFrameLoaderClient::finishedLoadingIcon(WebCore::FragmentedSharedBuffer* 
 }
 
 #if HAVE(APP_LINKS)
-- (id)initWithFrame:(NakedPtr<WebCore::LocalFrame>)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy appLinkURL:(NSURL *)appLinkURL referrerURL:(NSURL *)referrerURL
+- (id)initWithFrame:(WebCore::LocalFrame*)frame policyFunction:(WebCore::FramePolicyFunction&&)policyFunction defaultPolicy:(WebCore::PolicyAction)defaultPolicy appLinkURL:(NSURL *)appLinkURL referrerURL:(NSURL *)referrerURL
 {
     self = [self initWithFrame:frame policyFunction:WTF::move(policyFunction) defaultPolicy:defaultPolicy];
     if (!self)

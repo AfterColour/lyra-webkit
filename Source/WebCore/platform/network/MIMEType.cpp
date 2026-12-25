@@ -132,7 +132,7 @@ bool MIMEType::parseInput(StringView input)
     unsigned inputLength = input.length();
     skipSpaces(input, index);
     if (index >= inputLength)  {
-        LOG_ERROR("Invalid MIME type string '%s'", makeUTF8CString(input));
+        LOG_ERROR("Invalid MIME type string '%s'", input);
         return false;
     }
 
@@ -310,24 +310,6 @@ String MIMEType::serialize() const
             builder.append(value);
     }
     return builder.toString();
-}
-
-MIMEType MIMEType::isolatedCopy() const &
-{
-    Parameters parameters;
-    parameters.reserveInitialCapacity(m_parameters.size());
-    for (auto& [name, value] : m_parameters)
-        parameters.append({ name.isolatedCopy(), value.isolatedCopy() });
-    return { m_essence.isolatedCopy(), WTF::move(parameters) };
-}
-
-MIMEType MIMEType::isolatedCopy() &&
-{
-    for (auto& [name, value] : m_parameters) {
-        name = WTF::move(name).isolatedCopy();
-        value = WTF::move(value).isolatedCopy();
-    }
-    return { WTF::move(m_essence).isolatedCopy(), WTF::move(m_parameters) };
 }
 
 } // namespace WebCore

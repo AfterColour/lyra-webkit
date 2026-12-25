@@ -292,11 +292,19 @@ struct WKAutoCorrectionData {
     RetainPtr<UIFont> font;
     CGRect textFirstRect;
     CGRect textLastRect;
+    Vector<WebCore::SelectionGeometry> textSelectionGeometries;
 };
 
 struct KeyEventAndCompletionBlock {
     RetainPtr<::WebEvent> event;
     BlockPtr<void(::WebEvent *, BOOL)> completionBlock;
+};
+
+struct KeyDownDefaultActionState {
+    RetainPtr<::WebEvent> keyDownWithInterpretedCharacter;
+    RetainPtr<::WebEvent> keyDownDeferredToInputMethod;
+    RetainPtr<NSString> textOfLastKeyDownWithHandledDefaultAction;
+    RetainPtr<NSString> textToIgnoreDuringKeyEventCompletion;
 };
 
 enum class RequestAutocorrectionContextResult : bool { Empty, LastContext };
@@ -494,6 +502,7 @@ struct ImageAnalysisContextMenuActionData {
     RetainPtr<NSObject<WKFormPeripheral>> _inputPeripheral;
 
     Vector<WebKit::KeyEventAndCompletionBlock, 1> _keyWebEventHandlers;
+    WebKit::KeyDownDefaultActionState _keyDownDefaultActionState;
 
     CGPoint _lastInteractionLocation;
     std::optional<WebKit::TransactionID> _layerTreeTransactionIdAtLastInteractionStart;

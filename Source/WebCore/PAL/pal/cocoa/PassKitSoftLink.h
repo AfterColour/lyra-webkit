@@ -32,6 +32,7 @@
 
 #import <pal/spi/cocoa/PassKitSPI.h>
 #import <wtf/SoftLinking.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 SOFT_LINK_FRAMEWORK_FOR_HEADER(PAL, PassKitCore)
 #if HAVE(PASSKIT_MODULARIZATION)
@@ -119,6 +120,15 @@ SOFT_LINK_CLASS_FOR_HEADER(PAL, PKPaymentRequestCouponCodeUpdate)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, PKPaymentOrderDetails)
 #endif
 
+#if HAVE(PASSKIT_PAYMENT_REFERENCE_SESSION)
+SOFT_LINK_CLASS_FOR_HEADER(PAL, PKPaymentReferenceSession)
+#endif
+
+#if HAVE(PASSKIT_DELEGATED_WEB_CHECKOUT)
+SOFT_LINK_CLASS_FOR_HEADER(PAL, PKPaymentDelegateSession)
+SOFT_LINK_CLASS_FOR_HEADER(PAL, PKPaymentRequestDelegateSessionUpdate)
+#endif
+
 #if PLATFORM(IOS_FAMILY)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, PKPaymentAuthorizationController)
 #endif
@@ -161,6 +171,15 @@ SOFT_LINK_CONSTANT_FOR_HEADER(PAL, PassKitCore, PKMerchantCategoryCodeNone, PKMe
 
 SOFT_LINK_FUNCTION_FOR_HEADER(PAL, PassKitCore, PKCanMakePaymentsWithMerchantIdentifierDomainAndSourceApplication, void, (NSString *identifier, NSString *domain, NSString *sourceApplicationSecondaryIdentifier, PKCanMakePaymentsCompletion completion), (identifier, domain, sourceApplicationSecondaryIdentifier, completion))
 #define PKCanMakePaymentsWithMerchantIdentifierDomainAndSourceApplication PAL::softLink_PassKitCore_PKCanMakePaymentsWithMerchantIdentifierDomainAndSourceApplication
+
+SPECIALIZE_OBJC_TYPE_TRAITS(PKContact, PAL::getPKContactClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(PKPaymentMethod, PAL::getPKPaymentMethodClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(PKPaymentToken, PAL::getPKPaymentTokenClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(PKSecureElementPass, PAL::getPKSecureElementPassClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(PKShippingMethod, PAL::getPKShippingMethodClassSingleton())
+#if HAVE(PASSKIT_SHIPPING_METHOD_DATE_COMPONENTS_RANGE)
+SPECIALIZE_OBJC_TYPE_TRAITS(PKDateComponentsRange, PAL::getPKDateComponentsRangeClassSingleton())
+#endif
 
 #endif // USE(PASSKIT)
 

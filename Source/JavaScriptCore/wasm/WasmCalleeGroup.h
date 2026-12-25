@@ -33,7 +33,6 @@
 #include <JavaScriptCore/MemoryMode.h>
 #include <JavaScriptCore/WasmCallee.h>
 #include <JavaScriptCore/WasmJS.h>
-#include <wtf/CrossThreadCopier.h>
 #include <wtf/FixedBitVector.h>
 #include <wtf/FixedVector.h>
 #include <wtf/Lock.h>
@@ -126,18 +125,16 @@ public:
     void waitUntilFinished();
     void compileAsync(VM&, AsyncCompilationCallback&&);
 
-    bool compilationFinished()
+    bool compilationFinished() const
     {
         return m_compilationFinished.load();
     }
-    bool runnable() { return compilationFinished() && !m_errorMessage; }
+    bool runnable() const { return compilationFinished() && !m_errorMessage; }
 
-    // Note, we do this copy to ensure it's thread safe to have this
-    // called from multiple threads simultaneously.
-    String errorMessage()
+    RefPtr<StringImpl> errorMessage() const
     {
         ASSERT(!runnable());
-        return crossThreadCopy(m_errorMessage);
+        return m_errorMessage;
     }
 
     unsigned functionImportCount() const { return m_wasmToWasmExitStubs.size(); }
@@ -153,7 +150,7 @@ public:
         return FunctionCodeIndex(spaceIndex - functionImportCount());
     }
 
-    JSToWasmCallee& ensureJSToWasmCallee(const ModuleInformation&, FunctionSpaceIndex functionIndexSpace);
+    JSToWasmCallee& ensureJSToWasmCallee(FunctionSpaceIndex functionIndexSpace);
 
     RefPtr<JITCallee> replacement(const AbstractLocker& locker, FunctionSpaceIndex functionIndexSpace) WTF_REQUIRES_LOCK(m_lock)
     {
@@ -177,12 +174,14 @@ public:
     }
 
 #if ENABLE(WEBASSEMBLY_BBQJIT)
-    // Tier-up peeks that run on execution threads and deliberately skip m_lock, whose critical
+    // Tier-up lookups that run on execution threads and deliberately skip m_lock, whose critical
     // section they would otherwise contend with every compiler thread for. They are sound because a
     // callee is only reachable through m_optimizedCallees once its code is linked, flushed, and
     // published; m_bbqCalleeLock covers the pointer itself. Thread safety analysis cannot express
     // this, hence WTF_IGNORES_THREAD_SAFETY_ANALYSIS.
     RefPtr<BBQCallee> tryGetBBQCalleeForLoopOSRConcurrently(VM&, FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
+    // True if a BBQCallee is still alive in the slot, active or retired.
+    bool hasLiveBBQCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
 #endif
 #if ENABLE(WEBASSEMBLY_OMGJIT)
     RefPtr<OMGCallee> tryGetOMGCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
@@ -370,7 +369,7 @@ private:
     FixedVector<MacroAssemblerCodeRef<WasmEntryPtrTag>> m_wasmToWasmExitStubs;
     RefPtr<EntryPlan> m_plan WTF_GUARDED_BY_LOCK(m_lock);
     std::atomic<bool> m_compilationFinished { false };
-    String m_errorMessage;
+    RefPtr<StringImpl> m_errorMessage;
 public:
     Lock m_lock;
 };

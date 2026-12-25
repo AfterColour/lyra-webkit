@@ -36,7 +36,6 @@
 #include "ElementChildIteratorInlines.h"
 #include "ElementInlinesLight.h"
 #include "ElementRareData.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "HTMLAnchorElement.h"
 #include "HTMLAttachmentElement.h"
@@ -71,7 +70,6 @@
 #include "RenderBoxInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderImage.h"
-#include "RenderImageResource.h"
 #include "RenderView.h"
 #include "RequestPriority.h"
 #include "Settings.h"
@@ -80,6 +78,7 @@
 #include "StyleComputedStyle.h"
 #include "StyleImageOrientation.h"
 #include "StyleZoomPrimitivesInlines.h"
+#include "TaskSource.h"
 #include <wtf/TZoneMallocInlines.h>
 #include "DocumentPage.h"
 #include "FrameDestructionObserverInlines.h"
@@ -137,13 +136,14 @@ HTMLImageElement::~HTMLImageElement()
         page->removeIndividuallyPlayingAnimationElement(*this);
 }
 
-void HTMLImageElement::resetFormOwner()
+void HTMLImageElement::resetFormOwner(FallbackToCurrentForm)
 {
     setForm(HTMLFormElement::findClosestFormAncestor(*this));
 }
 
-void HTMLImageElement::setFormInternal(RefPtr<HTMLFormElement>&& newForm)
+void HTMLImageElement::setFormInternal(RefPtr<HTMLFormElement>&& newFormMoveIn)
 {
+    const RefPtr newForm = WTF::move(newFormMoveIn);
     if (RefPtr form = FormAssociatedElement::form())
         form->unregisterImgElement(*this);
     FormAssociatedElement::setFormInternal(newForm.copyRef());
@@ -273,8 +273,7 @@ void HTMLImageElement::setBestFitURLAndDPRFromImageCandidate(const ImageCandidat
     m_currentSrc = { };
     if (candidate.density >= 0)
         m_currentPixelDensity = candidate.density;
-    if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer()))
-        renderImage->setCurrentPixelDensity(m_currentPixelDensity);
+    invalidateRendererState();
 }
 
 static String extractMIMETypeFromTypeAttributeForLookup(const String& typeAttribute)
@@ -438,7 +437,7 @@ void HTMLImageElement::scheduleAutoSizesResolution()
 {
     ASSERT(hasAutoSizes());
     // Defer source selection to avoid mutating the render tree during layout.
-    protect(protect(document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    protect(document())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -452,8 +451,7 @@ void HTMLImageElement::attributeChanged(const QualifiedName& name, const AtomStr
 
     switch (name.nodeName()) {
     case AttributeNames::altAttr:
-        if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer()))
-            renderImage->updateAltText();
+        invalidateRendererState();
         if (isInSelectOrDataListSubtree()) {
             if (RefPtr parent = parentElement())
                 parent->notifyDescendantsChanged();
@@ -474,15 +472,18 @@ void HTMLImageElement::attributeChanged(const QualifiedName& name, const AtomStr
         m_parsedUsemap = parseHTMLHashNameReference(newValue);
         if (isInTreeScope() && !m_parsedUsemap.isNull())
             treeScope->addImageElementByUsemap(m_parsedUsemap, *this);
+        invalidateRendererState();
         break;
     }
     case AttributeNames::loadingAttr:
         if (!LazyLoading::hasLazyAttributeValue(newValue))
             loadDeferredImage();
-        else if (!isConnected() && !m_imageLoader->image()) {
-            // An eager-to-lazy transition before the element is connected may need to defer a
-            // pending error queued for an empty/whitespace source. Re-run to re-evaluate deferral.
-            m_imageLoader->updateFromElementIgnoringPreviousError();
+        else if (!isConnected()) {
+            // Re-evaluate deferral for an eager-to-lazy transition before the element is connected.
+            if (RefPtr image = m_imageLoader->image(); !image)
+                m_imageLoader->updateFromElementIgnoringPreviousError();
+            else if (!m_imageLoader->isDeferred() && (image->isLoading() || image->stillNeedsLoad()))
+                m_imageLoader->updateFromElementIgnoringPreviousError(RelevantMutation::Yes);
         }
         break;
     case AttributeNames::referrerpolicyAttr: {
@@ -565,7 +566,7 @@ RenderPtr<RenderElement> HTMLImageElement::createElementRenderer(UniqueRef<Style
     if (style->content().isData())
         return RenderElement::createFor(*this, WTF::move(style));
 
-    return createRenderer<RenderImage>(RenderObject::Type::Image, *this, WTF::move(style), nullptr, m_currentPixelDensity);
+    return createRenderer<RenderImage>(RenderObject::Type::Image, *this, WTF::move(style));
 }
 
 bool HTMLImageElement::isReplaced(const Style::ComputedStyle* style) const
@@ -598,14 +599,13 @@ void HTMLImageElement::didAttachRenderers()
     ImageControlsMac::updateImageControls(*this);
 #endif
 
-    CheckedRef renderImageResource = renderImage->imageResource();
-    if (renderImageResource->cachedImage())
+    if (renderImage->isGeneratedContent())
         return;
-    renderImageResource->setCachedImage(protect(m_imageLoader->image()));
+    renderImage->setImage(m_imageLoader->styleImage());
 
     // If we have no image at all because we have no src attribute, set
     // image height and width for the alt text instead.
-    if (!m_imageLoader->image() && !renderImageResource->cachedImage())
+    if (!m_imageLoader->image() && !renderImage->cachedImage())
         renderImage->setImageSizeForAltText();
 
     // https://html.spec.whatwg.org/multipage/images.html#relevant-mutations
@@ -618,7 +618,7 @@ Node::NeedsPostConnectionSteps HTMLImageElement::insertionSteps(InsertionType in
 {
     FormAssociatedElement::elementInsertedIntoAncestor(*this, insertionType);
     if (!form())
-        resetFormOwner();
+        resetFormOwner(FallbackToCurrentForm::Yes);
 
     // Insert needs to complete first, before we start updating the loader. Loader dispatches events which could result
     // in callbacks back to this node.
@@ -663,9 +663,9 @@ void HTMLImageElement::removingSteps(RemovalType removalType, ContainerNode& old
 #endif
 }
 
-void HTMLImageElement::movingSteps(MovingType movingType, ContainerNode& oldParent)
+void HTMLImageElement::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
 {
-    HTMLElement::movingSteps(movingType, oldParent);
+    HTMLElement::movingSteps(movingType, oldParent, subtreeRoot);
 
     if (!m_parsedUsemap.isNull()) {
         if (movingType.didRemoveFromOldTreeScope)
@@ -701,10 +701,10 @@ LayoutSize HTMLImageElement::densityCorrectedNaturalSize() const
     // https://html.spec.whatwg.org/multipage/images.html#density-corrected-intrinsic-width-and-height
 
     RefPtr image = m_imageLoader->image();
-    if (!image || !image->hasImage())
+    if (!image || !image->hasImage() || m_imageLoader->isAwaitingLazyLoad())
         return { };
 
-    auto naturalDimensions = image->naturalDimensions(ImageOrientation::Orientation::FromImage);
+    auto naturalDimensions = image->naturalDimensions(ImageRenditionOptions::forStyle(protect(document()), protect(renderStyle()), currentURL()));
     return LayoutSize(HTMLImageDensityCorrectedSizing { m_currentPixelDensity }.resolve(naturalDimensions).size());
 }
 
@@ -788,7 +788,7 @@ String HTMLImageElement::completeURLsInAttributeValue(const URL& base, const Att
             for (const auto& candidate : imageCandidates) {
                 auto urlString = candidate.string.toString();
                 Ref document = this->document();
-                auto completeURL = base.isNull() ? document->encodingParseURL(urlString) : URL(base, urlString);
+                auto completeURL = base.isNull() ? document->encodingParseURL(urlString) : URL(base, urlString.impl());
                 if (document->shouldMaskURLForBindings(completeURL)) {
                     needsToResolveURLs = true;
                     break;
@@ -906,7 +906,7 @@ void HTMLImageElement::addCandidateSubresourceURLs(OrderedHashSet<URL>& urls) co
 {
     auto src = attributeWithoutSynchronization(srcAttr);
     if (!src.isEmpty()) {
-        URL url { resolveURLStringIfNeeded(src) };
+        URL url { resolveURLStringIfNeeded(src).releaseImpl() };
         if (!url.isNull())
             urls.add(url);
     }
@@ -963,12 +963,8 @@ ImageOrientation HTMLImageElement::orientationForSourceImage()
 ImageRenditionOptions HTMLImageElement::renditionOptionsForSourceImage()
 {
     Ref document = this->document();
-    auto rendition = ImageRenditionOptions::forDocument(document);
-    if (CheckedPtr style = renderStyle() ? renderStyle() : computedStyle())
-        rendition.setImageURL(document, currentURL(), { }, style->linkParametersOutOfLine());
-    else
-        rendition.setImageURL(document, currentURL());
-    return rendition;
+    CheckedPtr style = renderStyle() ? renderStyle() : computedStyle();
+    return ImageRenditionOptions::forStyle(document, style.get(), currentURL());
 }
 
 std::optional<DrawableImage> HTMLImageElement::drawableImageForSourceImage(const ImageSizingContext& sizing)
@@ -977,8 +973,9 @@ std::optional<DrawableImage> HTMLImageElement::drawableImageForSourceImage(const
     if (!image)
         return std::nullopt;
     auto orientation = sizing.appliesImageOrientation() ? orientationForSourceImage() : ImageOrientation::Orientation::FromImage;
-    auto concreteObjectSize = sizing.resolve(image->naturalDimensions(orientation));
-    return DrawableImage { image.releaseNonNull(), ImageDrawDescriptor { concreteObjectSize, renditionOptionsForSourceImage(), orientation } };
+    auto rendition = renditionOptionsForSourceImage();
+    auto concreteObjectSize = sizing.resolve(image->naturalDimensions(rendition, orientation));
+    return DrawableImage { image.releaseNonNull(), ImageDrawDescriptor { concreteObjectSize, WTF::move(rendition), orientation } };
 }
 
 ImageRequestState HTMLImageElement::currentRequestState() const
@@ -1269,6 +1266,16 @@ IntersectionObserverData* HTMLImageElement::intersectionObserverDataIfExists() c
 {
     return m_intersectionObserverData.get();
 }
+
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+void HTMLImageElement::setPrefersSpatialSceneLayer(bool prefers)
+{
+    if (m_prefersSpatialSceneLayer == prefers)
+        return;
+    m_prefersSpatialSceneLayer = prefers;
+    invalidateStyle();
+}
+#endif
 
 #if ENABLE(IMAGE_ELEMENT_IMMERSIVE)
 

@@ -59,12 +59,9 @@ public:
     const String& settings() const LIFETIME_BOUND { return m_settings; }
     const String& cueText() const LIFETIME_BOUND { return m_cueText; }
 
-    String toJSONString() const;
+    RefPtr<StringImpl> toJSONString() const;
 
     WEBCORE_EXPORT bool parse(const ByteView&, unsigned& offset) override;
-
-    ISOWebVTTCue isolatedCopy() const &;
-    ISOWebVTTCue isolatedCopy() &&;
 
 private:
     MediaTime m_presentationTime;
@@ -86,10 +83,12 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::ISOWebVTTCue> {
-    static String toString(const WebCore::ISOWebVTTCue& cue)
+    static RefPtr<StringImpl> toString(const WebCore::ISOWebVTTCue& cue)
     {
         return cue.toJSONString();
     }
 };
+
+template<> inline constexpr bool isCrossThreadShareable<WebCore::ISOWebVTTCue> = true;
 
 } // namespace WTF

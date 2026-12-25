@@ -46,6 +46,7 @@
 #include "FrameInfoData.h"
 #include "GPUProcessMessages.h"
 #include "GPUProcessProxy.h"
+#include "GlobalPreferenceOverridesController.h"
 #include "ITPThirdPartyData.h"
 #include "LegacyGlobalSettings.h"
 #include "LoadedWebArchive.h"
@@ -134,6 +135,7 @@
 
 #if PLATFORM(WIN)
 #include <wincrypt.h>
+#include <wtf/WorkQueue.h>
 #include <wtf/text/StringBuilder.h>
 #endif
 
@@ -197,6 +199,80 @@ void NetworkProcessProxy::didBecomeUnresponsive()
 }
 
 #if PLATFORM(WIN)
+static Vector<uint8_t> certificateAsPEM(PCCERT_CONTEXT certificate)
+{
+    DWORD length = 0;
+    if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, nullptr, &length) || !length)
+        return { };
+    Vector<char> text(length);
+    if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, text.mutableSpan().data(), &length))
+        return { };
+    return Vector<uint8_t> { byteCast<uint8_t>(text.span().first(length)) };
+}
+
+static PCCERT_CONTEXT certificateFromPEM(const Vector<uint8_t>& pem)
+{
+    auto text = byteCast<char>(pem.span());
+    DWORD length = 0;
+    if (text.empty() || !::CryptStringToBinaryA(text.data(), text.size(), CRYPT_STRING_BASE64HEADER, nullptr, &length, nullptr, nullptr) || !length)
+        return nullptr;
+    Vector<BYTE> data(length);
+    if (!::CryptStringToBinaryA(text.data(), text.size(), CRYPT_STRING_BASE64HEADER, data.mutableSpan().data(), &length, nullptr, nullptr))
+        return nullptr;
+    return ::CertCreateCertificateContext(X509_ASN_ENCODING, data.span().data(), length);
+}
+
+// May fetch certificates from the network, so never on the main thread.
+static Vector<Vector<uint8_t>> issuersTrustedByWindows(const Vector<Vector<uint8_t>>& certificateChain)
+{
+    Vector<Vector<uint8_t>> issuers;
+    PCCERT_CONTEXT server = certificateFromPEM(certificateChain.first());
+    if (!server)
+        return issuers;
+
+    HCERTSTORE sent = ::CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
+    for (size_t i = 1; sent && i < certificateChain.size(); ++i) {
+        if (PCCERT_CONTEXT certificate = certificateFromPEM(certificateChain[i])) {
+            ::CertAddCertificateContextToStore(sent, certificate, CERT_STORE_ADD_ALWAYS, nullptr);
+            ::CertFreeCertificateContext(certificate);
+        }
+    }
+
+    LPSTR serverAuthentication[] = { const_cast<LPSTR>(szOID_PKIX_KP_SERVER_AUTH) };
+    CERT_CHAIN_PARA parameters { };
+    parameters.cbSize = sizeof(parameters);
+    parameters.RequestedUsage.dwType = USAGE_MATCH_TYPE_OR;
+    parameters.RequestedUsage.Usage.cUsageIdentifier = 1;
+    parameters.RequestedUsage.Usage.rgpszUsageIdentifier = serverAuthentication;
+    PCCERT_CHAIN_CONTEXT chain = nullptr;
+    if (::CertGetCertificateChain(nullptr, server, nullptr, sent, &parameters, 0, nullptr, &chain)) {
+        // The name of the server is left to curl, which checks it when the request is made again.
+        SSL_EXTRA_CERT_CHAIN_POLICY_PARA sslParameters { };
+        sslParameters.cbSize = sizeof(sslParameters);
+        sslParameters.dwAuthType = AUTHTYPE_SERVER;
+        CERT_CHAIN_POLICY_PARA policy { };
+        policy.cbSize = sizeof(policy);
+        policy.pvExtraPolicyPara = &sslParameters;
+        CERT_CHAIN_POLICY_STATUS status { };
+        status.cbSize = sizeof(status);
+        if (chain->TrustStatus.dwErrorStatus == CERT_TRUST_NO_ERROR && chain->cChain
+            && ::CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status) && !status.dwError) {
+            auto* elements = chain->rgpChain[0];
+            // A certificate the user trusts by itself is its own issuer.
+            for (DWORD i = elements->cElement > 1 ? 1 : 0; i < elements->cElement; ++i) {
+                auto pem = certificateAsPEM(elements->rgpElement[i]->pCertContext);
+                if (!pem.isEmpty())
+                    issuers.append(WTF::move(pem));
+            }
+        }
+        ::CertFreeCertificateChain(chain);
+    }
+    if (sent)
+        ::CertCloseStore(sent, 0);
+    ::CertFreeCertificateContext(server);
+    return issuers;
+}
+
 // The certificates of the user's Windows root store that may vouch for servers, as curl would
 // take them from the store itself (CURLSSLOPT_NATIVE_CA).
 static String trustedRootCertificatesAsPEM()
@@ -224,13 +300,7 @@ static String trustedRootCertificatesAsPEM()
                     continue;
             }
         }
-        DWORD length = 0;
-        if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, nullptr, &length) || !length)
-            continue;
-        Vector<char> text(length);
-        if (!::CryptBinaryToStringA(certificate->pbCertEncoded, certificate->cbCertEncoded, CRYPT_STRING_BASE64HEADER, text.mutableSpan().data(), &length))
-            continue;
-        pem.append(StringView { byteCast<Latin1Character>(text.span().first(length)) });
+        pem.append(StringView { byteCast<Latin1Character>(certificateAsPEM(certificate).span()) });
     }
     ::CertCloseStore(store, 0);
     return pem.toString();
@@ -285,7 +355,7 @@ void NetworkProcessProxy::sendCreationParametersToNewProcess()
         parameters.allowedFilePaths.add(it->key.coreProcessIdentifier(), copyToVector(it->value));
 
 #if PLATFORM(COCOA)
-    parameters.isParentProcessFullWebBrowserOrRunningTest = isFullWebBrowserOrRunningTest();
+    parameters.isParentProcessFullWebBrowserOrRunningTest = isFullWebBrowserOrRunningTest(applicationBundleIdentifierForProcessLaunch());
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -302,6 +372,9 @@ void NetworkProcessProxy::sendCreationParametersToNewProcess()
 #endif
 
     WebProcessPool::platformInitializeNetworkProcess(parameters);
+#if HAVE(SECURITY_OVERRIDES)
+    m_isSecurityOverridesEnabled = parameters.enableSecurityOverrides;
+#endif
     sendWithAsyncReply(Messages::NetworkProcess::InitializeNetworkProcess(WTF::move(parameters)), [weakThis = WeakPtr { *this }, initializationActivityAndGrant = initializationActivityAndGrant()](IPC::Connection* connection) {
         if (!connection)
             return;
@@ -415,6 +488,14 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
         if (!page->corsDisablingPatterns().isEmpty())
             corsDisablingPatternsPerPage.add(page->webPageIDInMainFrameProcess(), page->corsDisablingPatterns());
     }
+    for (auto& weakRemotePage : webProcessProxy.remotePages()) {
+        RefPtr remotePage { weakRemotePage };
+        if (!remotePage)
+            continue;
+        RefPtr page = remotePage->page();
+        if (page && !page->corsDisablingPatterns().isEmpty())
+            corsDisablingPatternsPerPage.add(remotePage->pageID(), page->corsDisablingPatterns());
+    }
     auto& cookiesData = webProcessProxy.allowedFirstPartiesForCookiesData();
     NetworkProcessConnectionParameters parameters {
         .sharedPreferencesForWebProcess = *webProcessProxy.sharedPreferencesForWebProcess(),
@@ -484,12 +565,12 @@ void NetworkProcessProxy::synthesizeAppIsBackground(bool background)
         applicationWillEnterForeground();
 }
 
-Ref<DownloadProxy> NetworkProcessProxy::createDownloadProxy(WebsiteDataStore& dataStore, Ref<API::DownloadClient>&& client, const ResourceRequest& resourceRequest, const std::optional<FrameInfoData>& frameInfo, WebPageProxy* originatingPage)
+Ref<DownloadProxy> NetworkProcessProxy::createDownloadProxy(WebsiteDataStore& dataStore, Ref<API::DownloadClient>&& client, const ResourceRequest& resourceRequest, RefPtr<API::FrameInfo>&& frameInfo, WebPageProxy* originatingPage)
 {
     if (!m_downloadProxyMap)
         lazyInitialize(m_downloadProxyMap, makeUniqueWithoutRefCountedCheck<DownloadProxyMap>(*this));
 
-    return protect(*m_downloadProxyMap)->createDownloadProxy(dataStore, WTF::move(client), resourceRequest, frameInfo, originatingPage);
+    return protect(*m_downloadProxyMap)->createDownloadProxy(dataStore, WTF::move(client), resourceRequest, WTF::move(frameInfo), originatingPage);
 }
 
 void NetworkProcessProxy::dataTaskWithRequest(WebPageProxy& page, PAL::SessionID sessionID, WebCore::ResourceRequest&& request, const std::optional<SecurityOriginData>& topOrigin, bool shouldRunAtForegroundPriority, CompletionHandler<void(API::DataTask&)>&& completionHandler)
@@ -599,7 +680,8 @@ void NetworkProcessProxy::networkProcessDidTerminate(ProcessTerminationReason re
         processPool->networkProcessDidTerminate(*this, reason);
     for (auto& websiteDataStore : copyToVectorOf<Ref<WebsiteDataStore>>(m_websiteDataStores))
         websiteDataStore->networkProcessDidTerminate(*this);
-    for (auto& task : m_dataTasks.values())
+    auto dataTasks = copyToVector(m_dataTasks.values());
+    for (auto& task : borrow(dataTasks))
         task->networkProcessCrashed();
     m_dataTasks.clear();
 }
@@ -635,8 +717,9 @@ void NetworkProcessProxy::didReceiveInvalidMessage(IPC::Connection& connection, 
     networkProcessDidTerminate(ProcessTerminationReason::Crash);
 }
 
-void NetworkProcessProxy::processAuthenticationChallenge(PAL::SessionID sessionID, Ref<AuthenticationChallengeProxy>&& authenticationChallenge)
+void NetworkProcessProxy::processAuthenticationChallenge(PAL::SessionID sessionID, Ref<AuthenticationChallengeProxy>&& authenticationChallengeMoveIn)
 {
+    Ref authenticationChallenge = WTF::move(authenticationChallengeMoveIn);
     RefPtr store = websiteDataStoreFromSessionID(sessionID);
     if (!store || authenticationChallenge->core().protectionSpace().authenticationScheme() != ProtectionSpace::AuthenticationScheme::ServerTrustEvaluationRequested) {
         authenticationChallenge->listener().completeChallenge(AuthenticationChallengeDisposition::PerformDefaultHandling);
@@ -1512,6 +1595,16 @@ void NetworkProcessProxy::setFirstPartyWebsiteDataRemovalModeForTesting(PAL::Ses
     sendWithAsyncReply(Messages::NetworkProcess::SetFirstPartyWebsiteDataRemovalModeForTesting(sessionID, mode), WTF::move(completionHandler));
 }
 
+void NetworkProcessProxy::setScriptWrittenStorageRemovalEnabled(PAL::SessionID sessionID, bool enabled, CompletionHandler<void()>&& completionHandler)
+{
+    if (!canSendMessage()) {
+        completionHandler();
+        return;
+    }
+
+    sendWithAsyncReply(Messages::NetworkProcess::SetScriptWrittenStorageRemovalEnabled(sessionID, enabled), WTF::move(completionHandler));
+}
+
 void NetworkProcessProxy::setExemptAllowlistedCookiesFromITP(PAL::SessionID sessionID, bool exempt, CompletionHandler<void()>&& completionHandler)
 {
     if (!canSendMessage()) {
@@ -1540,6 +1633,11 @@ void NetworkProcessProxy::setFirstPartyHostCNAMEDomainForTesting(PAL::SessionID 
 void NetworkProcessProxy::setThirdPartyCNAMEDomainForTesting(PAL::SessionID sessionID, const WebCore::RegistrableDomain& domain, CompletionHandler<void()>&& completionHandler)
 {
     sendWithAsyncReply(Messages::NetworkProcess::SetThirdPartyCNAMEDomainForTesting(sessionID, domain), WTF::move(completionHandler));
+}
+
+void NetworkProcessProxy::setResolvedCNAMEChainForTesting(PAL::SessionID sessionID, const String& host, const Vector<String>& chain, CompletionHandler<void()>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::NetworkProcess::SetResolvedCNAMEChainForTesting(sessionID, host, chain), WTF::move(completionHandler));
 }
 
 void NetworkProcessProxy::setDomainsWithUserInteraction(HashSet<WebCore::RegistrableDomain>&& domains)
@@ -1849,7 +1947,7 @@ void NetworkProcessProxy::requestStorageSpace(PAL::SessionID sessionID, const We
                 completionHandler({ });
                 return;
             }
-            auto name = makeString(FileSystem::encodeForFileName(origin.topOrigin.host()), " content"_s);
+            auto name = makeString(FileSystem::encodeForFileName(origin.topOrigin.host().impl()), " content"_s);
             page->requestStorageSpace(page->mainFrame()->frameID(), origin.topOrigin.databaseIdentifier(), name, name, currentQuota, currentSize, currentSize, spaceRequired, [completionHandler = WTF::move(completionHandler)](auto quota) mutable {
                 completionHandler(quota);
             });
@@ -2086,8 +2184,8 @@ void NetworkProcessProxy::processPushMessage(PAL::SessionID sessionID, const Web
             permissions = WebNotificationManagerProxy::serviceWorkerManagerSingleton().notificationPermissions();
 
         auto origin = SecurityOriginData::fromURL(pushMessage.registrationURL).toString();
-        if (auto it = permissions.find(origin); it != permissions.end())
-            permission = it->value ? PushPermissionState::Granted : PushPermissionState::Denied;
+        if (auto isGranted = permissions.getOptional(origin))
+            permission = *isGranted ? PushPermissionState::Granted : PushPermissionState::Denied;
     }
 #endif
 
@@ -2447,19 +2545,92 @@ void NetworkProcessProxy::openLocalFileForReading(WebPageProxyIdentifier webPage
     completionHandler(WTF::move(file));
 }
 
+void NetworkProcessProxy::findIssuersOfServerCertificate(WebCore::CertificateInfo&& serverCertificate, CompletionHandler<void(WebCore::CertificateInfo&&)>&& completionHandler)
+{
+    constexpr size_t maximumChainLength = 32;
+    if (serverCertificate.isEmpty() || serverCertificate.certificateChain().size() > maximumChainLength)
+        return completionHandler({ });
+
+    // Several at once: one certificate that Windows looks for in vain must not hold up the others.
+    static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue = ConcurrentWorkQueue::create("Server certificate issuers"_s);
+    queue.get()->dispatch([serverCertificate = WTF::move(serverCertificate), completionHandler = WTF::move(completionHandler)]() mutable {
+        auto issuers = issuersTrustedByWindows(serverCertificate.certificateChain());
+        callOnMainRunLoop([issuers = WTF::move(issuers), completionHandler = WTF::move(completionHandler)]() mutable {
+            completionHandler(WebCore::CertificateInfo { 0, WTF::move(issuers) });
+        });
+    });
+}
+
 void NetworkProcessProxy::brokerFilesForReading(const Vector<String>& paths)
 {
     if (!isSandboxed())
         return;
+    Vector<String> normalPaths;
     for (auto& path : paths) {
         if (path.isEmpty())
             continue;
-        auto file = Win32Handle::adopt(::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-        BY_HANDLE_FILE_INFORMATION information { };
-        if (!file || !::GetFileInformationByHandle(file.get(), &information) || information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            continue;
-        send(Messages::NetworkProcess::AddBrokeredFile(path, WTF::move(file), false), 0);
+        normalPaths.append(FileSystem::lexicallyNormal(path.impl()));
+        m_pathsChosenByUser.add(normalPaths.last());
     }
+    send(Messages::NetworkProcess::AddBrokeredPaths(WTF::move(normalPaths)), 0);
+}
+
+static Win32Handle openToRead(const String& path)
+{
+    // FILE_FLAG_BACKUP_SEMANTICS opens folders too.
+    return Win32Handle::adopt(::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+}
+
+static String resolvedPath(const Win32Handle& file)
+{
+    DWORD length = ::GetFinalPathNameByHandleW(file.get(), nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!length)
+        return { };
+    Vector<wchar_t> buffer(length);
+    length = ::GetFinalPathNameByHandleW(file.get(), buffer.mutableSpan().data(), buffer.size(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!length || length >= buffer.size())
+        return { };
+    return String { spanReinterpretCast<const char16_t>(buffer.span().first(length)) };
+}
+
+static bool isInFolder(const String& path, const String& folder)
+{
+    return path.startsWith(folder) && path.length() > folder.length() && (folder.endsWith('\\') || path[folder.length()] == '\\');
+}
+
+void NetworkProcessProxy::openChosenPathForReading(const String& path, CompletionHandler<void(Win32Handle&&)>&& completionHandler)
+{
+    if (path.isEmpty() || path != String { FileSystem::lexicallyNormal(path.impl()) })
+        return completionHandler({ });
+
+    String chosenPath;
+    if (m_pathsChosenByUser.contains(path))
+        chosenPath = path;
+    else {
+        for (auto& candidate : m_pathsChosenByUser) {
+            if (isInFolder(path, candidate)) {
+                chosenPath = candidate;
+                break;
+            }
+        }
+    }
+    if (chosenPath.isNull())
+        return completionHandler({ });
+
+    // Not on the main thread: the disk may be slow or on the network.
+    static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue = ConcurrentWorkQueue::create("Files chosen by the user"_s);
+    queue.get()->dispatch([path, chosenPath, completionHandler = WTF::move(completionHandler)]() mutable {
+        auto file = openToRead(path);
+        if (file && path != chosenPath) {
+            // A link in the chosen folder must not lead out of it.
+            auto folder = resolvedPath(openToRead(chosenPath));
+            if (folder.isNull() || !isInFolder(resolvedPath(file), folder))
+                file = { };
+        }
+        callOnMainRunLoop([file = WTF::move(file), completionHandler = WTF::move(completionHandler)]() mutable {
+            completionHandler(WTF::move(file));
+        });
+    });
 }
 
 bool NetworkProcessProxy::createDownloadDestination(const String& path, bool allowOverwrite)
@@ -2479,6 +2650,23 @@ void NetworkProcessProxy::receivedQualifiedServerTrust(WebKit::WebPageProxyIdent
     if (RefPtr page = WebPageProxy::fromIdentifier(webPageID))
         page->receivedQualifiedServerTrust(WTF::move(serverTrust), WTF::move(qualifiedServerTrust));
 }
+
+#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+void NetworkProcessProxy::setSecurityOverridesForTesting(std::optional<HashMap<String, String>>&& overrides, CompletionHandler<void()>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::NetworkProcess::SetSecurityOverridesForTesting { WTF::move(overrides) }, WTF::move(completionHandler));
+}
+#endif
+
+#if HAVE(SECURITY_OVERRIDES)
+void NetworkProcessProxy::setSecurityOverrides(HashMap<String, String>&& overrides)
+{
+    // Only a network process launched to observe the overrides may deliver them.
+    MESSAGE_CHECK(m_isSecurityOverridesEnabled);
+
+    GlobalPreferenceOverridesController::singleton().scheduleOverrides(WTF::move(overrides));
+}
+#endif
 
 } // namespace WebKit
 

@@ -134,14 +134,14 @@ private:
     BindGroup(ArgumentBufferAllocation vertexArgumentBuffer, ArgumentBufferAllocation fragmentArgumentBuffer, ArgumentBufferAllocation computeArgumentBuffer, Vector<BindableResources>&&, const BindGroupLayout&, DynamicBuffersContainer&&, SamplersContainer&&, ShaderStageArray<ExternalTextureIndices>&&, uint32_t uniqueIdentifier, Device&);
     BindGroup(Device&);
 
-    const ArgumentBufferAllocation m_vertexArgumentBuffer { };
-    const ArgumentBufferAllocation m_fragmentArgumentBuffer { };
-    const ArgumentBufferAllocation m_computeArgumentBuffer { };
+    ArgumentBufferAllocation m_vertexArgumentBuffer { };
+    ArgumentBufferAllocation m_fragmentArgumentBuffer { };
+    ArgumentBufferAllocation m_computeArgumentBuffer { };
 
     const Ref<Device> m_device;
     Vector<BindableResources> m_resources;
     const RefPtr<const BindGroupLayout> m_bindGroupLayout;
-    DynamicBuffersContainer m_dynamicBuffers;
+    const DynamicBuffersContainer m_dynamicBuffers;
     HashMap<uint32_t, uint32_t> m_dynamicOffsetsIndices;
     mutable HashMap<uint64_t, uint32_t> m_validatedBindGroup;
     SamplersContainer m_samplers;

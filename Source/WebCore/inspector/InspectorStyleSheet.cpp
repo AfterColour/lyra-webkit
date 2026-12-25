@@ -62,6 +62,7 @@
 #include "InspectorCSSAgent.h"
 #include "InspectorDOMAgent.h"
 #include "InspectorIdentifierRegistry.h"
+#include "InspectorInstrumentation.h"
 #include "InspectorResourceUtilities.h"
 #include "MediaList.h"
 #include "Node.h"
@@ -76,7 +77,9 @@
 #include "StyleSheetList.h"
 #include <JavaScriptCore/ContentSearchUtilities.h>
 #include <JavaScriptCore/RegularExpression.h>
+#include <wtf/Borrow.h>
 #include <wtf/NotFound.h>
+#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/ParsingUtilities.h>
@@ -261,9 +264,16 @@ void ParsedStyleSheet::setText(const String& text)
     setSourceData(nullptr);
 }
 
+void ParsedStyleSheet::clearText()
+{
+    m_hasText = false;
+    m_text = { };
+    setSourceData(nullptr);
+}
+
 static void flattenSourceData(RuleSourceDataList& dataList, RuleSourceDataList& target)
 {
-    for (auto& data : dataList) {
+    for (auto& data : borrow(dataList)) {
         switch (flatteningStrategyForStyleRuleType(data->type)) {
         case RuleFlatteningStrategy::CommitSelfThenChildren:
             target.append(data.copyRef());
@@ -441,7 +451,7 @@ void StyleSheetHandler::endRuleBody(unsigned offset)
             unsigned bodyStart = rule->ruleBodyRange.start;
 
             Vector<unsigned> childStarts(ReserveCapacityTag { }, rule->childRules.size());
-            for (auto& child : rule->childRules)
+            for (auto& child : borrow(rule->childRules))
                 childStarts.append(child->ruleHeaderRange.start);
 
             // Assign each property to a gap:
@@ -451,8 +461,9 @@ void StyleSheetHandler::endRuleBody(unsigned offset)
             unsigned gapCount = childStarts.size() + 1;
             Vector<Vector<CSSPropertySourceData>> propertyGaps;
             propertyGaps.resize(gapCount);
+            Borrow borrowedPropertyGaps { propertyGaps };
 
-            for (auto& property : rule->styleSourceData->propertyData) {
+            for (auto& property : borrow(rule->styleSourceData->propertyData)) {
                 unsigned absStart = bodyStart + property.range.start;
                 unsigned gapIndex = 0;
                 for (unsigned i = 0; i < childStarts.size(); ++i) {
@@ -461,7 +472,7 @@ void StyleSheetHandler::endRuleBody(unsigned offset)
                     else
                         break;
                 }
-                propertyGaps[gapIndex].append(property);
+                borrowedPropertyGaps[gapIndex].append(property);
             }
 
             bool hasInterleavedProperties = false;
@@ -478,7 +489,7 @@ void StyleSheetHandler::endRuleBody(unsigned offset)
             if (needsInferredEntries) {
                 auto parentSourceData = CSSStyleSourceData::create();
                 if (isStyleRule)
-                    parentSourceData->propertyData = WTF::move(propertyGaps[0]);
+                    parentSourceData->propertyData = WTF::move(borrowedPropertyGaps[0]);
 
                 RuleSourceDataList newChildRules;
 
@@ -489,21 +500,24 @@ void StyleSheetHandler::endRuleBody(unsigned offset)
                     inferredStyleRule->ruleHeaderRange = rule->ruleHeaderRange;
                     inferredStyleRule->ruleBodyRange = rule->ruleBodyRange;
                     inferredStyleRule->styleSourceData = CSSStyleSourceData::create();
-                    inferredStyleRule->styleSourceData->propertyData = WTF::move(propertyGaps[0]);
+                    inferredStyleRule->styleSourceData->propertyData = WTF::move(borrowedPropertyGaps[0]);
                     newChildRules.append(WTF::move(inferredStyleRule));
                 }
 
-                for (unsigned i = 0; i < rule->childRules.size(); ++i) {
-                    newChildRules.append(WTF::move(rule->childRules[i]));
+                {
+                    Borrow childRules { rule->childRules };
+                    for (unsigned i = 0; i < childRules->size(); ++i) {
+                        newChildRules.append(WTF::move(childRules[i]));
 
-                    if (!propertyGaps[i + 1].isEmpty()) {
-                        auto inferredStyleRule = CSSRuleSourceData::create(StyleRuleType::NestedDeclarations);
-                        inferredStyleRule->isImplicitlyNested = true;
-                        inferredStyleRule->ruleHeaderRange = rule->ruleHeaderRange;
-                        inferredStyleRule->ruleBodyRange = rule->ruleBodyRange;
-                        inferredStyleRule->styleSourceData = CSSStyleSourceData::create();
-                        inferredStyleRule->styleSourceData->propertyData = WTF::move(propertyGaps[i + 1]);
-                        newChildRules.append(WTF::move(inferredStyleRule));
+                        if (!propertyGaps[i + 1].isEmpty()) {
+                            auto inferredStyleRule = CSSRuleSourceData::create(StyleRuleType::NestedDeclarations);
+                            inferredStyleRule->isImplicitlyNested = true;
+                            inferredStyleRule->ruleHeaderRange = rule->ruleHeaderRange;
+                            inferredStyleRule->ruleBodyRange = rule->ruleBodyRange;
+                            inferredStyleRule->styleSourceData = CSSStyleSourceData::create();
+                            inferredStyleRule->styleSourceData->propertyData = WTF::move(borrowedPropertyGaps[i + 1]);
+                            newChildRules.append(WTF::move(inferredStyleRule));
+                        }
                     }
                 }
 
@@ -544,10 +558,11 @@ static inline void fixUnparsedProperties(std::span<const CharacterType> characte
     
     unsigned styleStart = ruleData->ruleBodyRange.start;
     
-    CSSPropertySourceData* nextData = &(propertyData.at(0));
+    Borrow borrowedPropertyData { propertyData };
+    auto* nextData = &(borrowedPropertyData->at(0));
     for (unsigned i = 0; i < size; ++i) {
         CSSPropertySourceData* currentData = nextData;
-        nextData = i < size - 1 ? &(propertyData.at(i + 1)) : nullptr;
+        nextData = i < size - 1 ? &(borrowedPropertyData->at(i + 1)) : nullptr;
         
         if (currentData->parsedOk)
             continue;
@@ -655,7 +670,8 @@ void StyleSheetHandler::observeComment(unsigned startOffset, unsigned endOffset)
     Vector<CSSPropertySourceData>& commentPropertyData = sourceData.first()->styleSourceData->propertyData;
     if (commentPropertyData.size() != 1)
         return;
-    CSSPropertySourceData& propertyData = commentPropertyData.at(0);
+    Borrow borrowedCommentPropertyData { commentPropertyData };
+    auto& propertyData = borrowedCommentPropertyData->at(0);
     bool parsedOk = propertyData.parsedOk || propertyData.name.startsWith("-moz-"_s) || propertyData.name.startsWith("-o-"_s) || propertyData.name.startsWith("-webkit-"_s) || propertyData.name.startsWith("-ms-"_s);
     if (!parsedOk || propertyData.range.length() != commentText.length())
         return;
@@ -717,7 +733,7 @@ static RefPtr<CSSRuleList> asCSSRuleList(CSSRule* rule)
 static String sourceURLForCSSRule(CSSRule& rule)
 {
     if (RefPtr parentStyleSheet = rule.parentStyleSheet()) {
-        if (auto sourceURL = parentStyleSheet->contents().baseURL().string(); !sourceURL.isEmpty())
+        if (String sourceURL = parentStyleSheet->contents().baseURL().string(); !sourceURL.isEmpty())
             return sourceURL;
 
         if (RefPtr ownerDocument = parentStyleSheet->ownerDocument())
@@ -910,7 +926,7 @@ Vector<InspectorStyleProperty> InspectorStyle::collectProperties(bool includeAll
         auto styleDeclarationOrException = text();
         ASSERT(!styleDeclarationOrException.hasException());
         String styleDeclaration = styleDeclarationOrException.hasException() ? emptyString() : styleDeclarationOrException.releaseReturnValue();
-        for (auto& sourceData : *sourcePropertyData) {
+        for (auto& sourceData : borrow(*sourcePropertyData)) {
             InspectorStyleProperty p(sourceData, true, sourceData.disabled);
             p.setRawTextFromStyleDeclaration(styleDeclaration);
             result.append(p);
@@ -958,7 +974,7 @@ Ref<Inspector::Protocol::CSS::CSSStyle> InspectorStyle::styleWithProperties()
     auto sourceData = extractSourceData();
     unsigned ruleBodyRangeStart = sourceData ? sourceData->ruleBodyRange.start : 0;
 
-    for (auto& styleProperty : properties) {
+    for (auto& styleProperty : borrow(properties)) {
         const CSSPropertySourceData& propertyEntry = styleProperty.sourceData;
         const String& name = propertyEntry.name;
 
@@ -1012,11 +1028,11 @@ Ref<Inspector::Protocol::CSS::CSSStyle> InspectorStyle::styleWithProperties()
                 if (activeIt != propertyNameToPreviousActiveProperty.end()) {
                     Ref previousActiveProperty = activeIt->value;
                     if (propertyEntry.parsedOk) {
-                        auto newPriority = previousActiveProperty->getString("priority"_s);
+                        String newPriority = previousActiveProperty->getString("priority"_s);
                         if (!!newPriority)
                             previousPriority = newPriority;
 
-                        auto newStatus = previousActiveProperty->getString("status"_s);
+                        String newStatus = previousActiveProperty->getString("status"_s);
                         if (!!newStatus) {
                             previousStatus = newStatus;
                             if (previousStatus != Inspector::Protocol::Helpers::getEnumConstantValue(Inspector::Protocol::CSS::CSSPropertyStatus::Inactive)) {
@@ -1168,6 +1184,7 @@ String InspectorStyleSheet::finalURL() const
 
 void InspectorStyleSheet::reparseStyleSheet(const String& text)
 {
+    SetForScope isMutatingPageStyleSheet { m_isMutatingPageStyleSheet, true };
     RefPtr pageStyleSheet = m_pageStyleSheet;
     {
         // Have a separate scope for clearRules() (bug 95324).
@@ -1205,6 +1222,9 @@ ExceptionOr<String> InspectorStyleSheet::ruleHeaderText(const InspectorCSSId& id
     if (RefPtr cssKeyframeRule = dynamicDowncast<CSSKeyframeRule>(rule.get()))
         return cssKeyframeRule->keyText();
 
+    if (!ensureParsedDataReady())
+        return Exception { ExceptionCode::NotFoundError };
+
     auto sourceData = ruleSourceDataFor(rule.get());
     if (!sourceData)
         return Exception { ExceptionCode::NotFoundError };
@@ -1215,6 +1235,7 @@ ExceptionOr<String> InspectorStyleSheet::ruleHeaderText(const InspectorCSSId& id
 
 ExceptionOr<void> InspectorStyleSheet::setRuleHeaderText(const InspectorCSSId& id, const String& newHeaderText)
 {
+    SetForScope isMutatingPageStyleSheet { m_isMutatingPageStyleSheet, true };
     if (!m_pageStyleSheet)
         return Exception { ExceptionCode::NotSupportedError };
 
@@ -1282,6 +1303,7 @@ ExceptionOr<void> InspectorStyleSheet::setRuleHeaderText(const InspectorCSSId& i
 
 ExceptionOr<CSSStyleRule*> InspectorStyleSheet::addRule(const String& selector)
 {
+    SetForScope isMutatingPageStyleSheet { m_isMutatingPageStyleSheet, true };
     RefPtr pageStyleSheet = m_pageStyleSheet;
     if (!pageStyleSheet)
         return Exception { ExceptionCode::NotSupportedError };
@@ -1332,6 +1354,7 @@ ExceptionOr<CSSStyleRule*> InspectorStyleSheet::addRule(const String& selector)
 
 ExceptionOr<void> InspectorStyleSheet::deleteRule(const InspectorCSSId& id)
 {
+    SetForScope isMutatingPageStyleSheet { m_isMutatingPageStyleSheet, true };
     if (!m_pageStyleSheet)
         return Exception { ExceptionCode::NotSupportedError };
 
@@ -1364,6 +1387,11 @@ CSSRule* InspectorStyleSheet::ruleForId(const InspectorCSSId& id) const
         return nullptr;
 
     ASSERT(!id.isEmpty());
+
+    // FIXME: <webkit.org/b/333945> An old id is accepted again once any reader gets new ids.
+    if (m_pageRuleOrderMutationCountWhenRuleIdsWereGivenOut && *m_pageRuleOrderMutationCountWhenRuleIdsWereGivenOut != m_pageRuleOrderMutationCount)
+        return nullptr;
+
     ensureFlatRules();
     return id.ordinal() >= m_flatRules.size() ? nullptr : m_flatRules.at(id.ordinal()).get();
 }
@@ -1436,18 +1464,18 @@ static Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSSelector>> selectorsFromSo
 
     auto result = JSON::ArrayOf<Inspector::Protocol::CSS::CSSSelector>::create();
     unsigned selectorIndex = 0;
-    for (auto& range : sourceData->selectorRanges) {
+    for (auto& range : borrow(sourceData->selectorRanges)) {
         // If we don't have a selector, that means the SourceData for this CSSStyleSheet
         // no longer matches up with the actual rules in the CSSStyleSheet.
         ASSERT(selectorIndex < selectors.size());
         if (selectorIndex >= selectors.size())
             break;
 
-        String selectorText = sheetText.substring(range.start, range.length());
+        RefPtr<StringImpl> selectorText = sheetText.substring(range.start, range.length()).releaseImpl();
 
         // We don't want to see any comments in the selector components, only the meaningful parts.
         replace(selectorText, comment, String());
-        result->addItem(buildObjectForSelectorHelper(selectorText.trim(deprecatedIsSpaceOrNewline), *selectors.at(selectorIndex)));
+        result->addItem(buildObjectForSelectorHelper(trim(selectorText, deprecatedIsSpaceOrNewline), *selectors.at(selectorIndex)));
 
         ++selectorIndex;
     }
@@ -1645,6 +1673,7 @@ Ref<Inspector::Protocol::CSS::CSSStyle> InspectorStyleSheet::buildObjectForStyle
 // Otherwise, `newRuleText` is used as-is (for undo operations that restore exact original text).
 ExceptionOr<void> InspectorStyleSheet::setRuleStyleText(const InspectorCSSId& id, const String& newStyleDeclarationText, String* outOldStyleDeclarationText, const String* newRuleText, String* outOldRuleText)
 {
+    SetForScope isMutatingPageStyleSheet { m_isMutatingPageStyleSheet, true };
     RefPtr cssStyleDeclaration = styleForId(id);
     if (!cssStyleDeclaration)
         return Exception { ExceptionCode::NotFoundError };
@@ -1736,6 +1765,28 @@ void InspectorStyleSheet::fireStyleSheetChanged()
         m_listener->styleSheetChanged(this);
 }
 
+void InspectorStyleSheet::pageStyleSheetDidMutate(StyleSheetMutation mutation)
+{
+    // The inspector's own edits keep the text and the rules up to date.
+    if (m_isMutatingPageStyleSheet)
+        return;
+
+    bool ruleIdsWereCurrent = m_pageRuleOrderMutationCountWhenRuleIdsWereGivenOut == m_pageRuleOrderMutationCount;
+    if (mutation != StyleSheetMutation::DeclarationOrMedia)
+        ++m_pageRuleMutationCount;
+    if (mutation == StyleSheetMutation::Other)
+        ++m_pageRuleOrderMutationCount;
+    m_flatRules.clear();
+
+    // Notify once, then wait until the text or the rule ids are read again, so many CSSOM changes in a row cost one event.
+    if (!m_parsedStyleSheet->hasText() && (m_didNotifyPageMutation || !ruleIdsWereCurrent))
+        return;
+
+    m_parsedStyleSheet->clearText();
+    m_didNotifyPageMutation = true;
+    fireStyleSheetChanged();
+}
+
 RefPtr<InspectorStyle> InspectorStyleSheet::inspectorStyleForId(const InspectorCSSId& id)
 {
     RefPtr style = styleForId(id);
@@ -1748,9 +1799,11 @@ RefPtr<InspectorStyle> InspectorStyleSheet::inspectorStyleForId(const InspectorC
 InspectorCSSId InspectorStyleSheet::ruleOrStyleId(StyleDeclarationOrCSSRule ruleOrDeclaration) const
 {
     unsigned index = ruleIndexByStyle(ruleOrDeclaration);
-    if (index != UINT_MAX)
-        return InspectorCSSId(id(), index);
-    return InspectorCSSId();
+    if (index == UINT_MAX)
+        return InspectorCSSId();
+
+    m_pageRuleOrderMutationCountWhenRuleIdsWereGivenOut = m_pageRuleOrderMutationCount;
+    return InspectorCSSId(id(), index);
 }
 
 Document* InspectorStyleSheet::ownerDocument() const
@@ -1774,7 +1827,7 @@ Vector<size_t> InspectorStyleSheet::lineEndings() const
 {
     if (!m_parsedStyleSheet->hasText())
         return { };
-    return ContentSearchUtilities::lineEndings(m_parsedStyleSheet->text());
+    return ContentSearchUtilities::lineEndings(m_parsedStyleSheet->text().impl());
 }
 
 
@@ -1782,7 +1835,7 @@ unsigned InspectorStyleSheet::ruleIndexByStyle(StyleDeclarationOrCSSRule ruleOrD
 {
     ensureFlatRules();
     unsigned index = 0;
-    for (auto& rule : m_flatRules) {
+    for (auto& rule : borrow(m_flatRules)) {
         RefPtr cssStyleRule = dynamicDowncast<CSSStyleRule>(rule.get());
         RefPtr nestedDecl = dynamicDowncast<CSSNestedDeclarations>(rule.get());
 
@@ -1835,7 +1888,7 @@ bool InspectorStyleSheet::ensureText()
             return false;
 
         m_parsedStyleSheet->setText(text);
-        if (wasMutated)
+        if (wasMutated && !std::exchange(m_didNotifyPageMutation, false))
             fireStyleSheetChanged();
         return true;
     }
@@ -1895,7 +1948,7 @@ bool InspectorStyleSheet::resourceStyleSheetText(String* result) const
 
     String error;
     bool base64Encoded;
-    ResourceUtilities::resourceContent(error, protect(ownerDocument->frame()).get(), URL({ }, m_pageStyleSheet->href()), result, &base64Encoded);
+    ResourceUtilities::resourceContent(error, protect(ownerDocument->frame()).get(), URL({ }, m_pageStyleSheet->href().impl()), result, &base64Encoded);
     return error.isEmpty() && !base64Encoded;
 }
 
@@ -1950,7 +2003,7 @@ Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSRule>> InspectorStyleSheet::build
     Vector<RefPtr<CSSRule>> rules;
     collectFlatRules(WTF::move(refRuleList), &rules);
 
-    for (auto& rule : rules) {
+    for (auto& rule : borrow(rules)) {
         if (auto ruleObject = buildObjectForRule(rule.get()))
             result->addItem(ruleObject.releaseNonNull());
     }
@@ -1958,8 +2011,9 @@ Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSRule>> InspectorStyleSheet::build
     return result;
 }
 
-void InspectorStyleSheet::collectFlatRules(RefPtr<CSSRuleList>&& ruleList, Vector<RefPtr<CSSRule>>* result)
+void InspectorStyleSheet::collectFlatRules(RefPtr<CSSRuleList>&& ruleListMoveIn, Vector<RefPtr<CSSRule>>* result)
 {
+    const RefPtr ruleList = WTF::move(ruleListMoveIn);
     if (!ruleList)
         return;
 
@@ -2043,7 +2097,7 @@ ExceptionOr<void> InspectorStyleSheetForInlineStyle::setRuleStyleText(const Insp
 
 Vector<size_t> InspectorStyleSheetForInlineStyle::lineEndings() const
 {
-    return ContentSearchUtilities::lineEndings(elementStyleText());
+    return ContentSearchUtilities::lineEndings(elementStyleText().impl());
 }
 
 Document* InspectorStyleSheetForInlineStyle::ownerDocument() const

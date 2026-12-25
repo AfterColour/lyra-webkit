@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "RemoteLegacyCDMFactoryProxy.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(GPU_PROCESS) && ENABLE(LEGACY_ENCRYPTED_MEDIA)
 
@@ -58,15 +59,14 @@ void RemoteLegacyCDMFactoryProxy::clear()
     auto proxies = std::exchange(m_proxies, { });
     auto sessions = std::exchange(m_sessions, { });
 
-    // FIXME: Make ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref/deref work inside a destructor.
-    SUPPRESS_UNCOUNTED_LOCAL auto* connection = m_gpuConnectionToWebProcess.get();
+    RefPtr connection = m_gpuConnectionToWebProcess;
     if (!connection)
         return;
 
-    for (auto const& session : sessions)
+    for (auto const& session : borrow(sessions))
         connection->messageReceiverMap().removeMessageReceiver(Messages::RemoteLegacyCDMSessionProxy::messageReceiverName(), session.key.toUInt64());
 
-    for (auto const& proxy : proxies)
+    for (auto const& proxy : borrow(proxies))
         connection->messageReceiverMap().removeMessageReceiver(Messages::RemoteLegacyCDMProxy::messageReceiverName(), proxy.key.toUInt64());
 }
 
@@ -128,8 +128,9 @@ void RemoteLegacyCDMFactoryProxy::didReceiveSyncCDMSessionMessage(IPC::Connectio
     }
 }
 
-void RemoteLegacyCDMFactoryProxy::addProxy(RemoteLegacyCDMIdentifier identifier, Ref<RemoteLegacyCDMProxy>&& proxy)
+void RemoteLegacyCDMFactoryProxy::addProxy(RemoteLegacyCDMIdentifier identifier, Ref<RemoteLegacyCDMProxy>&& proxyMoveIn)
 {
+    Ref proxy = WTF::move(proxyMoveIn);
     RefPtr connection = m_gpuConnectionToWebProcess.get();
     if (!connection)
         return;
@@ -152,8 +153,9 @@ void RemoteLegacyCDMFactoryProxy::removeProxy(RemoteLegacyCDMIdentifier identifi
     m_proxies.remove(identifier);
 }
 
-void RemoteLegacyCDMFactoryProxy::addSession(RemoteLegacyCDMSessionIdentifier identifier, Ref<RemoteLegacyCDMSessionProxy>&& session)
+void RemoteLegacyCDMFactoryProxy::addSession(RemoteLegacyCDMSessionIdentifier identifier, Ref<RemoteLegacyCDMSessionProxy>&& sessionMoveIn)
 {
+    Ref session = WTF::move(sessionMoveIn);
     RefPtr connection = m_gpuConnectionToWebProcess.get();
     if (!connection)
         return;
@@ -213,7 +215,7 @@ const Logger& RemoteLegacyCDMFactoryProxy::logger() const
 
 std::optional<SharedPreferencesForWebProcess> RemoteLegacyCDMFactoryProxy::sharedPreferencesForWebProcess() const
 {
-    if (auto* gpuConnectionToWebProcess = m_gpuConnectionToWebProcess.get())
+    if (RefPtr gpuConnectionToWebProcess = m_gpuConnectionToWebProcess)
         return gpuConnectionToWebProcess->sharedPreferencesForWebProcess();
 
     return std::nullopt;

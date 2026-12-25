@@ -31,9 +31,7 @@
 #include "CoordinatedBackingStore.h"
 #include "CoordinatedBackingStoreProxy.h"
 #include "CoordinatedImageBackingStore.h"
-#include "CoordinatedPlatformLayerBuffer.h"
-#include "CoordinatedPlatformLayerBufferHolePunch.h"
-#include "CoordinatedPlatformLayerBufferVideo.h"
+#include "CoordinatedPlatformLayerBufferTextureMapper.h"
 #include "CoordinatedTileBuffer.h"
 #include "CoordinatedTileManager.h"
 #include "GraphicsContext.h"
@@ -103,26 +101,13 @@ TextureMapperLayer& CoordinatedPlatformLayer::ensureTarget()
     return *m_target;
 }
 
-static bool shouldReleaseBuffer(CoordinatedPlatformLayerBuffer* buffer)
-{
-#if ENABLE(VIDEO)
-    // Do not release hole punch buffers early. See https://bugs.webkit.org/show_bug.cgi?id=267322.
-    if (is<CoordinatedPlatformLayerBufferHolePunch>(buffer))
-        return false;
-#else
-    UNUSED_PARAM(buffer);
-#endif
-
-    return true;
-}
-
 void CoordinatedPlatformLayer::invalidateTarget()
 {
     ASSERT(!isMainThread());
     {
         Locker locker { m_lock };
         m_backingStore = nullptr;
-        if (m_target && shouldReleaseBuffer(m_contentsBuffer.committed.get()))
+        if (m_target)
             m_contentsBuffer.committed = nullptr;
         m_contentsBuffer.hasCommitted = false;
         m_imageBackingStore.committed = nullptr;
@@ -921,7 +906,7 @@ void CoordinatedPlatformLayer::updateContents(bool affectedByTransformAnimation)
     }
 }
 
-void CoordinatedPlatformLayer::purgeBackingStores()
+void CoordinatedPlatformLayer::purgeBackingStores(std::optional<uint64_t>)
 {
     {
         Locker locker { m_lock };
@@ -930,8 +915,7 @@ void CoordinatedPlatformLayer::purgeBackingStores()
             m_backingStoreProxy = nullptr;
         }
         m_imageBackingStore.current = nullptr;
-        if (shouldReleaseBuffer(m_contentsBuffer.pending.get()))
-            m_contentsBuffer.pending = nullptr;
+        m_contentsBuffer.pending = nullptr;
     }
 
     {
@@ -942,7 +926,7 @@ void CoordinatedPlatformLayer::purgeBackingStores()
 
     {
         Locker locker { m_videoContents.lock };
-        if (m_videoContents.buffer.has_value() && shouldReleaseBuffer(m_videoContents.buffer->get()))
+        if (m_videoContents.buffer.has_value())
             m_videoContents.buffer = std::nullopt;
     }
 }
@@ -974,18 +958,18 @@ int CoordinatedPlatformLayer::maxTextureSize() const
     return m_client ? m_client->maxTextureSize() : 0;
 }
 
-void CoordinatedPlatformLayer::willPaintTile()
+void CoordinatedPlatformLayer::willPaintTile(uint64_t renderingUpdateID)
 {
     ASSERT(isMainThread());
     ASSERT(m_client);
-    m_client->willPaintTile();
+    m_client->willPaintTile(renderingUpdateID);
 }
 
-void CoordinatedPlatformLayer::didPaintTile()
+void CoordinatedPlatformLayer::didPaintTile(uint64_t renderingUpdateID)
 {
     // Could be called from painting threads.
     if (m_client)
-        m_client->didPaintTile();
+        m_client->didPaintTile(renderingUpdateID);
 }
 
 void CoordinatedPlatformLayer::didPaintPreRenderedTile()
@@ -1052,7 +1036,7 @@ void CoordinatedPlatformLayer::flushScrollingPositionChanges(const OptionSet<Com
         layer.setBoundsOrigin(*boundsOrigin);
 }
 
-void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<CompositionReason>& reasons)
+void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<CompositionReason>& reasons, std::optional<uint64_t>)
 {
     ASSERT(!isMainThread());
     Locker locker { m_lock };

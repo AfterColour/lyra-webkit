@@ -32,15 +32,13 @@
 #include "MessageReceiverMap.h"
 #include "RemoteAudioHardwareListenerIdentifier.h"
 #include "RemoteAudioSessionIdentifier.h"
-#include "RemoteGPU.h"
 #include "RemoteRemoteCommandListenerIdentifier.h"
 #include "RemoteRenderingBackendIdentifier.h"
 #include "RemoteSnapshotIdentifier.h"
 #include "ScopedActiveMessageReceiveQueue.h"
 #include "SharedPreferencesForWebProcess.h"
-#include "WebGPUIdentifier.h"
+#include "StreamServerConnection.h"
 #include <WebCore/ImageBuffer.h>
-#include <WebCore/ImageBufferTransferIdentifier.h>
 #include <WebCore/IntDegrees.h>
 #include <WebCore/NowPlayingManager.h>
 #include <WebCore/PageIdentifier.h>
@@ -63,6 +61,15 @@
 #include <WebCore/GraphicsContextGLAttributes.h>
 #endif
 
+#if ENABLE(WEBGPU)
+#include "RemoteGPU.h"
+#include "WebGPUIdentifier.h"
+#endif
+
+#if ENABLE(VIDEO)
+#include <WebCore/MediaPlayerIdentifier.h>
+#endif
+
 #if PLATFORM(MAC)
 #include <CoreGraphics/CGDisplayConfiguration.h>
 #endif
@@ -83,8 +90,14 @@
 #include "IPCTester.h"
 #endif
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
 #include <wtf/LazyUniqueRef.h>
+#endif
+
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+#include <wtf/RetainPtr.h>
+
+OBJC_CLASS BEMediaEnvironment;
 #endif
 
 namespace WTF {
@@ -93,6 +106,7 @@ enum class Synchronous : bool;
 }
 
 namespace WebCore {
+class MediaPlayer;
 class SecurityOrigin;
 class SecurityOriginData;
 }
@@ -148,6 +162,9 @@ class GPUConnectionToWebProcess
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(GPUConnectionToWebProcess);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(GPUConnectionToWebProcess);
 public:
+#if USE(GRAPHICS_LAYER_WC)
+    void presentWindowAgain(uint64_t nativeWindow);
+#endif
     static Ref<GPUConnectionToWebProcess> create(GPUProcess&, WebCore::ProcessIdentifier, PAL::SessionID, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&);
     virtual ~GPUConnectionToWebProcess();
 
@@ -243,7 +260,7 @@ public:
 #if ENABLE(VIDEO)
     RemoteMediaPlayerManagerProxy& remoteMediaPlayerManagerProxy() LIFETIME_BOUND { return m_remoteMediaPlayerManagerProxy.get(); }
 #endif
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     VideoReceiverEndpointManager& videoReceiverEndpointManager() LIFETIME_BOUND;
 #endif
 #if USE(AUDIO_SESSION)
@@ -286,9 +303,9 @@ public:
     void performWithMediaPlayerOnMainThread(WebCore::MediaPlayerIdentifier, Function<void(WebCore::MediaPlayer&)>&&);
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    String mediaPlaybackEnvironment(WebCore::PageIdentifier);
-    void setMediaPlaybackEnvironment(WebCore::PageIdentifier, const String&);
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    RetainPtr<BEMediaEnvironment> mediaPlaybackEnvironment(WebCore::PageIdentifier);
+    void setMediaPlaybackEnvironment(WebCore::PageIdentifier, const String& environment, const String& environmentURL);
     String displayCaptureEnvironment(WebCore::PageIdentifier);
     void setDisplayCaptureEnvironment(WebCore::PageIdentifier, const String&);
 #endif
@@ -326,8 +343,10 @@ private:
     void releaseGraphicsContextGL(RemoteGraphicsContextGLIdentifier);
 #endif
 
+#if ENABLE(WEBGPU)
     void createGPU(RemoteGPUIdentifier, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
     void releaseGPU(RemoteGPUIdentifier);
+#endif
 
     void setNowPlayingInfoForPage(WebCore::NowPlayingInfo&&, std::optional<WebCore::PageIdentifier>);
     void abandonSnapshotFrame(RemoteSnapshotIdentifier, WebCore::FrameIdentifier);
@@ -364,7 +383,6 @@ private:
     void releaseAudioHardwareListener(RemoteAudioHardwareListenerIdentifier);
     void createRemoteCommandListener(RemoteRemoteCommandListenerIdentifier);
     void releaseRemoteCommandListener(RemoteRemoteCommandListenerIdentifier);
-    void releaseTransferredImageBuffer(WebCore::ImageBufferTransferIdentifier);
     void setMediaOverridesForTesting(MediaOverridesForTesting);
     void configureLoggingChannel(const String&, WTFLogChannelState, WTFLogLevel);
 
@@ -415,7 +433,7 @@ private:
     const RefPtr<RemoteAudioVideoRendererProxyManager> m_remoteAudioVideoRendererProxyManager;
     const Ref<RemoteMediaPlayerManagerProxy> m_remoteMediaPlayerManagerProxy;
 #endif
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     const LazyUniqueRef<GPUConnectionToWebProcess, VideoReceiverEndpointManager> m_videoReceiverEndpointManager;
 #endif
     PAL::SessionID m_sessionID;
@@ -454,8 +472,10 @@ private:
     using RemoteGraphicsContextGLMap = HashMap<RemoteGraphicsContextGLIdentifier, IPC::ScopedActiveMessageReceiveQueue<RemoteGraphicsContextGL>>;
     RemoteGraphicsContextGLMap m_remoteGraphicsContextGLMap;
 #endif
+#if ENABLE(WEBGPU)
     using RemoteGPUMap = HashMap<RemoteGPUIdentifier, IPC::ScopedActiveMessageReceiveQueue<RemoteGPU>>;
     RemoteGPUMap m_remoteGPUMap;
+#endif
 #if ENABLE(ENCRYPTED_MEDIA)
     const RefPtr<RemoteCDMFactoryProxy> m_cdmFactoryProxy;
 #endif
@@ -495,8 +515,8 @@ private:
     bool m_isNowPlayingManagerClient { false };
     const bool m_isLockdownModeEnabled { false };
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    HashMap<WebCore::PageIdentifier, String> m_mediaPlaybackEnvironments;
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    HashMap<WebCore::PageIdentifier, RetainPtr<BEMediaEnvironment>> m_mediaPlaybackEnvironments;
     HashMap<WebCore::PageIdentifier, String> m_displayCaptureEnvironments;
 #endif
 

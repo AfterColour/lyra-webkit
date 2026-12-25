@@ -50,6 +50,8 @@ public:
     static Ref<ScrollingTreeFrameScrollingNode> create(ScrollingTree&, ScrollingNodeType, ScrollingNodeID);
     virtual ~ScrollingTreeFrameScrollingNodeWC();
 
+    std::optional<PlatformLayerIdentifier> rootContentsLayer() const { return m_rootContentsLayer.asOptional(); }
+
 private:
     ScrollingTreeFrameScrollingNodeWC(ScrollingTree&, ScrollingNodeType, ScrollingNodeID);
 

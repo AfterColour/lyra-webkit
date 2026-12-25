@@ -69,8 +69,9 @@ void RemoteLegacyCDMSessionProxy::invalidate()
     m_factory = nullptr;
 }
 
-static RefPtr<Uint8Array> convertToUint8Array(RefPtr<SharedBuffer>&& buffer)
+static RefPtr<Uint8Array> convertToUint8Array(RefPtr<SharedBuffer>&& bufferMoveIn)
 {
+    const RefPtr buffer = WTF::move(bufferMoveIn);
     if (!buffer)
         return nullptr;
 
@@ -203,7 +204,7 @@ std::optional<SharedPreferencesForWebProcess> RemoteLegacyCDMSessionProxy::share
     if (!m_factory)
         return std::nullopt;
 
-    return factory()->sharedPreferencesForWebProcess();
+    return protect(factory())->sharedPreferencesForWebProcess();
 }
 
 } // namespace WebKit

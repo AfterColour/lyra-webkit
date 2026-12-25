@@ -46,21 +46,23 @@
 #import "HTMLOptionElement.h"
 #import "HTMLSelectElement.h"
 #import "ImageBuffer.h"
-#import "LocalizedDateCache.h"
+#import "LocalizedDateWidthCache.h"
 #import "NodeRenderStyle.h"
 #import "Page.h"
 #import "PlatformRenderTheme.h"
+#import "RenderAncestorIterator.h"
 #import "RenderBoxInlines.h"
 #import "RenderBoxModelObjectInlines.h"
-#import "RenderButton.h"
 #import "RenderElementInlines.h"
 #import "RenderMenuList.h"
 #import "RenderMeter.h"
 #import "RenderObjectInlines.h"
 #import "RenderProgress.h"
+#import "RenderSearchField.h"
 #import "RenderSlider.h"
 #import "StyleComputedStyle+SettersInlines.h"
 #import "RenderText.h"
+#import "RenderTextControlSingleLine.h"
 #import "Settings.h"
 #import "SpringSolver.h"
 #import "StyleLengthResolution.h"
@@ -115,7 +117,7 @@ static constexpr auto switchCornerRadiusFraction = 0.f;
 
 NODELETE static bool formControlRefreshEnabled(const RenderObject& renderer)
 {
-    return renderer.settings().formControlRefreshEnabled();
+    return renderer.pageSettings().formControlRefreshEnabled;
 }
 
 NODELETE static bool formControlRefreshEnabled(const Element* element)
@@ -146,7 +148,7 @@ static void drawFocusRingForPathForVectorBasedControls(const RenderObject& box, 
 
     // macOS controls have never honored outline offset.
 #if PLATFORM(IOS_FAMILY)
-    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     auto outlineOffset = Style::evaluate<float>(Style::effectiveOutlineOffset(protect(box.style())), box.style().usedZoomForLength(), deviceScaleFactor);
 
     if (outlineOffset > 0) {
@@ -244,9 +246,11 @@ NODELETE static const FloatRect switchTrackRect(const FloatRect& rect, float sca
     return isVertical ? logicalRect.transposedRect() : logicalRect;
 }
 
-NODELETE static HTMLInputElement& switchElement(const RenderObject& renderer)
+static RenderElementFormControlValues::Switch switchValues(const RenderObject& renderer)
 {
-    return downcast<HTMLInputElement>(*renderer.node());
+    if (auto* element = dynamicDowncast<RenderElement>(renderer); element && element->switchValues())
+        return *element->switchValues();
+    return { };
 }
 
 static const FloatRoundedRect switchTrackRoundedRect(const FloatRect& trackRect, bool isVertical, float switchCornerRadiusFraction)
@@ -261,12 +265,12 @@ static Color switchTrackColor(const RenderObject& renderer)
 {
     CheckedRef style = renderer.style();
     auto styleColorOptions = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering) | StyleColorOptions::UseSystemAppearance;
-    Ref element = switchElement(renderer);
+    auto values = switchValues(renderer);
 
-    auto isOn = element->isSwitchVisuallyOn();
+    auto isOn = values.isVisuallyOn;
     auto isHighContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast;
     auto isDark = styleColorOptions.contains(StyleColorOptions::UseDarkAppearance);
-    auto progress = easeInOut(element->switchAnimationVisuallyOnProgress());
+    auto progress = easeInOut(values.visuallyOnProgress);
 
     // FIXME: rdar://118163161 UIKit would expose _switchOffColor ideally.
 
@@ -350,9 +354,9 @@ static void setLogicalWidthForSwitchWithZoomAdjustments(Style::ComputedStyle& st
 
 static void paintSwitchTrackOnOffLabels(OptionSet<ControlStyle::State> states, const RenderObject& renderer, const PaintInfo& paintInfo, const float trackScale, const FloatRect& trackRect)
 {
-    Ref element = switchElement(renderer);
+    auto values = switchValues(renderer);
 
-    auto isOn = element->isSwitchVisuallyOn();
+    auto isOn = values.isVisuallyOn;
     auto isHighContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast;
     auto isInlineFlipped = states.contains(ControlStyle::State::InlineFlippedWritingMode);
     auto isVertical = states.contains(ControlStyle::State::VerticalWritingMode);
@@ -476,7 +480,6 @@ static void adjustSwitchColorForPressedState(Color& color, OptionSet<StyleColorO
 
 static Color liquidGlassSwitchThumbColor(const RenderObject& renderer)
 {
-    Ref element = switchElement(renderer);
 
     const auto states = RenderTheme::singleton().extractControlStyleStatesForRenderer(renderer);
     const auto isEnabled = states.contains(ControlStyle::State::Enabled);
@@ -496,12 +499,12 @@ static Color liquidGlassSwitchThumbColor(const RenderObject& renderer)
 
 static void paintLiquidGlassSwitchTrackOnOffLabels(OptionSet<ControlStyle::State> states, const RenderObject& renderer, const PaintInfo& paintInfo, const FloatRect& trackRect)
 {
-    Ref element = switchElement(renderer);
+    auto values = switchValues(renderer);
 
     CheckedRef style = renderer.style();
     const auto zoomScale = style->usedZoom();
 
-    auto isOn = element->isSwitchVisuallyOn();
+    auto isOn = values.isVisuallyOn;
     auto isHighContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast;
     auto isInlineFlipped = states.contains(ControlStyle::State::InlineFlippedWritingMode);
     auto isVertical = states.contains(ControlStyle::State::VerticalWritingMode);
@@ -582,17 +585,17 @@ static void paintLiquidGlassSwitchTrackOnOffLabels(OptionSet<ControlStyle::State
 
 static bool renderThemePaintLiquidGlassSwitchThumb(OptionSet<ControlStyle::State> states, const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect, float switchCornerRadiusFraction)
 {
-    Ref element = switchElement(renderer);
+    auto values = switchValues(renderer);
 
     // Values chosen for consistency with UIKit.
     static auto thumbMoveSpring = SpringSolver(1.0, 438.64908449286042, 31.415926535897931, 0.0);
 
-    auto isOn = element->isSwitchVisuallyOn();
+    auto isOn = values.isVisuallyOn;
     auto isInlineFlipped = states.contains(ControlStyle::State::InlineFlippedWritingMode);
     auto isVertical = states.contains(ControlStyle::State::VerticalWritingMode);
 
     // Multiply progress by duration as SpringSolver wants a number of seconds.
-    auto isOnProgress = std::clamp(float(thumbMoveSpring.solve(element->switchAnimationVisuallyOnProgress() * RenderTheme::singleton().switchAnimationVisuallyOnDuration().seconds())), 0.0f, 1.0f);
+    auto isOnProgress = std::clamp(float(thumbMoveSpring.solve(values.visuallyOnProgress * RenderTheme::singleton().switchAnimationVisuallyOnDuration().seconds())), 0.0f, 1.0f);
 
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
@@ -680,7 +683,6 @@ static bool renderThemePaintLiquidGlassSwitchThumb(OptionSet<ControlStyle::State
 
 static bool renderThemePaintLiquidGlassSwitchTrack(OptionSet<ControlStyle::State> states, const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect, float switchCornerRadiusFraction)
 {
-    Ref element = switchElement(renderer);
 
     auto isEnabled = states.contains(ControlStyle::State::Enabled);
     auto isVertical = states.contains(ControlStyle::State::VerticalWritingMode);
@@ -743,21 +745,21 @@ static bool renderThemePaintSwitchThumb(OptionSet<ControlStyle::State> states, c
         return renderThemePaintLiquidGlassSwitchThumb(states, renderer, paintInfo, rect, switchCornerRadiusFraction);
 #endif
 
-    Ref element = switchElement(renderer);
+    auto values = switchValues(renderer);
 
     // Values chosen for consistency with UIKit.
     static auto thumbMoveSpring = SpringSolver(1.0, 438.64908449286042, 31.415926535897931, 0.0);
     static auto thumbPressSpring = SpringSolver(1.0, 322.27279677026473, 31.2364069556928, 0.0);
 
-    auto isOn = element->isSwitchVisuallyOn();
-    auto isHeld = element->isSwitchHeld();
+    auto isOn = values.isVisuallyOn;
+    auto isHeld = values.isHeld;
     auto isFocused = states.contains(ControlStyle::State::Focused);
     auto isInlineFlipped = states.contains(ControlStyle::State::InlineFlippedWritingMode);
     auto isVertical = states.contains(ControlStyle::State::VerticalWritingMode);
 
     // Multiply progress by duration as SpringSolver wants a number of seconds.
-    auto isOnProgress = std::clamp(float(thumbMoveSpring.solve(element->switchAnimationVisuallyOnProgress() * RenderTheme::singleton().switchAnimationVisuallyOnDuration().seconds())), 0.0f, 1.0f);
-    auto isHeldProgress = std::clamp(float(thumbPressSpring.solve(element->switchAnimationHeldProgress() * RenderTheme::singleton().switchAnimationHeldDuration().seconds())), 0.0f, 1.0f);
+    auto isOnProgress = std::clamp(float(thumbMoveSpring.solve(values.visuallyOnProgress * RenderTheme::singleton().switchAnimationVisuallyOnDuration().seconds())), 0.0f, 1.0f);
+    auto isHeldProgress = std::clamp(float(thumbPressSpring.solve(values.heldProgress * RenderTheme::singleton().switchAnimationHeldDuration().seconds())), 0.0f, 1.0f);
 
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
@@ -805,10 +807,10 @@ static bool renderThemePaintSwitchTrack(OptionSet<ControlStyle::State> states, c
         return renderThemePaintLiquidGlassSwitchTrack(states, renderer, paintInfo, rect, switchCornerRadiusFraction);
 #endif
 
-    Ref element = switchElement(renderer);
+    auto values = switchValues(renderer);
 
     auto isEnabled = states.contains(ControlStyle::State::Enabled);
-    auto isHeld = element->isSwitchHeld();
+    auto isHeld = values.isHeld;
     auto isVertical = states.contains(ControlStyle::State::VerticalWritingMode);
 
     auto& context = paintInfo.context();
@@ -1464,7 +1466,7 @@ bool RenderThemeCocoa::controlSupportsTints(const RenderElement& box) const
 #if PLATFORM(MAC)
     switch (box.style().usedAppearance()) {
     case StyleAppearance::Button:
-        return isSubmitStyleButton(protect(box.element()));
+        return isSubmitStyleButton(box);
     case StyleAppearance::Checkbox:
     case StyleAppearance::Radio:
         return isChecked(box) || isIndeterminate(box);
@@ -1551,7 +1553,7 @@ bool RenderThemeCocoa::canCreateControlPartForRendererForVectorBasedControls(con
         || type == StyleAppearance::TextArea
         || type == StyleAppearance::TextField
         || type == StyleAppearance::ListButton) {
-        return !renderer.settings().formControlRefreshEnabled();
+        return !renderer.pageSettings().formControlRefreshEnabled;
     }
 
 #if ENABLE(APPLE_PAY)
@@ -1573,7 +1575,7 @@ bool RenderThemeCocoa::canCreateControlPartForBorderOnlyForVectorBasedControls(c
 
     if (appearance == StyleAppearance::TextArea
         || appearance == StyleAppearance::TextField) {
-        return !renderer.settings().formControlRefreshEnabled();
+        return !renderer.pageSettings().formControlRefreshEnabled;
     }
 
     return appearance == StyleAppearance::Listbox;
@@ -1801,19 +1803,6 @@ static RoundedShape roundedShape(const FloatRect& rect, const float cornerRadius
     return { WTF::move(path), rect, cornerRadius, CornerType::Noncontinuous };
 }
 
-static bool nodeIsDateOrTimeRelatedInput(Node* node)
-{
-    if (auto* input = dynamicDowncast<HTMLInputElement>(node)) {
-        return input->isDateField()
-        || input->isDateTimeLocalField()
-        || input->isMonthField()
-        || input->isTimeField()
-        || input->isWeekField();
-    }
-
-    return false;
-}
-
 static RoundedShape shapeForButton(const RenderElement& box, const FloatRect& rect, ShouldComputePath computePath = ShouldComputePath::Yes)
 {
     CheckedRef style = box.style();
@@ -1919,8 +1908,8 @@ static RoundedShape shapeForSearchField(const RenderElement& box, const FloatRec
 
     auto supportsResults = false;
 #if PLATFORM(MAC)
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(box.element()))
-        supportsResults = input->maxResults() > 0;
+    if (CheckedPtr searchField = dynamicDowncast<RenderSearchField>(box))
+        supportsResults = searchField->hasResultsDropdown();
 #endif
 
     const auto pixelsPerEm = Style::emToPxZoomed<float>(1, style);
@@ -1953,7 +1942,7 @@ static constexpr auto defaultCornerRadiusForTextBasedControls = 5.f;
 
 static RoundedShape shapeForSliderThumb(const RenderElement& box, const FloatRect& rect, ShouldComputePath computePath = ShouldComputePath::Yes)
 {
-    const auto deviceScaleFactor = box.document().deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
 
     const auto snappedRect = snapRectToDevicePixels(LayoutRect(rect), deviceScaleFactor);
     const auto cornerRadius = std::min(snappedRect.width(), snappedRect.height()) / 2.f;
@@ -1993,7 +1982,7 @@ bool RenderThemeCocoa::paintCheckboxForVectorBasedControls(const RenderElement& 
     GraphicsContextStateSaver stateSaver { context };
 
     auto controlStates = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
-    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     auto usedZoom = box.style().usedZoom();
 
@@ -2111,7 +2100,7 @@ bool RenderThemeCocoa::paintRadioForVectorBasedControls(const RenderElement& box
     const auto paintRect = radioShape.boundingRect;
 
     const auto controlStates = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
-    const auto deviceScaleFactor = box.document().deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     const auto usedZoom = box.style().usedZoom();
 
@@ -2173,7 +2162,7 @@ bool RenderThemeCocoa::paintButtonForVectorBasedControls(const RenderElement& bo
         return false;
 
     CheckedRef style = box.style();
-    const auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     const auto zoomScale = style->usedZoom();
@@ -2191,7 +2180,7 @@ bool RenderThemeCocoa::paintButtonForVectorBasedControls(const RenderElement& bo
 #if PLATFORM(MAC)
         isWindowActive = states.contains(ControlStyle::State::WindowActive);
 #endif
-        if (isSubmitStyleButton(protect(box.element())) && isWindowActive)
+        if (isSubmitStyleButton(box) && isWindowActive)
             backgroundColor = controlTintColorWithContrast(protect(box.style()), styleColorOptions);
         else
             backgroundColor = colorCompositedOverCanvasColor(CSSValueID::AppleSystemOpaqueSecondaryFill, styleColorOptions);
@@ -2282,6 +2271,17 @@ bool RenderThemeCocoa::paintColorWellForVectorBasedControls(const RenderElement&
 #endif
 }
 
+#if !PLATFORM(IOS_FAMILY)
+static CheckedPtr<const RenderElement> colorWellRenderer(const RenderElement& swatch)
+{
+    for (CheckedPtr<const RenderElement> ancestor = swatch.parent(); ancestor; ancestor = ancestor->parent()) {
+        if (ancestor->colorWellValues())
+            return ancestor;
+    }
+    return nullptr;
+}
+#endif
+
 bool RenderThemeCocoa::paintColorWellSwatchForVectorBasedControls(const RenderElement& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if PLATFORM(IOS_FAMILY)
@@ -2303,15 +2303,16 @@ bool RenderThemeCocoa::paintColorWellSwatchForVectorBasedControls(const RenderEl
     const auto borderWidth = box.style().usedZoom() * 0.5f;
     Color borderOverlayColor = SRGBA<uint8_t> { 0, 0, 0, 26 }; // alpha 0.1f
 
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(box.element()->shadowHost())) {
-        if (input->alpha() && !input->valueAsColor().isOpaque()) {
+    if (CheckedPtr colorWell = colorWellRenderer(box)) {
+        auto& values = *colorWell->colorWellValues();
+        if (!values.color.isOpaque()) {
             inputValueIsOpaque = false;
-            primarySwatchColor = input->valueAsColor();
+            primarySwatchColor = values.color;
             secondarySwatchColor = blendSourceOver(Color::black, primarySwatchColor);
             primarySwatchColor = blendSourceOver(Color::white, primarySwatchColor);
         }
 
-        if (input->isDisabledFormControl()) {
+        if (!isEnabled(*colorWell)) {
             primarySwatchColor = primarySwatchColor.colorWithAlphaMultipliedBy(0.5f);
             secondarySwatchColor = secondarySwatchColor.colorWithAlphaMultipliedBy(0.5f);
             borderOverlayColor = borderOverlayColor.colorWithAlphaMultipliedBy(0.5f);
@@ -3064,10 +3065,10 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
 
     CheckedRef style = box.style();
     const auto usedZoom = style->usedZoom();
-    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element());
 
 #if PLATFORM(MAC)
-    const auto hasInnerButton = input && (input->hasDataList() || input->isNumberField());
+    CheckedPtr textField = dynamicDowncast<RenderTextControlSingleLine>(box);
+    const auto hasInnerButton = textField && (RenderTheme::singleton().hasListButton(*textField) || textField->isNumberField());
     const auto cornerRadius = hasInnerButton ? cornerRadiusForConcentricTextBasedControl(box, rect) : defaultCornerRadiusForTextBasedControls * usedZoom;
 #else
     const auto cornerRadius = defaultCornerRadiusForTextBasedControls * usedZoom;
@@ -3084,7 +3085,7 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
 
     // Only honor the renderer's background-color for autofill (forced via an !important UA rule); otherwise
     // animation/transition backgrounds would bleed into the native control (author backgrounds devolve it first).
-    bool isAutofilled = input && (input->autofilled() || input->autofilledAndViewable() || input->autofilledAndObscured());
+    bool isAutofilled = box.controlStates().contains(RenderElement::ControlState::Autofilled);
     bool shouldUseStyleBackgroundColor = isAutofilled || !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::DevolvableWidgets);
     auto backgroundColor = shouldUseStyleBackgroundColor
         ? style->visitedDependentUsedBackgroundColor({ }, StyleColorOptionsPurpose::Rendering)
@@ -3105,7 +3106,7 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
     Path path;
     path.addContinuousRoundedRect(rect, cornerRadius, cornerRadius);
 
-    const auto deviceScaleFactor = box.document().deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     drawShapeWithBorder(context, deviceScaleFactor, path, rect, backgroundColor, borderThicknessForTextBasedControl * usedZoom, borderColor);
 
     if (controlIsFocusedWithOutlineStyleAutoForVectorBasedControls(box))
@@ -3162,26 +3163,6 @@ static void applyCommonButtonPaddingToStyleForVectorBasedControls(Style::Compute
     applyPaddingIfNotExplicitlySet(style, paddingBox);
 }
 
-// FIXME: This is a copy of RenderThemeMeasureTextClient from RenderThemeIOS. Refactor to remove duplicate code.
-class RenderThemeMeasureTextClientForVectorBasedControls : public MeasureTextClient {
-    // Stack-only: holds a reference to a FontCascade that must outlive it.
-    WTF_FORBID_HEAP_ALLOCATION;
-public:
-    RenderThemeMeasureTextClientForVectorBasedControls(const FontCascade& font, const Style::ComputedStyle& style)
-        : m_font(font)
-        , m_style(style)
-    {
-    }
-    float measureText(const String& string) const override
-    {
-        TextRun run = RenderBlock::constructTextRun(string, m_style);
-        return m_font.width(run);
-    }
-private:
-    const FontCascade& m_font;
-    const CheckedRef<const Style::ComputedStyle> m_style;
-};
-
 static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedStyle& style, const HTMLInputElement& inputElement)
 {
     // FIXME: This is a copy of adjustInputElementButtonStyle(...) from RenderThemeIOS. Refactor to remove duplicate code.
@@ -3203,9 +3184,7 @@ static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedS
 #endif
 
     // Enforce the width and set the box-sizing to content-box to not conflict with the padding.
-    FontCascade font { style.fontCascade() };
-
-    float estimatedMaximumWidth = localizedDateCache().estimatedMaximumWidthForDateType(dateType, font, RenderThemeMeasureTextClientForVectorBasedControls(font, style));
+    float estimatedMaximumWidth = LocalizedDateWidthCache::singleton().estimatedMaximumWidthForDateType(dateType, style);
 
     ASSERT(estimatedMaximumWidth >= 0);
 
@@ -3429,9 +3408,7 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     if (!formControlRefreshEnabled(box))
         return false;
 
-    RefPtr element = box.element();
-
-    if (!element || is<HTMLInputElement>(element))
+    if (!box.element() || box.elementName() == ElementName::HTML_input)
         return true;
 
     auto& context = paintInfo.context();
@@ -3444,7 +3421,8 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     FloatSize glyphSize;
 
 #if PLATFORM(IOS_FAMILY)
-    bool paintsEllipsis = box.isRenderMenuList() && downcast<HTMLSelectElement>(element)->multiple();
+    CheckedPtr menuList = dynamicDowncast<RenderMenuList>(box);
+    bool paintsEllipsis = menuList && menuList->isMultiple();
 #else
     bool paintsEllipsis = false;
 #endif
@@ -3508,7 +3486,7 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     glyphOrigin.setY(logicalRect.center().y() - glyphBlockSize / 2.0f);
 
     auto zoom = style->usedZoomForLength();
-    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
 
     auto glyphPaddingEnd = logicalRect.width();
     if (auto fixedPaddingEnd = style->paddingEnd().tryFixed())
@@ -3557,7 +3535,7 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     if (!renderMeter)
         return true;
 
-    RefPtr element = renderMeter->meterElement();
+    auto& meterValues = renderMeter->values();
 
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
@@ -3585,7 +3563,7 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     FloatRect fillRect(roundedFillRect.rect());
 
     auto fillRectInlineSize = isHorizontalWritingMode ? fillRect.width() : fillRect.height();
-    FloatSize gaugeRegionPosition(fillRectInlineSize * (element->valueRatio() - 1), 0);
+    FloatSize gaugeRegionPosition(fillRectInlineSize * (meterValues.valueRatio - 1), 0);
 
     if (!isHorizontalWritingMode)
         gaugeRegionPosition = gaugeRegionPosition.transposedSize();
@@ -3597,14 +3575,14 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     roundedFillRect.setRect(fillRect);
 
     auto colorCSSValueID = CSSValueID::Invalid;
-    switch (element->gaugeRegion()) {
-    case HTMLMeterElement::GaugeRegion::Optimum:
+    switch (meterValues.gaugeRegion) {
+    case MeterPart::GaugeRegion::Optimum:
         colorCSSValueID = CSSValueID::AppleSystemGreen;
         break;
-    case HTMLMeterElement::GaugeRegion::Suboptimal:
+    case MeterPart::GaugeRegion::Suboptimal:
         colorCSSValueID = CSSValueID::AppleSystemYellow;
         break;
-    case HTMLMeterElement::GaugeRegion::EvenLessGood:
+    case MeterPart::GaugeRegion::EvenLessGood:
         colorCSSValueID = CSSValueID::AppleSystemRed;
         break;
     }
@@ -3686,9 +3664,8 @@ bool RenderThemeCocoa::paintListButtonForVectorBasedControls(const RenderElement
     if (!renderBox)
         return true;
 
-    if (auto* shadowHost = box.element()->shadowHost()) {
-        auto* hostStyle = shadowHost->existingComputedStyle();
-        if (hostStyle->usedAppearance() == StyleAppearance::None)
+    if (CheckedPtr textField = ancestorsOfType<RenderTextControlSingleLine>(box).first()) {
+        if (textField->style().usedAppearance() == StyleAppearance::None)
             return false;
     }
 
@@ -3907,16 +3884,13 @@ static void paintSliderTicksForVectorBasedControls(const RenderElement& box, con
 {
     // FIXME: RenderTheme{Mac,IOS}::sliderTickSize() and RenderThemeIOS{Mac,IOS}::sliderTickOffsetFromTrackCenter() need to be updated.
 
-    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element());
-    if (!input || !input->isRangeControl())
+    CheckedPtr slider = dynamicDowncast<RenderSlider>(box);
+    if (!slider || !slider->values().hasDataList)
         return;
 
-    RefPtr dataList = input->dataList();
-    if (!dataList)
-        return;
-
-    double min = input->minimum();
-    double max = input->maximum();
+    auto& values = slider->values();
+    double min = values.minimum;
+    double max = values.maximum;
     if (min >= max)
         return;
 
@@ -3934,7 +3908,7 @@ static void paintSliderTicksForVectorBasedControls(const RenderElement& box, con
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
 
-    auto value = input->valueAsNumber();
+    auto value = values.value;
 
     bool isInlineFlipped = (!isHorizontal && box.writingMode().isHorizontal()) || box.writingMode().isInlineFlipped();
     FloatRect layoutRectForTicks(rect);
@@ -3955,35 +3929,33 @@ static void paintSliderTicksForVectorBasedControls(const RenderElement& box, con
 
     float alpha = RenderTheme::singleton().isEnabled(box) ? 1.0f : kDisabledControlAlpha;
 
-    for (Ref optionElement : dataList->suggestions()) {
-        if (auto optionValue = input->listOptionValueAsDouble(optionElement)) {
-            auto tickFraction = (*optionValue - min) / (max - min);
-            auto tickRatio = isInlineFlipped ? 1.0 - tickFraction : tickFraction;
+    for (auto optionValue : values.dataListValues) {
+        auto tickFraction = (optionValue - min) / (max - min);
+        auto tickRatio = isInlineFlipped ? 1.0 - tickFraction : tickFraction;
 
-            // Don't draw ticks if they're associated with the max or min value since they would be
-            // partially clipped by the rounded border of the track.
-            if (!isThumbVisible && (WTF::areEssentiallyEqual(tickRatio, 0.0) || WTF::areEssentiallyEqual(tickRatio, 1.0)))
-                continue;
+        // Don't draw ticks if they're associated with the max or min value since they would be
+        // partially clipped by the rounded border of the track.
+        if (!isThumbVisible && (WTF::areEssentiallyEqual(tickRatio, 0.0) || WTF::areEssentiallyEqual(tickRatio, 1.0)))
+            continue;
 
-            if (isHorizontal)
-                tickRect.setX(layoutRectForTicks.x() + tickRatio * (layoutRectForTicks.width() - tickRect.width()));
-            else
-                tickRect.setY(layoutRectForTicks.y() + tickRatio * (layoutRectForTicks.height() - tickRect.height()));
+        if (isHorizontal)
+            tickRect.setX(layoutRectForTicks.x() + tickRatio * (layoutRectForTicks.width() - tickRect.width()));
+        else
+            tickRect.setY(layoutRectForTicks.y() + tickRatio * (layoutRectForTicks.height() - tickRect.height()));
 
-            // Snap the tick to device pixels along the sliding axis so that it lines up with the slider thumb,
-            // but keep the width and height equal so that it remains a circle.
-            const auto deviceScaleFactor = box.document().deviceScaleFactor();
-            tickRect = snapRectToDevicePixels(LayoutRect(tickRect), deviceScaleFactor);
+        // Snap the tick to device pixels along the sliding axis so that it lines up with the slider thumb,
+        // but keep the width and height equal so that it remains a circle.
+        const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
+        tickRect = snapRectToDevicePixels(LayoutRect(tickRect), deviceScaleFactor);
 
-            if (isHorizontal)
-                tickRect.setHeight(tickRect.width());
-            else
-                tickRect.setWidth(tickRect.height());
+        if (isHorizontal)
+            tickRect.setHeight(tickRect.width());
+        else
+            tickRect.setWidth(tickRect.height());
 
-            const auto tickColor = (value >= *optionValue) ? tickColorOn : tickColorOff;
-            context.setFillColor(tickColor.colorWithAlphaMultipliedBy(alpha));
-            context.fillEllipse(tickRect);
-        }
+        const auto tickColor = (value >= optionValue) ? tickColorOn : tickColorOff;
+        context.setFillColor(tickColor.colorWithAlphaMultipliedBy(alpha));
+        context.fillEllipse(tickRect);
     }
 }
 
@@ -4085,12 +4057,8 @@ bool RenderThemeCocoa::paintSliderTrackForVectorBasedControls(const RenderElemen
     const auto isThumbVisible = hasVisibleSliderThumbDescendant(box);
     double valueRatio = renderSlider->valueRatio();
 
-    auto hasTicks = false;
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(box.element()); input
-        && input->isRangeControl()
-        && input->dataList()
-        && input->minimum() < input->maximum())
-        hasTicks = true;
+    auto& sliderValues = renderSlider->values();
+    auto hasTicks = sliderValues.hasDataList && sliderValues.minimum < sliderValues.maximum;
 
     // If the thumb is not visible and ticks are present, we should increase the indicator rect length to
     // fully contain the tick associated with the current value.
@@ -4366,8 +4334,8 @@ bool RenderThemeCocoa::paintSearchFieldCancelButtonForVectorBasedControls(const 
     glyphPath.transform(transform);
 
     auto isEnabled = true;
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(box.element()->shadowHost()))
-        isEnabled = !input->isDisabledFormControl();
+    if (CheckedPtr searchField = ancestorsOfType<RenderSearchField>(box).first())
+        isEnabled = this->isEnabled(*searchField);
 
     const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     const auto isDarkMode = styleColorOptions.contains(StyleColorOptions::UseDarkAppearance);
@@ -4426,8 +4394,8 @@ bool RenderThemeCocoa::paintSearchFieldDecorationPartForVectorBasedControls(cons
     auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     auto isDarkMode = styleColorOptions.contains(StyleColorOptions::UseDarkAppearance);
 
-    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element()->shadowHost());
-    auto isEnabled = input && !input->isDisabledFormControl();
+    CheckedPtr searchField = ancestorsOfType<RenderSearchField>(box).first();
+    auto isEnabled = searchField && this->isEnabled(*searchField);
 
     static constexpr auto colorForDarkMode = Color::white;
     static constexpr auto colorForLightMode = SRGBA<uint8_t> { 76, 76, 76 };
@@ -4437,7 +4405,7 @@ bool RenderThemeCocoa::paintSearchFieldDecorationPartForVectorBasedControls(cons
     // we use if "Increase contrast" was off. To avoid decreasing contrast in this case,
     // only behave as if "Increase contrast" is enabled when not in dark mode.
     auto userPrefersContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast && !isDarkMode;
-    auto hasSearchResults = input && input->maxResults() > 0;
+    auto hasSearchResults = searchField && searchField->hasResultsDropdown();
 
     auto color = userPrefersContrast ? highContrastOutlineColor(styleColorOptions) : (isDarkMode ? colorForDarkMode : colorForLightMode);
 #else
@@ -4682,10 +4650,10 @@ bool RenderThemeCocoa::adjustTextControlInnerTextStyleForVectorBasedControls(Sty
 Color RenderThemeCocoa::submitButtonTextColor(const RenderText& textRenderer) const
 {
     auto isEnabled = true;
-    if (CheckedPtr controlRenderer = textRenderer.parent()) {
-        if ((controlRenderer = controlRenderer->parent())) {
-            const auto states = extractControlStyleStatesForRenderer(*controlRenderer.get());
-            isEnabled = states.contains(ControlStyle::State::Enabled);
+    for (CheckedPtr ancestor = textRenderer.parent(); ancestor; ancestor = ancestor->parent()) {
+        if (ancestor->isFormControlElementRenderer()) {
+            isEnabled = extractControlStyleStatesForRenderer(*ancestor).contains(ControlStyle::State::Enabled);
+            break;
         }
     }
 
@@ -4786,7 +4754,7 @@ std::optional<RoundedShape> RenderThemeCocoa::shapeForInteractionRegion(const Re
 
 FloatSize RenderThemeCocoa::inflateRectForInteractionRegion(const RenderElement& box, FloatRect& rect)
 {
-    if (nodeIsDateOrTimeRelatedInput(protect(box.element()))) {
+    if (box.layoutBox().formControlKind() == Layout::Box::FormControlKind::DateOrTimeInput) {
         const auto cssBorderWidth = box.style().usedZoom();
         rect.inflate(cssBorderWidth);
         return { cssBorderWidth, cssBorderWidth };
@@ -4795,30 +4763,31 @@ FloatSize RenderThemeCocoa::inflateRectForInteractionRegion(const RenderElement&
     return { 0, 0 };
 }
 
-float RenderThemeCocoa::adjustedMaximumLogicalWidthForControl([[maybe_unused]] const Style::ComputedStyle& style, [[maybe_unused]] const Element& element, float maximumLogicalWidth) const
+float RenderThemeCocoa::adjustedMaximumLogicalWidthForControl([[maybe_unused]] const RenderTextControl& renderer, float maximumLogicalWidth) const
 {
 #if PLATFORM(MAC)
-    if (!formControlRefreshEnabled(&element) || !style.hasUsedAppearance() || style.nativeAppearanceDisabled())
+    const CheckedRef<const Style::ComputedStyle> style = renderer.style();
+    if (!formControlRefreshEnabled(renderer) || !style->hasUsedAppearance() || style->nativeAppearanceDisabled())
         return maximumLogicalWidth;
 
-    const auto writingMode = style.writingMode();
+    const auto writingMode = style->writingMode();
 
     const auto inlineEndPaddingExplicitlySet = [&] {
         const auto isInlineFlipped = writingMode.isInlineFlipped();
         if (writingMode.isHorizontal())
-            return isInlineFlipped ? style.hasExplicitlySetPaddingLeft() : style.hasExplicitlySetPaddingRight();
+            return isInlineFlipped ? style->hasExplicitlySetPaddingLeft() : style->hasExplicitlySetPaddingRight();
 
-        return isInlineFlipped ? style.hasExplicitlySetPaddingTop() : style.hasExplicitlySetPaddingBottom();
+        return isInlineFlipped ? style->hasExplicitlySetPaddingTop() : style->hasExplicitlySetPaddingBottom();
     };
 
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(element); input && input->isNumberField() && !inlineEndPaddingExplicitlySet()) {
-        const auto paddingBox = paddingBoxForNumberField(style);
+    if (CheckedPtr textField = dynamicDowncast<RenderTextControlSingleLine>(renderer); textField && textField->isNumberField() && !inlineEndPaddingExplicitlySet()) {
+        const auto paddingBox = paddingBoxForNumberField(style.get());
         const auto paddingEdgeInlineStart = paddingBox.start(writingMode);
         const auto paddingEdgeInlineEnd = paddingBox.end(writingMode);
 
         if (auto paddingEdgeInlineStartFixed = paddingEdgeInlineStart.tryFixed()) {
             if (auto paddingEdgeInlineEndFixed = paddingEdgeInlineEnd.tryFixed()) {
-                auto usedZoom = style.usedZoomForLength();
+                auto usedZoom = style->usedZoomForLength();
                 maximumLogicalWidth += Style::evaluate<float>(*paddingEdgeInlineStartFixed, usedZoom) - Style::evaluate<float>(*paddingEdgeInlineEndFixed, usedZoom);
             }
         }
@@ -5346,7 +5315,7 @@ bool RenderThemeCocoa::paintSwitch(const RenderElement& renderer, const PaintInf
 #if PLATFORM(MAC)
     bool useDefaultImplementation = true;
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         useDefaultImplementation = false;
 #endif
     if (useDefaultImplementation)
@@ -5377,7 +5346,7 @@ void RenderThemeCocoa::paintPlatformResizerFrame(const RenderLayerModelObject& r
 bool RenderThemeCocoa::supportsFocusRing(const RenderElement& renderer, const Style::ComputedStyle& style) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    auto tryFocusRingForVectorBasedControls = renderer.settings().formControlRefreshEnabled();
+    auto tryFocusRingForVectorBasedControls = renderer.pageSettings().formControlRefreshEnabled;
     if (tryFocusRingForVectorBasedControls)
         return supportsFocusRingForVectorBasedControls(renderer, style);
 #endif
@@ -5413,6 +5382,15 @@ void RenderThemeCocoa::adjustTextControlInnerTextStyle(Style::ComputedStyle& sty
 #endif
 
     RenderTheme::adjustTextControlInnerTextStyle(style, shadowHostStyle, shadowHost);
+}
+
+bool RenderThemeCocoa::isSubmitStyleButton(const RenderElement& renderer) const
+{
+    if (renderer.layoutBox().formControlKind() == Layout::Box::FormControlKind::SubmitInput)
+        return true;
+    // FIXME: Rebuild the renderer when the type of a button changes, so this can be part of the form control kind.
+    RefPtr button = dynamicDowncast<HTMLButtonElement>(renderer.element());
+    return button && button->isExplicitlySetSubmitButton();
 }
 
 bool RenderThemeCocoa::isSubmitStyleButton(const Node* node) const

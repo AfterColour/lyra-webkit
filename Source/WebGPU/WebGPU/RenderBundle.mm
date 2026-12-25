@@ -30,9 +30,12 @@
 #import "BindGroup.h"
 #import "RenderBundleEncoder.h"
 #import "TextureOrTextureView.h"
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 
-@implementation ResourceUsageAndRenderStage
+@implementation ResourceUsageAndRenderStage {
+    Vector<WebGPU::Metal::BindGroupEntryUsageData> _additionalResources;
+}
 - (instancetype)initWithUsage:(MTLResourceUsage)usage renderStages:(MTLRenderStages)renderStages entryUsage:(OptionSet<WebGPU::Metal::BindGroupEntryUsage>)entryUsage binding:(uint32_t)binding resource:(WebGPU::Metal::BindGroupEntryUsageData::Resource)resource
 {
     if (!(self = [super init]))
@@ -45,6 +48,27 @@
     _resource = resource;
 
     return self;
+}
+
+- (void)addAdditionalResource:(WebGPU::Metal::BindGroupEntryUsageData&&)entryUsageData
+{
+    if (_resource == entryUsageData.resource)
+        return;
+
+    for (auto& existing : borrow(_additionalResources)) {
+        if (existing.resource == entryUsageData.resource) {
+            existing.usage |= entryUsageData.usage;
+            existing.binding = entryUsageData.binding;
+            return;
+        }
+    }
+
+    _additionalResources.append(WTF::move(entryUsageData));
+}
+
+- (std::span<const WebGPU::Metal::BindGroupEntryUsageData>)additionalResources
+{
+    return _additionalResources.span();
 }
 @end
 
@@ -139,6 +163,7 @@ bool RenderBundle::validateRenderPass(bool depthReadOnly, bool stencilReadOnly, 
         return false;
 
     uint32_t defaultRasterSampleCount = 0;
+    Borrow borrowedColorAttachmentViews { colorAttachmentViews };
     for (size_t i = 0, colorFormatCount = std::max(colorAttachmentViews.size(), m_colorFormats.size()); i < colorFormatCount; ++i) {
         auto descriptorColorFormat = i < m_colorFormats.size() ? m_colorFormats[i] : std::nullopt;
         if (i >= colorAttachmentViews.size()) {
@@ -146,7 +171,7 @@ bool RenderBundle::validateRenderPass(bool depthReadOnly, bool stencilReadOnly, 
                 continue;
             return false;
         }
-        auto& attachmentView = colorAttachmentViews[i];
+        auto& attachmentView = borrowedColorAttachmentViews[i];
         if (!attachmentView) {
             if (!descriptorColorFormat)
                 continue;

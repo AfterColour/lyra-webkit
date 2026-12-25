@@ -60,7 +60,6 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTMLElementTypeHelpers.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTMLEntityTable.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTMLNames.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTMLNames.h
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTMLNames.swift
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTTPHeaderNames.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTTPHeaderNames.gperf
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/HTTPHeaderNames.h
@@ -86,6 +85,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAbstractWorker.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAbstractWorker.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccessibilityRole.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccessibilityRole.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccuracyMode.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccuracyMode.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAddEventListenerOptions.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAddEventListenerOptions.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAddressErrors.cpp
@@ -122,10 +123,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTimeline.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTimeline.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTrigger.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTrigger.h
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerBehavior.cpp
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerBehavior.h
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerOptions.cpp
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerOptions.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerAction.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerAction.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayAMSUIRequest.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayAMSUIRequest.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayAutomaticReloadPaymentRequest.cpp
@@ -146,6 +145,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDateComponentsRange.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDateComponentsRange.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDeferredPaymentRequest.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDeferredPaymentRequest.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDelegateSessionUpdate.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDelegateSessionUpdate.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDetailsUpdateBase.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDetailsUpdateBase.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDisbursementRequest.cpp
@@ -586,6 +587,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasDrawImage.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasDrawImage.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasDrawPath.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasDrawPath.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasElementGeometryUpdateEvent.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasElementGeometryUpdateEvent.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasElementImage.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasElementImage.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasFillRule.cpp
@@ -1125,6 +1128,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventModifierInit.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventModifierInit.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventSource.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventSource.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventTarget+Observable.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventTarget+Observable.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventTarget.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSEventTarget.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSExtendableCookieChangeEvent.cpp
@@ -2298,6 +2303,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSOTPCredentialRequestOptions.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSOTPCredentialRequestOptions.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSObservable.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSObservable.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSObservableEventListenerOptions.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSObservableEventListenerOptions.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSObservableInspector.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSObservableInspector.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSObservableInspectorAbortCallback.cpp
@@ -3211,6 +3218,12 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimeRanges.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimeRanges.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineRangeOffset.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineRangeOffset.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTrigger.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTrigger.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRange.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRange.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRangeInit.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRangeInit.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSToggleEvent.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSToggleEvent.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTouch.cpp
@@ -3878,6 +3891,7 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/QuirkBehaviorDeclarations.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/QuirkBehaviorDeclarations.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/QuirkBehaviorID.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/QuirkBehaviorID.serialization.in
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/QuirkTable.jsonl
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/QuirksAccessors.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/QuirksAccessors.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/ReadableByteStreamControllerBuiltins.cpp

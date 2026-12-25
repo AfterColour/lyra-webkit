@@ -71,6 +71,7 @@ private:
     // Each speak() and cancel() starts a new generation. The UI process answers "finished" without
     // saying for which utterance, so a cancelled utterance's late answer must not end the next one.
     uint64_t m_speakGeneration { 0 };
+    RefPtr<WebCore::PlatformSpeechSynthesisUtterance> m_speakingUtterance;
 };
 
 } // namespace WebKit

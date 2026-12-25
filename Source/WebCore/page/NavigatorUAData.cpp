@@ -57,8 +57,9 @@ namespace WebCore {
 NavigatorUAData::NavigatorUAData() = default;
 NavigatorUAData::~NavigatorUAData() = default;
 
-NavigatorUAData::NavigatorUAData(Ref<UserAgentStringData>&& userAgentStringData)
+NavigatorUAData::NavigatorUAData(Ref<UserAgentStringData>&& userAgentStringDataMoveIn)
 {
+    const Ref userAgentStringData = WTF::move(userAgentStringDataMoveIn);
     overrideFromUserAgentString = true;
     mobileOverride = userAgentStringData->mobile;
     static std::once_flag onceKey;
@@ -135,7 +136,7 @@ String NavigatorUAData::platform() const
         struct utsname osname;
         return uname(&osname) >= 0 ? makeString(unsafeSpan(osname.sysname)) : emptyString();
     }();
-    return platformName->isolatedCopy();
+    return platformName.get();
 #elif PLATFORM(IOS_FAMILY)
     return (PAL::currentUserInterfaceIdiomIsDesktop() || PAL::currentUserInterfaceIdiomIsVision()) ? "macOS"_s : "iOS"_s;
 #elif OS(MACOS)

@@ -113,11 +113,14 @@ RetainPtr<SecKeyRef> MockLocalConnection::createCredentialPrivateKey(LAContext *
     ASSERT(m_configuration.local);
 
     // Get Key and add it to Keychain.
+    // FIXME: rdar://195715455 Stop using the deprecated kSecAttrKeySizeInBits.
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     NSDictionary* options = @{
         (id)kSecAttrKeyType: (id)kSecAttrKeyTypeECSECPrimeRandom,
         (id)kSecAttrKeyClass: (id)kSecAttrKeyClassPrivate,
         (id)kSecAttrKeySizeInBits: @256,
     };
+ALLOW_DEPRECATED_DECLARATIONS_END
     CFErrorRef errorRef = nullptr;
     auto key = adoptCF(SecKeyCreateWithData(
         (__bridge CFDataRef)adoptNS([[NSData alloc] initWithBase64EncodedString:m_configuration.local->privateKeyBase64.createNSString().get() options:NSDataBase64DecodingIgnoreUnknownCharacters]).get(),
@@ -154,7 +157,7 @@ void MockLocalConnection::filterResponses(Vector<Ref<AuthenticatorAssertionRespo
     for (auto& response : borrow(responses)) {
         RefPtr rawId = response->rawId();
         ASSERT(rawId);
-        auto rawIdBase64 = base64EncodeToString(rawId->span());
+        String rawIdBase64 = base64EncodeToString(rawId->span());
         if (rawIdBase64 == preferredCredentialIdBase64) {
             matchingResponse = response.copyRef();
             break;

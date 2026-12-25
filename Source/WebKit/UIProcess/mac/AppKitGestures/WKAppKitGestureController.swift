@@ -24,13 +24,14 @@
 #if HAVE_APPKIT_GESTURES_SUPPORT
 
 import AppKit
+import Carbon.HIToolbox
 import WebKit_Internal
 import os
 private import CxxStdlib
 private import WebCore_Private
 
-#if !ENABLE_MAC_GESTURE_EVENTS || !ENABLE_IMAGE_ANALYSIS || !ENABLE_TWO_PHASE_CLICKS
-#error("WKAppKitGestureController assumes MAC_GESTURE_EVENTS, IMAGE_ANALYSIS and TWO_PHASE_CLICKS")
+#if !ENABLE_IMAGE_ANALYSIS || !ENABLE_TWO_PHASE_CLICKS
+#error("WKAppKitGestureController assumes IMAGE_ANALYSIS and TWO_PHASE_CLICKS")
 #endif
 
 @objc
@@ -108,6 +109,13 @@ extension WKAppKitGestureController {
     @nonobjc
     final var mouseTrackingIsSuppressedForTransformGesture = false
 
+    #if HAVE_APPKIT_TOUCH_TEXT_SELECTION_UI
+    @nonobjc
+    final weak var lastHandleHitTestTouch: NSTouch?
+    @nonobjc
+    final var lastHandleHitTestTouchIsOnHandle = false
+    #endif
+
     @nonobjc
     private(set) final var dragPressGestureRecognizer: WKPressGestureRecognizer?
 
@@ -120,12 +128,19 @@ extension WKAppKitGestureController {
 
     @nonobjc
     final var gestureDraggingSession: NSDraggingSession?
+    // The drag that `gestureDraggingSession` belongs to.
+    @nonobjc
+    final var gestureDraggingSessionDragIdentifier: UInt64 = 0
     @nonobjc
     final var dragGestureHasSentMouseDown = false
     @nonobjc
     final var dragGestureDidReceiveDragStart = false
     @nonobjc
     final var dragIdentifier: UInt64 = 0
+    #if HAVE_APPKIT_DRAG_CONTEXT_MENU_PROVIDER
+    @nonobjc
+    final var dragPressContextMenuLocationInView: NSPoint?
+    #endif
 
     @nonobjc
     final var potentialTapIsInProgress = false
@@ -246,7 +261,9 @@ extension WKAppKitGestureController {
             makeImageAnalysisDeferringGestureRecognizers()
 
         magnificationGestureRecognizer = makeMagnificationGestureRecognizer()
+        #if ENABLE_MAC_GESTURE_EVENTS
         rotationGestureRecognizer = makeRotationGestureRecognizer()
+        #endif
     }
 
     func makeGestureRecognizer<Recognizer: NSGestureRecognizer>(

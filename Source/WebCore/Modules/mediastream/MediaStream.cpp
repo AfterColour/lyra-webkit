@@ -63,15 +63,10 @@ Ref<MediaStream> MediaStream::create(Document& document, MediaStream& stream)
 Ref<MediaStream> MediaStream::create(Document& document, Vector<Ref<MediaStreamTrack>>&& tracks, CheckDuplicate checkDuplicate)
 {
     if (checkDuplicate == CheckDuplicate::Yes) {
-        HashSet<MediaStreamTrack*> existingTracks;
-        Vector<size_t> tracksToRemove;
-        for (size_t counter = 0; counter < tracks.size(); ++counter) {
-            if (!existingTracks.add(tracks[counter].ptr()).isNewEntry)
-                tracksToRemove.append(counter);
-        }
-        Borrow borrowedTracksToRemove { tracksToRemove };
-        for (auto iterator = borrowedTracksToRemove->rbegin(); iterator != borrowedTracksToRemove->rend(); ++iterator)
-            tracks.removeAt(*iterator);
+        HashSet<Ref<MediaStreamTrack>> existingTracks;
+        tracks.removeAllMatching([&](auto& track) {
+            return !existingTracks.add(track).isNewEntry;
+        });
     }
 
     auto mediaStream = adoptRef(*new MediaStream(document, WTF::move(tracks)));
@@ -99,7 +94,7 @@ MediaStream::MediaStream(Document& document, Vector<Ref<MediaStreamTrack>>&& tra
     // This constructor preserves MediaStreamTrack instances and must be used by calls originating
     // from the JavaScript MediaStream constructor.
 
-    for (auto& track : borrow(m_tracks))
+    for (Ref track : borrow(m_tracks))
         track->setMediaStreamId(id());
 
     setIsActive(m_private->active());
@@ -253,8 +248,9 @@ void MediaStream::didRemoveTrack(MediaStreamTrackPrivate& trackPrivate)
     }
 }
 
-void MediaStream::addTrackFromPlatform(Ref<MediaStreamTrack>&& track)
+void MediaStream::addTrackFromPlatform(Ref<MediaStreamTrack>&& trackMoveIn)
 {
+    Ref track = WTF::move(trackMoveIn);
     ALWAYS_LOG(LOGIDENTIFIER, track->logIdentifier());
     ASSERT(m_allowEventTracks == AllowEventTracks::Yes);
 

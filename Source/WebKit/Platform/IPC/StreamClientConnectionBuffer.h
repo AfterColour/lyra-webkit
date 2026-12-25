@@ -43,8 +43,9 @@ public:
     std::optional<std::span<uint8_t>> acquireNoWait();
     // Re-reads the server offset. Returns a span only if it is larger than previousSpanSize.
     std::optional<std::span<uint8_t>> acquireLargerNoWait(size_t previousSpanSize);
-    std::optional<std::span<uint8_t>> tryAcquire(Timeout);
-    std::optional<std::span<uint8_t>> tryAcquireAll(Timeout);
+    // The waits end early if isConnectionValid() becomes false. It is only called while waiting.
+    std::optional<std::span<uint8_t>> tryAcquire(Timeout, NOESCAPE const Invocable<bool()> auto& isConnectionValid);
+    std::optional<std::span<uint8_t>> tryAcquireAll(Timeout, NOESCAPE const Invocable<bool()> auto& isConnectionValid);
 
     enum class WakeUpServer : bool { No, Yes };
     WakeUpServer release(size_t writeSize);
@@ -62,6 +63,7 @@ private:
     StreamClientConnectionBuffer(Ref<WebCore::SharedMemory>, Event&& clientWait);
 
     std::optional<std::span<uint8_t>> acquireFromSharedLimitNoWait(size_t minimumSize);
+    bool waitForServer(Timeout, NOESCAPE const Invocable<bool()> auto& isConnectionValid);
     size_t size(size_t offset, size_t limit) const;
     size_t alignOffset(size_t offset) const { return StreamConnectionBuffer::alignOffset<messageAlignment>(offset, minimumMessageSize); }
     Atomic<ClientOffset>& sharedClientOffset() { return clientOffset(); }
@@ -172,7 +174,27 @@ inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::acquireFr
     return std::nullopt;
 }
 
-inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::tryAcquire(Timeout timeout)
+inline bool StreamClientConnectionBuffer::waitForServer(Timeout timeout, NOESCAPE const Invocable<bool()> auto& isConnectionValid)
+{
+#if PLATFORM(COCOA)
+    // The event is interrupted when the server process dies.
+    UNUSED_PARAM(isConnectionValid);
+    return m_clientWait.waitFor(timeout);
+#else
+    // Nothing signals the event when the server process dies, which would hold the client for the whole
+    // timeout. The connection learns of it on its own thread, so look at it between shorter waits.
+    constexpr Seconds connectionCheckInterval = 50_ms;
+    for (;;) {
+        auto remaining = timeout.secondsUntilDeadline();
+        if (m_clientWait.waitFor(Timeout { std::min(remaining, connectionCheckInterval) }))
+            return true;
+        if (remaining <= connectionCheckInterval || !isConnectionValid())
+            return false;
+    }
+#endif
+}
+
+inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::tryAcquire(Timeout timeout, NOESCAPE const Invocable<bool()> auto& isConnectionValid)
 {
     ClientLimit clientLimit = sharedClientLimit().load<MemoryOrder::Acquire>();
     // This would mean we try to send messages after a timeout. It is a programming error.
@@ -190,7 +212,7 @@ inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::tryAcquir
             break;
         ClientLimit oldClientLimit = sharedClientLimit().compareExchangeStrong<MemoryOrder::AcquireRelease, MemoryOrder::Acquire>(clientLimit, ClientLimit::clientIsWaitingTag);
         if (clientLimit == oldClientLimit) {
-            if (!m_clientWait.waitFor(timeout)) {
+            if (!waitForServer(timeout, isConnectionValid)) {
                 // serverOffset may still hold clientIsWaitingTag: read it again before writing.
                 m_cachedClientLimit = invalidCachedClientLimit;
                 return std::nullopt;
@@ -207,7 +229,7 @@ inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::tryAcquir
     return std::nullopt;
 }
 
-inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::tryAcquireAll(Timeout timeout)
+inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::tryAcquireAll(Timeout timeout, NOESCAPE const Invocable<bool()> auto& isConnectionValid)
 {
     // This would mean we try to send messages after a timeout. It is a programming error.
     // Since the value is trusted, we only assert.
@@ -225,7 +247,7 @@ inline std::optional<std::span<uint8_t>> StreamClientConnectionBuffer::tryAcquir
         if (!clientLimit && (clientOffset == ClientOffset::serverIsSleepingTag || !clientOffset))
             break;
 
-        if (!m_clientWait.waitFor(timeout))
+        if (!waitForServer(timeout, isConnectionValid))
             return std::nullopt;
         if (timeout.didTimeOut())
             return std::nullopt;

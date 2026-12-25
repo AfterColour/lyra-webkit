@@ -48,6 +48,7 @@
 #include "WasmTag.h"
 #include "WasmTypeDefinitionInlines.h"
 #include "WebAssemblyBuiltin.h"
+#include "WebAssemblyFunction.h"
 #include "WebAssemblyFunctionBase.h"
 #include "WebAssemblyModuleRecord.h"
 #include "WebAssemblyWrapperFunction.h"
@@ -328,7 +329,7 @@ JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreate(VM& vm, Structure* insta
 
     // Disabled by CSP: https://w3c.github.io/webappsec-csp/#can-compile-wasm-bytes
     if (!globalObject->webAssemblyEnabled())
-        return exception(createJSWebAssemblyCompileError(globalObject, vm, globalObject->webAssemblyDisabledErrorMessage()));
+        return exception(createJSWebAssemblyCompileError(globalObject, vm, globalObject->webAssemblyDisabledErrorMessage().impl()));
 
     WebAssemblyModuleRecord* moduleRecord = WebAssemblyModuleRecord::create(globalObject, vm, globalObject->webAssemblyModuleRecordStructure(), moduleKey, moduleInformation);
     RETURN_IF_EXCEPTION(throwScope, nullptr);
@@ -350,32 +351,30 @@ JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreate(VM& vm, Structure* insta
             return exception(createTypeError(globalObject, "can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports"_s));
     }
 
-    auto isReservedESMName = [](const Wasm::Name& name) {
-        return startsWith(name.span(), "wasm:"_s) || startsWith(name.span(), "wasm-js:"_s);
+    auto isReservedESMName = [](const AtomString& name) {
+        return name.startsWith("wasm:"_s) || name.startsWith("wasm-js:"_s);
     };
     const bool fromModuleLoader = creationMode == CreationMode::FromModuleLoader;
 
     // For each import i in module.imports:
     {
-        const auto importNames = jsModule->importNames(vm);
         IdentifierSet specifiers;
-        for (size_t importIndex = 0; importIndex < moduleInformation.imports.size(); ++importIndex) {
-            const auto& import = moduleInformation.imports[importIndex];
-            const auto& moduleName = importNames[importIndex].module;
-            const auto& fieldName = importNames[importIndex].field;
+        for (const auto& import : moduleInformation.imports) {
+            auto moduleName = Identifier::fromString(vm, import.module);
+            auto fieldName = Identifier::fromString(vm, import.field);
             bool skipRequestedModule = false;
             if (fromModuleLoader) {
-                const bool isStringConstantImport = moduleInformation.importedStringConstantsEquals(import.module);
+                const bool isStringConstantImport = moduleInformation.importedStringConstantsEquals(import.module.impl());
                 bool isBuiltinImport = false;
-                if (!isStringConstantImport && moduleInformation.builtinSetsInclude(import.module)) {
-                    if (const auto* builtinSet = WebAssemblyBuiltinRegistry::singleton().findByQualifiedName(makeString(import.module)))
-                        isBuiltinImport = builtinSet->findBuiltin(makeString(import.field));
+                if (!isStringConstantImport && moduleInformation.builtinSetsInclude(import.module.impl())) {
+                    if (const auto* builtinSet = WebAssemblyBuiltinRegistry::singleton().findByQualifiedName(import.module.impl()))
+                        isBuiltinImport = builtinSet->findBuiltin(import.field.impl());
                 }
                 if (!isStringConstantImport && !isBuiltinImport) {
-                    if (startsWith(import.module.span(), "wasm-js:"_s))
-                        return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import module '"_s, StringView(moduleName.impl()), "' is reserved"_s)));
+                    if (import.module.startsWith("wasm-js:"_s))
+                        return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import module '"_s, StringView(moduleName.impl()), "' is reserved"_s).impl()));
                     if (isReservedESMName(import.field))
-                        return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import name '"_s, StringView(fieldName.impl()), "' is reserved"_s)));
+                        return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import name '"_s, StringView(fieldName.impl()), "' is reserved"_s).impl()));
                 } else
                     skipRequestedModule = true;
             }
@@ -399,7 +398,7 @@ JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreate(VM& vm, Structure* insta
     if (fromModuleLoader) {
         for (auto& exp : moduleInformation.exports) {
             if (isReservedESMName(exp.field))
-                return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Export name '"_s, makeString(exp.field), "' is reserved"_s)));
+                return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Export name '"_s, exp.field, "' is reserved"_s).impl()));
         }
     }
 
@@ -771,7 +770,7 @@ void JSWebAssemblyInstance::copyElementSegment(JSWebAssemblyArray* array, const 
     }
 }
 
-std::expected<uint64_t, String> JSWebAssemblyInstance::evaluateConstantExpression(uint64_t constantExpressionIndex)
+std::expected<uint64_t, RefPtr<StringImpl>> JSWebAssemblyInstance::evaluateConstantExpression(uint64_t constantExpressionIndex)
 {
     const auto& constantExpression = m_moduleInformation->constantExpressions[constantExpressionIndex];
     return evaluateExtendedConstExpr(constantExpression, this, m_moduleInformation.get());

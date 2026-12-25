@@ -141,8 +141,6 @@ public:
     bool allowsCellularAccess() const { return m_allowsCellularAccess; }
     void setAllowsCellularAccess(bool allows) { m_allowsCellularAccess = allows; }
 
-    bool legacyTLSEnabled() const { return m_legacyTLSEnabled; }
-    void setLegacyTLSEnabled(bool enabled) { m_legacyTLSEnabled = enabled; }
 
     bool fastServerTrustEvaluationEnabled() const { return m_fastServerTrustEvaluationEnabled; }
     void setFastServerTrustEvaluationEnabled(bool enabled) { m_fastServerTrustEvaluationEnabled = enabled; }
@@ -319,8 +317,6 @@ public:
         String resourceMonitorThrottlerDirectory;
 #endif
         String enhancedSecurityDirectory;
-        Directories isolatedCopy() const&;
-        Directories isolatedCopy() &&;
     };
     const Directories& directories() const LIFETIME_BOUND { return m_directories; }
 
@@ -362,11 +358,6 @@ private:
     bool m_deviceManagementRestrictionsEnabled { false };
     bool m_allLoadsBlockedByDeviceManagementRestrictionsForTesting { false };
     bool m_allowsCellularAccess { true };
-#if ENABLE(TLS_1_2_DEFAULT_MINIMUM)
-    bool m_legacyTLSEnabled { false };
-#else
-    bool m_legacyTLSEnabled { true };
-#endif
     bool m_fastServerTrustEvaluationEnabled { false };
     bool m_serviceWorkerProcessTerminationDelayEnabled { true };
     bool m_testingSessionEnabled { false };
@@ -409,3 +400,5 @@ private:
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebsiteDataStoreConfiguration)
 static bool isType(const API::Object& object) { return object.type() == API::Object::Type::WebsiteDataStoreConfiguration; }
 SPECIALIZE_TYPE_TRAITS_END()
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::WebsiteDataStoreConfiguration::Directories> = true;

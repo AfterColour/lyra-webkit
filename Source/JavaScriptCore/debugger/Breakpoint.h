@@ -54,14 +54,18 @@ public:
         Action(Type);
 
         Type type;
-        String data;
+        RefPtr<StringImpl> data;
         BreakpointActionID id { noBreakpointActionID };
         bool emulateUserGesture { false };
     };
 
     using ActionsVector = Vector<Action>;
 
-    JS_EXPORT_PRIVATE static Ref<Breakpoint> create(BreakpointID, const String& condition = nullString(), ActionsVector&& = { }, bool autoContinue = false, size_t ignoreCount = 0);
+    JS_EXPORT_PRIVATE static Ref<Breakpoint> create(BreakpointID, StringImpl* condition = nullptr, ActionsVector&& = { }, bool autoContinue = false, size_t ignoreCount = 0);
+
+    JS_EXPORT_PRIVATE virtual ~Breakpoint();
+
+    virtual bool isSpecialBreakpoint() const { return false; }
 
     BreakpointID id() const { return m_id; }
 
@@ -69,7 +73,7 @@ public:
     unsigned lineNumber() const { return m_lineNumber; }
     unsigned columnNumber() const { return m_columnNumber; }
 
-    const String& condition() const LIFETIME_BOUND { return m_condition; }
+    StringImpl* condition() const LIFETIME_BOUND { return m_condition.get(); }
     const ActionsVector& actions() const LIFETIME_BOUND { return m_actions; }
     bool isAutoContinue() const { return m_autoContinue; }
 
@@ -85,9 +89,10 @@ public:
 
     bool shouldPause(Debugger&, JSGlobalObject*);
 
-private:
-    Breakpoint(BreakpointID, String condition = nullString(), ActionsVector&& = { }, bool autoContinue = false, size_t ignoreCount = 0);
+protected:
+    Breakpoint(BreakpointID, RefPtr<StringImpl>&& condition = nullptr, ActionsVector&& = { }, bool autoContinue = false, size_t ignoreCount = 0);
 
+private:
     BreakpointID m_id { noBreakpointID };
 
     SourceID m_sourceID { noSourceID };
@@ -98,7 +103,7 @@ private:
 
     bool m_resolved { false };
 
-    String m_condition;
+    RefPtr<StringImpl> m_condition;
     ActionsVector m_actions;
     bool m_autoContinue { false };
     size_t m_ignoreCount { 0 };

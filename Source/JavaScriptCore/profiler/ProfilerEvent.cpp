@@ -49,13 +49,13 @@ Ref<JSON::Value> Event::toJSON(Dumper& dumper) const
 {
     auto result = JSON::Object::create();
 
-    result->setDouble(dumper.keys().m_time, m_time.secondsSinceEpoch().value());
-    result->setDouble(dumper.keys().m_bytecodesID, m_bytecodes->id());
+    result->setDouble(dumper.keys().m_time.get(), m_time.secondsSinceEpoch().value());
+    result->setDouble(dumper.keys().m_bytecodesID.get(), m_bytecodes->id());
     if (m_compilation)
-        result->setString(dumper.keys().m_compilationUID, makeString(m_compilation->uid()));
-    result->setString(dumper.keys().m_summary, String::fromUTF8(m_summary));
+        result->setString(dumper.keys().m_compilationUID.get(), makeString(m_compilation->uid()).releaseImpl());
+    result->setString(dumper.keys().m_summary.get(), String::fromUTF8(m_summary).releaseImpl());
     if (m_detail.length())
-        result->setString(dumper.keys().m_detail, String::fromUTF8(m_detail.span()));
+        result->setString(dumper.keys().m_detail.get(), String::fromUTF8(m_detail.span()).releaseImpl());
 
     return result;
 }

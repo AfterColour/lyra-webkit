@@ -39,7 +39,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC::Wasm {
 
-Module::Module(IPIntPlan& plan, Name&& sourceURL)
+Module::Module(IPIntPlan& plan, String&& sourceURL)
     : m_moduleInformation(plan.takeModuleInformation())
     , m_ipintCallees(plan.takeCallees())
     , m_wasmToJSExitStubs(plan.takeWasmToJSExitStubs())
@@ -57,15 +57,15 @@ Wasm::RTT const& Module::rttFromFunctionIndexSpace(FunctionSpaceIndex functionIn
     return m_moduleInformation->rtt(functionIndexSpace);
 }
 
-static Module::ValidationResult makeValidationResult(IPIntPlan& plan, Name&& sourceURL = { })
+static Module::ValidationResult makeValidationResult(IPIntPlan& plan, String&& sourceURL = { })
 {
     ASSERT(!plan.hasWork());
     if (plan.failed())
-        return std::unexpected<String>(plan.errorMessage());
+        return std::unexpected<RefPtr<StringImpl>>(plan.errorMessage());
     return Module::ValidationResult(Module::create(plan, WTF::move(sourceURL)));
 }
 
-static Plan::CompletionTask makeValidationCallback(Name&& sourceURL, Module::AsyncValidationCallback&& callback)
+static Plan::CompletionTask makeValidationCallback(String&& sourceURL, Module::AsyncValidationCallback&& callback)
 {
     return createSharedTask<Plan::CallbackType>([sourceURL = WTF::move(sourceURL), callback = WTF::move(callback)] (Plan& plan) mutable {
         ASSERT(!plan.hasWork());
@@ -73,22 +73,30 @@ static Plan::CompletionTask makeValidationCallback(Name&& sourceURL, Module::Asy
     });
 }
 
-Module::ValidationResult Module::validateSync(VM& vm, Vector<uint8_t>&& source)
+Module::ValidationResult Module::validateSync(VM& vm, Vector<uint8_t>&& source, ValidationMode validationMode)
 {
-    Ref<IPIntPlan> plan = adoptRef(*new IPIntPlan(vm, WTF::move(source), CompilerMode::Validation, Plan::dontFinalize()));
-    Wasm::ensureWorklist().enqueue(plan.get());
-    plan->waitForCompletion();
+    Ref<IPIntPlan> plan = adoptRef(*new IPIntPlan(vm, WTF::move(source), CompilerMode::Validation, validationMode, Plan::dontFinalize()));
+    if (plan->prefersSynchronousExecution())
+        plan->runSynchronously();
+    else {
+        Wasm::ensureWorklist().enqueue(plan.get());
+        plan->waitForCompletion();
+    }
     return makeValidationResult(plan.get());
 }
 
-void Module::validateAsync(VM& vm, Vector<uint8_t>&& source, Module::AsyncValidationCallback&& callback)
+void Module::validateAsync(VM& vm, Vector<uint8_t>&& source, ValidationMode validationMode, Module::AsyncValidationCallback&& callback)
 {
-    validateAsync(vm, WTF::move(source), { }, WTF::move(callback));
+    validateAsync(vm, WTF::move(source), { }, validationMode, WTF::move(callback));
 }
 
-void Module::validateAsync(VM& vm, Vector<uint8_t>&& source, Name&& sourceURL, Module::AsyncValidationCallback&& callback)
+void Module::validateAsync(VM& vm, Vector<uint8_t>&& source, String&& sourceURL, ValidationMode validationMode, Module::AsyncValidationCallback&& callback)
 {
-    Ref<Plan> plan = adoptRef(*new IPIntPlan(vm, WTF::move(source), CompilerMode::Validation, makeValidationCallback(WTF::move(sourceURL), WTF::move(callback))));
+    Ref<IPIntPlan> plan = adoptRef(*new IPIntPlan(vm, WTF::move(source), CompilerMode::Validation, validationMode, makeValidationCallback(WTF::move(sourceURL), WTF::move(callback))));
+    if (plan->prefersSynchronousExecution()) {
+        plan->runSynchronously();
+        return;
+    }
     Wasm::ensureWorklist().enqueue(WTF::move(plan));
 }
 

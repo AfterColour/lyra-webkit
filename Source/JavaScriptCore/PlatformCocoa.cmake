@@ -1,9 +1,5 @@
 add_definitions(-D__STDC_WANT_LIB_EXT1__)
 
-target_compile_options(JavaScriptCore PRIVATE
-    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-fno-threadsafe-statics>"
-)
-
 find_library(SECURITY_LIBRARY Security)
 find_library(COREGRAPHICS_LIBRARY CoreGraphics)
 find_library(CORETEXT_LIBRARY CoreText)
@@ -32,19 +28,6 @@ list(APPEND JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     inspector/remote/RemoteInspectorConstants.h
 
     inspector/remote/cocoa/RemoteInspectorXPCConnection.h
-)
-
-# Headers Xcode marks Private but cmake omits from JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS.
-list(APPEND JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
-    ${JavaScriptCore_DERIVED_SOURCES_DIR}/AirOpcode.h
-
-    bytecode/DirectEvalCodeCacheInlines.h
-
-    runtime/FractionToDouble.h
-
-    wasm/WasmTypeSectionState.h
-
-    wasm/js/JSWebAssemblyStreamingContextInlines.h
 )
 
 list(REMOVE_ITEM JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
@@ -125,7 +108,6 @@ list(REMOVE_ITEM JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
 
     profiler/ProfilerDumper.h
 
-    runtime/ArrayIteratorPrototype.h
     runtime/BigInteger.h
     runtime/IndexingTypeInlines.h
     runtime/JSSetIteratorInlines.h
@@ -293,36 +275,8 @@ list(APPEND JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     API/MARReportCrashPrivate.h
     API/PASReportCrashPrivate.h
 
-    assembler/MacroAssemblerPrinter.h
-
-    debugger/DebuggerEvalEnabler.h
-
-    disassembler/Disassembler.h
-
-    heap/CodeBlockSet.h
-    heap/ConservativeRoots.h
-    heap/GCIncomingRefCountedSetInlines.h
-    heap/HeapSnapshot.h
-    heap/JITStubRoutineSet.h
-    heap/VerifierSlotVisitorScope.h
-    heap/WriteBarrierSupport.h
-
     inspector/augmentable/AlternateDispatchableAgent.h
     inspector/augmentable/AugmentableInspectorController.h
-
-    jit/BinarySwitch.h
-    jit/ExecutableAllocationFuzz.h
-    jit/GdbJIT.h
-    jit/JITExceptions.h
-    jit/JSInterfaceJIT.h
-
-    parser/ModuleScopeData.h
-
-    runtime/PinballHandlerContext.h
-
-    tools/JSDollarVM.h
-
-    yarr/YarrJITRegisters.h
 )
 
 # Headers that Xcode builds leave out of JavaScriptCore.framework, which the header map still resolves.
@@ -359,6 +313,7 @@ if (SWIFT_REQUIRED)
         "-library-level api"
         -DJSC_SUPPORTS_SWIFT
     )
+    webkit_target_add_swift_availability_macros(JavaScriptCore)
 
     # Swift imports the underlying JavaScriptCore Clang module from the build directory.
     add_dependencies(JavaScriptCore JavaScriptCore_CopyHeaders)

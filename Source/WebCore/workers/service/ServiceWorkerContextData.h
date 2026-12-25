@@ -28,6 +28,7 @@
 #include <WebCore/CertificateInfo.h>
 #include <WebCore/ContentSecurityPolicyResponseHeaders.h>
 #include <WebCore/CrossOriginEmbedderPolicy.h>
+#include <WebCore/IPAddressSpace.h>
 #include <WebCore/NavigationPreloadState.h>
 #include <WebCore/ScriptBuffer.h>
 #include <WebCore/ScriptExecutionContextIdentifier.h>
@@ -52,6 +53,7 @@ struct ServiceWorkerContextData {
     CertificateInfo certificateInfo;
     ContentSecurityPolicyResponseHeaders contentSecurityPolicy;
     CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
+    IPAddressSpace ipAddressSpace { IPAddressSpace::Public };
     String referrerPolicy;
     URL scriptURL;
     WorkerType workerType;
@@ -66,8 +68,8 @@ struct ServiceWorkerContextData {
     using ImportedScript = ServiceWorkerImportedScript;
 
     WEBCORE_EXPORT ServiceWorkerContextData copy() const;
-    WEBCORE_EXPORT ServiceWorkerContextData isolatedCopy() const &;
-    WEBCORE_EXPORT ServiceWorkerContextData isolatedCopy() &&;
 };
 
 } // namespace WebCore
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::ServiceWorkerContextData> = true;

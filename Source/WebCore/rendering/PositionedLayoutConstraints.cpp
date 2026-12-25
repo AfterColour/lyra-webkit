@@ -100,6 +100,19 @@ void PositionedLayoutConstraints::computeInsets()
     m_insetModifiedContainingRange = m_containingRange;
     m_insetModifiedContainingRange.shiftMinEdgeBy(insetBeforeValue());
     m_insetModifiedContainingRange.shiftMaxEdgeBy(-insetAfterValue());
+
+    // https://drafts.csswg.org/css-position-3/#resolving-inset-overconstraint
+    // "If the inset-modified containing block size in any axis is less than zero, then the weaker inset in the affected axis is reduced (possibly becoming negative) to bring that size up to zero.
+    // In the case that only one inset is auto, that is the weaker inset (whose opposite inset is the stronger inset); otherwise the weaker inset is the inset of the end edge (where end is interpreted relative to the writing mode of the containing block)."
+    m_insetModifiedContainingRangeWasNegative = m_insetModifiedContainingRange.size() < 0;
+    if (m_insetModifiedContainingRangeWasNegative && !m_useStaticPosition) {
+        bool hasSingleAutoInset = m_insetBefore.isAuto() != m_insetAfter.isAuto();
+        bool weakerInsetIsBefore = hasSingleAutoInset ? m_insetBefore.isAuto() : !startIsBefore();
+        if (weakerInsetIsBefore)
+            m_insetModifiedContainingRange.floorSizeFromMaxEdge();
+        else
+            m_insetModifiedContainingRange.floorSizeFromMinEdge();
+    }
 }
 
 bool PositionedLayoutConstraints::needsAnchor() const
@@ -175,6 +188,9 @@ void PositionedLayoutConstraints::captureInsets()
         m_useStaticPosition = m_style->top().isAuto() && m_style->bottom().isAuto() && !m_defaultAnchorBox;
     }
 
+    if (!m_style->insetsAffectPageLayout())
+        m_useStaticPosition = !m_defaultAnchorBox;
+
     auto usedStyle = UsedStyle { m_renderer.get(), m_style };
     auto containingSize = this->containingSize();
     if (LogicalBoxAxis::Inline == m_selfAxis) {
@@ -188,6 +204,11 @@ void PositionedLayoutConstraints::captureInsets()
         m_marginAfter = staticPositionIsFromFlippedParent ? usedStyle.marginBefore(m_containingInlineSize) : usedStyle.marginAfter(m_containingInlineSize);
         m_insetBefore = usedStyle.insetBefore(containingSize);
         m_insetAfter = usedStyle.insetAfter(containingSize);
+    }
+
+    if (!m_style->insetsAffectPageLayout()) {
+        m_insetBefore = CSS::Keyword::Auto { };
+        m_insetAfter = CSS::Keyword::Auto { };
     }
 
     if (m_defaultAnchorBox) {
@@ -596,7 +617,7 @@ LayoutUnit PositionedLayoutConstraints::resolveAlignmentShift(LayoutUnit unusedS
         // See https://www.w3.org/TR/css-align-3/#auto-safety-position
 
         auto containingRange = m_originalContainingRange;
-        if (m_defaultAnchorBox && PositionType::Fixed == m_style->position() && OverflowAlignment::Default == m_alignment.overflow()) {
+        if (m_defaultAnchorBox && Style::PositionType::Fixed == m_style->position() && OverflowAlignment::Default == m_alignment.overflow()) {
             // We didn't modify the m_containingRange to include scrollable area for positioning,
             // but we should allow it for overflow management if we can scroll to reach that overflow.
             if (auto renderView = dynamicDowncast<RenderView>(m_container.get())) {
@@ -670,7 +691,7 @@ ItemPosition PositionedLayoutConstraints::resolveAlignmentValue() const
 
 std::pair<bool, bool> PositionedLayoutConstraints::containerAllowsInfiniteOverflow() const
 {
-    if (!(m_container->hasPotentiallyScrollableOverflow() || (is<RenderView>(m_container) && PositionType::Fixed != m_style->position())))
+    if (!(m_container->hasPotentiallyScrollableOverflow() || (is<RenderView>(m_container) && Style::PositionType::Fixed != m_style->position())))
         return { false, false };
     auto* containerBox = dynamicDowncast<RenderBox>(m_container.get());
     ASSERT(containerBox);

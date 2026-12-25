@@ -26,7 +26,11 @@
 import AppKit
 public import Foundation
 import WebKit_Internal
+#if USE_APPLE_INTERNAL_SDK
 @_weakLinked @_spi(Private) import SwiftUI
+#else
+@_weakLinked import SwiftUI
+#endif
 private import Observation
 private import wtf.Core.cocoa.RuntimeApplicationChecksCocoa
 
@@ -171,6 +175,12 @@ extension WKAlternatePDFHUDView {
     @objc
     public required dynamic init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    // The HUD spans the whole plugin, so only the controls' hover region should claim the mouse.
+    final override func hitTest(_ point: NSPoint) -> NSView? {
+        let hitView = super.hitTest(point)
+        return hitView === self ? nil : hitView
     }
 
     func show() {

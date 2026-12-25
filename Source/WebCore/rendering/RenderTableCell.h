@@ -94,6 +94,11 @@ public:
     LayoutUnit cellBaselinePosition() const;
     bool isBaselineAligned() const;
 
+    // Table cells only distinguish these placements of their content. They come from 'align-content', which overrides
+    // 'vertical-align', and otherwise from the longhands of 'vertical-align'.
+    enum class VerticalAlignment : uint8_t { Baseline, Top, Middle, Bottom };
+    VerticalAlignment verticalAlignment() const;
+
     bool computeIntrinsicPadding(LayoutUnit heightConstraint);
     void clearIntrinsicPadding() { setIntrinsicPadding(0, 0); }
 
@@ -148,13 +153,10 @@ private:
     void setSpans(unsigned colSpan, unsigned rowSpan);
     void setHasNowrapAttribute(bool);
 
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() override;
     void constrainIntrinsicLogicalWidthContributionsByMinMax(LayoutUnit& minContentLogicalWidthContribution, LayoutUnit& maxContentLogicalWidthContribution) const final;
 
     LayoutUnit containingBlockLogicalWidthForContent() const override;
-
-    static RenderPtr<RenderTableCell> createTableCellWithStyle(Document&, const Style::ComputedStyle&);
 
     ASCIILiteral renderName() const override;
 

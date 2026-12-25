@@ -158,6 +158,19 @@ typedef void (^WPHighValueFraudTargetDomainsCompletionHandler)(NSArray<WPHighVal
 @end
 #endif
 
+#if !defined(HAS_WEB_PRIVACY_HIGH_VALUE_FRAUD_TARGET_DOMAINS_LIST_CLASS)
+@interface WPHighValueFraudTargetDomainsList : NSObject
+- (BOOL)isHighValueFraudTargetDomain:(NSString *)domain;
+@property (nonatomic, readonly) NSUInteger count;
+@end
+
+typedef void (^WPHighValueFraudTargetDomainsListCompletionHandler)(WPHighValueFraudTargetDomainsList *, NSError *);
+
+@interface WPResources (Staging_194806664)
+- (void)requestHighValueFraudTargetDomainsList:(WPResourceRequestOptions *)options completionHandler:(WPHighValueFraudTargetDomainsListCompletionHandler)completion;
+@end
+#endif
+
 #if !defined(HAS_WEB_PRIVACY_STORAGE_ACCESS_PROMPT_TRIGGER) && HAVE(WEB_PRIVACY_FRAMEWORK)
 @interface WPStorageAccessPromptQuirk (Staging_124689085)
 @property (nonatomic, readonly) NSDictionary<NSString *, NSArray<NSString *> *> *quirkDomains;
@@ -240,14 +253,14 @@ typedef NS_OPTIONS(NSUInteger, WPScriptAccessCategories) {
 
 #endif // !defined(WP_SUPPORTS_SCRIPT_ACCESS_CATEGORY)
 
-#if !defined(HAS_WEB_PRIVACY_LINK_COMPONENT_HIDING_API)
+#if !defined(HAS_WEB_PRIVACY_DOCUMENT_URL_MUTATION_API)
 
-#define WPResourceTypeLinkComponentHidingRules ((WPResourceType)14)
+#define WPResourceTypeDocumentURLMutationRules ((WPResourceType)15)
 
-typedef void (^WKWPResourcesLinkComponentHidingRulesCompletionHandler)(NSData *, NSError *);
+typedef void (^WKWPResourcesDocumentURLMutationRulesCompletionHandler)(NSData *, NSError *);
 
-@interface WPResources (Staging_LinkComponentHiding)
-- (void)requestLinkComponentHidingRules:(WPResourceRequestOptions *)options completionHandler:(WKWPResourcesLinkComponentHidingRulesCompletionHandler)completion;
+@interface WPResources (Staging_DocumentURLMutation)
+- (void)requestDocumentURLMutationRules:(WPResourceRequestOptions *)options completionHandler:(WKWPResourcesDocumentURLMutationRulesCompletionHandler)completion;
 @end
 
 #endif

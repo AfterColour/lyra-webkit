@@ -66,6 +66,7 @@ header: "WCUpdateInfo.h"
 [Nested] struct WebKit::WCLayerUpdateInfo::BackgroundChanges {
     WebCore::Color color;
     bool hasBackingStore;
+    bool startsOver;
     WebCore::IntSize backingStoreSize;
     Vector<WebKit::WCTileUpdate> tileUpdates;
 }

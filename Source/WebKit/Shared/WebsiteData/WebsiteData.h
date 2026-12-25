@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "WebKitSharedExportMacros.h"
 #include <wtf/Platform.h>
 
 #include <WebCore/RegistrableDomain.h>
@@ -46,29 +47,26 @@ enum class WebsiteDataProcessType { Network, UI, Web };
 
 struct WebsiteData {
     struct Entry {
-        Entry(WebCore::SecurityOriginData, WebsiteDataType, uint64_t);
+        WEBKIT_SHARED_EXPORT Entry(WebCore::SecurityOriginData, WebsiteDataType, uint64_t);
         Entry(WebCore::SecurityOriginData&&, OptionSet<WebsiteDataType>&&, uint64_t);
 
         OptionSet<WebsiteDataType> typeAsOptionSet() const { return { type }; }
-        
-        Entry isolatedCopy() const &;
-        Entry isolatedCopy() &&;
 
         WebCore::SecurityOriginData origin;
         WebsiteDataType type;
         uint64_t size;
     };
 
-    WebsiteData isolatedCopy() const &;
-    WebsiteData isolatedCopy() &&;
-
     Vector<Entry> entries;
     HashSet<String> hostNamesWithCookies;
 
     HashSet<String> hostNamesWithHSTSCache;
     HashSet<WebCore::RegistrableDomain> registrableDomainsWithResourceLoadStatistics;
-    NODELETE static WebsiteDataProcessType ownerProcess(WebsiteDataType);
-    NODELETE static OptionSet<WebsiteDataType> filter(OptionSet<WebsiteDataType>, WebsiteDataProcessType);
+    NODELETE WEBKIT_SHARED_EXPORT static WebsiteDataProcessType ownerProcess(WebsiteDataType);
+    NODELETE WEBKIT_SHARED_EXPORT static OptionSet<WebsiteDataType> filter(OptionSet<WebsiteDataType>, WebsiteDataProcessType);
 };
 
 }
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::WebsiteData::Entry> = true;
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::WebsiteData> = true;

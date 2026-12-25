@@ -37,10 +37,12 @@
 #include <windows.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/FileHandle.h>
+#include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/MappedFileData.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/StdLibExtras.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/StringBuilder.h>
@@ -51,9 +53,9 @@ namespace WTF::FileSystemImpl {
 
 static const ULONGLONG kSecondsFromFileTimeToTimet = 11644473600;
 
-static bool getFindData(const String& path, WIN32_FIND_DATAW& findData)
+static bool getFindData(StringImpl* path, WIN32_FIND_DATAW& findData)
 {
-    HANDLE handle = FindFirstFileW(path.wideCharacters().span().data(), &findData);
+    HANDLE handle = FindFirstFileW(wideCharacters(path).span().data(), &findData);
     if (handle == INVALID_HANDLE_VALUE)
         return false;
     FindClose(handle);
@@ -76,7 +78,7 @@ bool fileIDsAreEqual(std::optional<PlatformFileID>, std::optional<PlatformFileID
     return true;
 }
 
-std::optional<WallTime> fileCreationTime(const String& path)
+std::optional<WallTime> fileCreationTime(StringImpl* path)
 {
     WIN32_FIND_DATAW findData;
     if (!getFindData(path, findData))
@@ -87,57 +89,57 @@ std::optional<WallTime> fileCreationTime(const String& path)
     return WallTime::fromRawSeconds(time);
 }
 
-UTF8CString fileSystemRepresentation(const String& path)
+UTF8CString fileSystemRepresentation(StringImpl* path)
 {
     auto characters = StringView(path).upconvertedCharacters();
-    int size = WideCharToMultiByte(CP_UTF8, 0, wcharFrom(characters), path.length(), 0, 0, 0, 0);
+    int size = WideCharToMultiByte(CP_UTF8, 0, wcharFrom(characters), length(path), 0, 0, 0, 0);
 
     std::span<char8_t> buffer;
     auto string = UTF8CString::newUninitialized(size, buffer);
 
-    WideCharToMultiByte(CP_UTF8, 0, wcharFrom(characters), path.length(), byteCast<char>(buffer).data(), buffer.size(), 0, 0);
+    WideCharToMultiByte(CP_UTF8, 0, wcharFrom(characters), length(path), byteCast<char>(buffer).data(), buffer.size(), 0, 0);
 
     return string;
 }
 
-static String storageDirectory(DWORD pathIdentifier)
+static RefPtr<StringImpl> storageDirectory(DWORD pathIdentifier)
 {
     Vector<char16_t> buffer(MAX_PATH);
     if (FAILED(SHGetFolderPathW(nullptr, pathIdentifier | CSIDL_FLAG_CREATE, nullptr, 0, wcharFrom(buffer.mutableSpan().data()))))
-        return String();
+        return nullptr;
 
     buffer.shrink(wcslen(wcharFrom(buffer.span().data())));
-    String directory = String::adopt(WTF::move(buffer));
+    RefPtr directory = StringImpl::adopt(WTF::move(buffer));
 
     directory = pathByAppendingComponent(directory, "Apple Computer\\WebKit"_s);
-    if (!makeAllDirectories(directory))
-        return String();
+    if (!makeAllDirectories(directory.get()))
+        return nullptr;
 
     return directory;
 }
 
-static String cachedStorageDirectory(DWORD pathIdentifier)
+static RefPtr<StringImpl> cachedStorageDirectory(DWORD pathIdentifier)
 {
-    static HashMap<DWORD, String> directories;
+    static HashMap<DWORD, RefPtr<StringImpl>> directories;
 
-    HashMap<DWORD, String>::iterator it = directories.find(pathIdentifier);
+    HashMap<DWORD, RefPtr<StringImpl>>::iterator it = directories.find(pathIdentifier);
     if (it != directories.end())
         return it->value;
 
-    String directory = storageDirectory(pathIdentifier);
+    RefPtr directory = storageDirectory(pathIdentifier);
     directories.add(pathIdentifier, directory);
 
     return directory;
 }
 
-static String generateTemporaryPath(NOESCAPE const Function<bool(const String&)>& action)
+static RefPtr<StringImpl> generateTemporaryPath(NOESCAPE const Function<bool(StringImpl*)>& action)
 {
     wchar_t tempPath[MAX_PATH];
     int tempPathLength = ::GetTempPathW(std::size(tempPath), tempPath);
     if (tempPathLength <= 0 || static_cast<size_t>(tempPathLength) >= std::size(tempPath))
-        return String();
+        return nullptr;
 
-    String proposedPath;
+    RefPtr<StringImpl> proposedPath;
     do {
         wchar_t tempFile[] = L"XXXXXXXX.tmp"; // Use 8.3 style name (more characters aren't helpful due to 8.3 short file names)
         const int randomPartLength = 8;
@@ -152,29 +154,29 @@ static String generateTemporaryPath(NOESCAPE const Function<bool(const String&)>
         ASSERT(wcslen(tempFile) == std::size(tempFile) - 1);
 
         proposedPath = pathByAppendingComponent(String(tempPath), String(tempFile));
-        if (proposedPath.isEmpty())
+        if (isEmpty(proposedPath))
             break;
-    } while (!action(proposedPath));
+    } while (!action(proposedPath.get()));
 
     return proposedPath;
 }
 
-std::pair<String, FileHandle> openTemporaryFile(StringView, StringView suffix, const String&)
+std::pair<RefPtr<StringImpl>, FileHandle> openTemporaryFile(StringView, StringView suffix, StringImpl*)
 {
     // FIXME: Suffix is not supported, but OK for now since the code using it is macOS-port-only.
     ASSERT_UNUSED(suffix, suffix.isEmpty());
 
     FileHandle handle;
 
-    String proposedPath = generateTemporaryPath([&handle](const String& proposedPath) {
+    RefPtr proposedPath = generateTemporaryPath([&handle](StringImpl* proposedPath) {
         // use CREATE_NEW to avoid overwriting an existing file with the same name
-        handle = FileHandle::adopt(::CreateFileW(proposedPath.wideCharacters().span().data(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        handle = FileHandle::adopt(::CreateFileW(wideCharacters(proposedPath).span().data(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
 
         return handle || GetLastError() == ERROR_ALREADY_EXISTS;
     });
 
     if (!handle)
-        return { String(), FileHandle() };
+        return { nullptr, FileHandle() };
 
     return { proposedPath, WTF::move(handle) };
 }
@@ -197,45 +199,87 @@ void addBrokeredFile(const String& path, Win32Handle&& handle, bool writable)
     if (path.isEmpty() || !handle)
         return;
     Locker locker { brokeredFilesLock };
-    brokeredFiles().set(path.isolatedCopy(), BrokeredFile { WTF::move(handle), writable });
+    brokeredFiles().set(path, BrokeredFile { WTF::move(handle), writable });
+}
+
+static Vector<String>& brokeredPaths() WTF_REQUIRES_LOCK(brokeredFilesLock)
+{
+    static NeverDestroyed<Vector<String>> paths;
+    return paths;
+}
+
+static Function<Win32Handle(const String&)>& brokeredPathOpener()
+{
+    static NeverDestroyed<Function<Win32Handle(const String&)>> opener;
+    return opener;
+}
+
+void setBrokeredPathOpener(Function<Win32Handle(const String&)>&& opener)
+{
+    ASSERT(!brokeredPathOpener());
+    brokeredPathOpener() = WTF::move(opener);
+}
+
+void addBrokeredPath(const String& path)
+{
+    if (path.isEmpty())
+        return;
+    Locker locker { brokeredFilesLock };
+    if (!brokeredPaths().contains(path))
+        brokeredPaths().append(path);
+}
+
+// The path as the other process knows it, or null if it is not one to ask for. Paths made from
+// file URLs have slashes in place of backslashes.
+static String pathToOpenByBroker(const String& originalPath)
+{
+    Locker locker { brokeredFilesLock };
+    if (brokeredPaths().isEmpty())
+        return { };
+    auto path = makeStringByReplacingAll(originalPath, '/', '\\');
+    bool isBrokered = brokeredPaths().containsIf([&](auto& brokeredPath) {
+        if (!path.startsWith(brokeredPath))
+            return false;
+        return path.length() == brokeredPath.length() || brokeredPath.endsWith('\\') || path[brokeredPath.length()] == '\\';
+    });
+    return isBrokered ? path : String { };
+}
+
+// Not with the lock held: the opener waits for the other process.
+static Win32Handle openBrokeredPath(const String& originalPath)
+{
+    auto path = pathToOpenByBroker(originalPath);
+    if (path.isNull() || !brokeredPathOpener())
+        return { };
+    return brokeredPathOpener()(path);
 }
 
 static std::optional<FileHandle> openBrokeredFile(const String& path, FileOpenMode mode)
 {
-    Locker locker { brokeredFilesLock };
-    auto& files = brokeredFiles();
-    if (files.isEmpty())
+    if (mode == FileOpenMode::Read) {
+        if (auto file = openBrokeredPath(path))
+            return FileHandle::adopt(file.leak());
         return std::nullopt;
-    auto iterator = files.find(path);
-    if (iterator == files.end() || (mode != FileOpenMode::Read && !iterator->value.writable))
-        return std::nullopt;
-
-    if (mode != FileOpenMode::Read) {
-        auto file = FileHandle::adopt(files.take(iterator).handle.leak());
-        if (mode == FileOpenMode::Truncate && !file.truncate(0))
-            return FileHandle { };
-        return file;
     }
 
-    // A duplicate shares the file pointer with the original, so it keeps its own position.
-    HANDLE duplicate = nullptr;
-    if (!::DuplicateHandle(::GetCurrentProcess(), iterator->value.handle.get(), ::GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
-        return FileHandle { };
-    return FileHandle::adoptWithOwnPosition(duplicate);
-}
-
-std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path)
-{
     Locker locker { brokeredFilesLock };
     auto& files = brokeredFiles();
     if (files.isEmpty())
         return std::nullopt;
     auto iterator = files.find(path);
-    if (iterator == files.end())
+    if (iterator == files.end() || !iterator->value.writable)
         return std::nullopt;
 
+    auto file = FileHandle::adopt(files.take(iterator).handle.leak());
+    if (mode == FileOpenMode::Truncate && !file.truncate(0))
+        return FileHandle { };
+    return file;
+}
+
+static std::optional<BrokeredFileStatus> statusOfOpenFile(const Win32Handle& file)
+{
     BY_HANDLE_FILE_INFORMATION information { };
-    if (!::GetFileInformationByHandle(iterator->value.handle.get(), &information))
+    if (!::GetFileInformationByHandle(file.get(), &information))
         return std::nullopt;
 
     ULARGE_INTEGER size;
@@ -255,7 +299,48 @@ std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path)
     };
 }
 
-FileHandle openFile(const String& path, FileOpenMode mode, FileAccessPermission, OptionSet<FileLockMode> lockMode, bool failIfFileExists)
+std::optional<BrokeredFileStatus> brokeredFileStatus(const String& path)
+{
+    {
+        Locker locker { brokeredFilesLock };
+        auto& files = brokeredFiles();
+        if (auto iterator = files.find(path); iterator != files.end())
+            return statusOfOpenFile(iterator->value.handle);
+    }
+    if (auto file = openBrokeredPath(path))
+        return statusOfOpenFile(file);
+    return std::nullopt;
+}
+
+void traverseBrokeredDirectory(const String& path, NOESCAPE const Function<void(StringImpl*, FileType)>& function)
+{
+    auto directory = openBrokeredPath(path);
+    if (!directory)
+        return;
+
+    // The structure's own size is spare, as the last entry can be shorter than it.
+    constexpr size_t bufferSize = 64 * KB;
+    Vector<uint64_t> buffer((bufferSize + sizeof(FILE_FULL_DIR_INFO)) / sizeof(uint64_t));
+    while (::GetFileInformationByHandleEx(directory.get(), FileFullDirectoryInfo, buffer.mutableSpan().data(), bufferSize)) {
+        auto bytes = asByteSpan(buffer.span());
+        while (true) {
+            auto& entry = reinterpretCastSpanStartTo<const FILE_FULL_DIR_INFO>(bytes);
+            auto nameBytes = bytes.subspan(offsetof(FILE_FULL_DIR_INFO, FileName), entry.FileNameLength);
+            String name { spanReinterpretCast<const char16_t>(nameBytes) };
+            if (name != "."_s && name != ".."_s) {
+                // For a reparse point EaSize is its tag. Files kept in a cloud have one too, and are files.
+                bool isLink = entry.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT && IsReparseTagNameSurrogate(entry.EaSize);
+                bool isDirectory = entry.FileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+                function(name.impl(), isLink ? FileType::SymbolicLink : isDirectory ? FileType::Directory : FileType::Regular);
+            }
+            if (!entry.NextEntryOffset)
+                break;
+            skip(bytes, entry.NextEntryOffset);
+        }
+    }
+}
+
+FileHandle openFile(StringImpl* path, FileOpenMode mode, FileAccessPermission, OptionSet<FileLockMode> lockMode, bool failIfFileExists)
 {
     if (auto file = openBrokeredFile(path, mode))
         return WTF::move(*file);
@@ -282,21 +367,20 @@ FileHandle openFile(const String& path, FileOpenMode mode, FileAccessPermission,
     if (failIfFileExists)
         creationDisposition = CREATE_NEW;
 
-    String destination = path;
-    return FileHandle::adopt(CreateFile(destination.wideCharacters().span().data(), desiredAccess, shareMode, nullptr, creationDisposition, FILE_ATTRIBUTE_NORMAL, nullptr), lockMode);
+    return FileHandle::adopt(CreateFile(wideCharacters(path).span().data(), desiredAccess, shareMode, nullptr, creationDisposition, FILE_ATTRIBUTE_NORMAL, nullptr), lockMode);
 }
 
-String localUserSpecificStorageDirectory()
+RefPtr<StringImpl> localUserSpecificStorageDirectory()
 {
     return cachedStorageDirectory(CSIDL_LOCAL_APPDATA);
 }
 
-String roamingUserSpecificStorageDirectory()
+RefPtr<StringImpl> roamingUserSpecificStorageDirectory()
 {
     return cachedStorageDirectory(CSIDL_APPDATA);
 }
 
-std::optional<int32_t> getFileDeviceId(const String& fsFile)
+std::optional<int32_t> getFileDeviceId(StringImpl* fsFile)
 {
     auto handle = openFile(fsFile, FileOpenMode::Read);
     if (!handle)
@@ -309,17 +393,17 @@ std::optional<int32_t> getFileDeviceId(const String& fsFile)
     return fileInformation.dwVolumeSerialNumber;
 }
 
-String createTemporaryDirectory()
+RefPtr<StringImpl> createTemporaryDirectory()
 {
-    return generateTemporaryPath([](const String& proposedPath) {
+    return generateTemporaryPath([](StringImpl* proposedPath) {
         return makeAllDirectories(proposedPath);
     });
 }
 
-std::optional<uint32_t> volumeFileBlockSize(const String& path)
+std::optional<uint32_t> volumeFileBlockSize(StringImpl* path)
 {
     DWORD sectorsPerCluster, bytesPerSector, freeClusters, totalClusters;
-    if (!GetDiskFreeSpaceW(path.wideCharacters().span().data(), &sectorsPerCluster, &bytesPerSector, &freeClusters, &totalClusters))
+    if (!GetDiskFreeSpaceW(wideCharacters(path).span().data(), &sectorsPerCluster, &bytesPerSector, &freeClusters, &totalClusters))
         return std::nullopt;
 
     return sectorsPerCluster * bytesPerSector;

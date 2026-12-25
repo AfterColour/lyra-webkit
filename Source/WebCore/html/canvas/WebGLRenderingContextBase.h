@@ -782,7 +782,7 @@ protected:
         void clear();
         size_t memoryCost() const;
     };
-    NODELETE ReadSurfaceBuffer& readSurfaceBuffer(SurfaceBuffer);
+    NODELETE ReadSurfaceBuffer& readSurfaceBuffer(SurfaceBuffer) LIFETIME_BOUND;
 
     ReadSurfaceBuffer m_readDrawingBuffer;
     ReadSurfaceBuffer m_readDisplayBuffer;
@@ -1073,6 +1073,7 @@ protected:
     ExceptionOr<bool> validateHTMLCanvasElement(HTMLCanvasElement&);
 #if ENABLE(VIDEO)
     ExceptionOr<bool> validateHTMLVideoElement(ASCIILiteral functionName, HTMLVideoElement&);
+    bool isProjectionRendererUpload(const HTMLVideoElement&) const;
 #endif
 #if ENABLE(OFFSCREEN_CANVAS)
     ExceptionOr<bool> validateOffscreenCanvas(OffscreenCanvas&);

@@ -27,6 +27,9 @@
 #include "FontBase.h"
 
 #include "FontCache.h"
+#include <atomic>
+#include <wtf/MainThread.h>
+#include <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(MATHML)
 #include "OpenTypeMathData.h"
@@ -38,6 +41,8 @@
 
 namespace WebCore {
 
+WTF_MAKE_TZONE_ALLOCATED_IMPL(FontMetrics);
+
 FontBase::FontBase(const FontPlatformData& platformData, Origin origin, IsInterstitial interstitial, Visibility visibility, IsOrientationFallback orientationFallback, IsSmallCapsFace smallCapsFace, std::optional<RenderingResourceIdentifier> renderingResourceIdentifier)
     : m_platformData(platformData)
     , m_attributes({ renderingResourceIdentifier, origin, interstitial, visibility, orientationFallback, smallCapsFace })
@@ -46,7 +51,13 @@ FontBase::FontBase(const FontPlatformData& platformData, Origin origin, IsInters
 
 FontBase::FontBase() = default;
 
-FontBase::~FontBase() = default;
+FontBase::~FontBase()
+{
+    // For performance, m_fontMetrics is stored inline rather than heap-allocated, since fontMetrics() is hot. As a result, it is
+    // not destroyed through WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR's operator delete, so check for dangling CheckedPtrs here instead.
+    RELEASE_ASSERT(!m_fontMetrics.checkedPtrCount());
+    m_fontMetrics.setDidBeginCheckedPtrDeletion();
+}
 
 void FontBase::platformVerticalDataInit()
 {
@@ -75,6 +86,19 @@ void FontBase::applyFontMetricsOverrides()
         m_fontMetrics.setLineGap(*m_platformData.metricsOverrides().lineGapOverride.value * platformData().size());
 
     m_fontMetrics.setLineSpacing(lroundf(m_fontMetrics.ascent()) + lroundf(m_fontMetrics.descent()) + lroundf(m_fontMetrics.lineGap()));
+}
+
+static std::atomic<bool> disableFontSubpixelAntialiasingForTesting = false;
+
+void FontBase::setDisableFontSubpixelAntialiasingForTesting(bool disable)
+{
+    ASSERT(isMainThread());
+    disableFontSubpixelAntialiasingForTesting = disable;
+}
+
+bool FontBase::shouldDisableFontSubpixelAntialiasingForTesting()
+{
+    return disableFontSubpixelAntialiasingForTesting;
 }
 
 #if ENABLE(MATHML)

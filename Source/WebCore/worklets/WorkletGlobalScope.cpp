@@ -55,12 +55,12 @@ static std::atomic<unsigned> gNumberOfWorkletGlobalScopes { 0 };
 WorkletGlobalScope::WorkletGlobalScope(WorkerOrWorkletThread& thread, Ref<JSC::VM>&& vm, const WorkletParameters& parameters)
     : WorkerOrWorkletGlobalScope(WorkerThreadType::Worklet, parameters.sessionID, WTF::move(vm), parameters.referrerPolicy, &thread, parameters.noiseInjectionHashSalt, parameters.advancedPrivacyProtections)
     , m_topOrigin(SecurityOrigin::createOpaque())
-    , m_url(parameters.windowURL.isolatedCopy())
+    , m_url(parameters.windowURL)
     , m_jsRuntimeFlags(parameters.jsRuntimeFlags)
-    , m_settingsValues(parameters.settingsValues.isolatedCopy())
-    , m_agentClusterID(parameters.agentClusterID.isolatedCopy())
+    , m_settingsValues(parameters.settingsValues)
+    , m_agentClusterID(parameters.agentClusterID)
     , m_canBeCrossOriginIsolated(parameters.canBeCrossOriginIsolated)
-    , m_networkLoadPolicy(parameters.networkLoadPolicy.isolatedCopy())
+    , m_networkLoadPolicy(parameters.networkLoadPolicy)
 {
     ++gNumberOfWorkletGlobalScopes;
 
@@ -76,10 +76,10 @@ WorkletGlobalScope::WorkletGlobalScope(Document& document, Ref<JSC::VM>&& vm, Sc
     , m_url(code.url())
     , m_jsRuntimeFlags(document.settings().javaScriptRuntimeFlags())
     , m_code(WTF::move(code))
-    , m_settingsValues(document.settingsValues().isolatedCopy())
+    , m_settingsValues(document.settingsValues())
     , m_agentClusterID(document.agentClusterID())
     , m_canBeCrossOriginIsolated(document.crossOriginIsolated() ? CanBeCrossOriginIsolated::Yes : CanBeCrossOriginIsolated::No)
-    , m_networkLoadPolicy(document.networkLoadPolicy().isolatedCopy())
+    , m_networkLoadPolicy(document.networkLoadPolicy())
 {
     ++gNumberOfWorkletGlobalScopes;
 
@@ -131,17 +131,17 @@ URL WorkletGlobalScope::parseURL(const String& url) const
 {
     if (url.isNull())
         return URL();
-    return URL(this->url(), url);
+    return URL(this->url(), url.impl());
 }
 
 void WorkletGlobalScope::logExceptionToConsole(const String& errorMessage, const String& sourceURL, int lineNumber, int columnNumber, RefPtr<ScriptCallStack>&& stack)
 {
     if (settingsValues().logsPageMessagesToSystemConsoleEnabled) [[unlikely]] {
         if (stack) {
-            Inspector::ConsoleMessage message { MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage, *stack };
+            Inspector::ConsoleMessage message { MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage.impl(), *stack };
             FrameConsoleClient::logMessageToSystemConsole(message);
         } else {
-            Inspector::ConsoleMessage message { MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage, sourceURL, static_cast<unsigned>(lineNumber), static_cast<unsigned>(columnNumber) };
+            Inspector::ConsoleMessage message { MessageSource::JS, MessageType::Log, MessageLevel::Error, errorMessage.impl(), sourceURL.impl(), static_cast<unsigned>(lineNumber), static_cast<unsigned>(columnNumber) };
             FrameConsoleClient::logMessageToSystemConsole(message);
         }
     }

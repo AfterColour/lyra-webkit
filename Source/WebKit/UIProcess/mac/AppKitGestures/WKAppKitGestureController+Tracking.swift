@@ -24,9 +24,10 @@
 #if HAVE_APPKIT_GESTURES_SUPPORT
 
 import AppKit
+import Carbon.HIToolbox
 import WebKit_Internal
 import os
-private import AppKit_Private.NSPressGestureRecognizer_Private
+import WebKit_Internal.AppKitSPI
 private import WebCore_Private
 
 extension WKAppKitGestureController {
@@ -91,6 +92,9 @@ extension WKAppKitGestureController {
             }
         }
 
+        // An ending gesture still has to release the mouse button and the mouse tracking state below.
+        let gestureIsEnding = stateAtEntry.isTerminal
+
         if dragGestureHasSentMouseDown {
             Logger.viewGestures.debug(
                 """
@@ -98,10 +102,15 @@ extension WKAppKitGestureController {
                 Exiting early because dragGestureHasSentMouseDown is true
                 """
             )
+            // The drag press gesture sends the mouse up, so only clear the mouse tracking state.
+            if gestureIsEnding && activeMouseTrackingGestureRecognizer === gesture {
+                activeMouseTrackingGestureRecognizer = nil
+                mouseTrackingDelivery = .none
+            }
             return
         }
 
-        if isSuppressingSingleClickGestureForTextSelection {
+        if isSuppressingSingleClickGestureForTextSelection && !gestureIsEnding {
             Logger.viewGestures.debug(
                 """
                 [pageProxyID=\(self.pageLogIdentifier)] \(#function): \
@@ -111,7 +120,7 @@ extension WKAppKitGestureController {
             return
         }
 
-        guard let impl = webView._impl(), !impl.ignoresAllEvents() else {
+        guard let impl = webView._impl(), gestureIsEnding || !impl.ignoresAllEvents() else {
             return
         }
 

@@ -27,7 +27,7 @@
 #include "FontDatabase.h"
 
 #include "FontCacheCoreText.h"
-#include "FontCascadeDescription.h"
+#include "FontDescriptionKey.h"
 #include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cf/CoreTextSPI.h>
 
@@ -53,12 +53,11 @@ void FontDatabase::InstalledFontFamily::expand(const InstalledFont& installedFon
 
 const FontDatabase::InstalledFontFamily& FontDatabase::collectionForFamily(const String& familyName)
 {
-    auto folded = FontCascadeDescription::foldedFamilyName(familyName);
+    auto folded = FontFamilyName::fold(familyName);
     {
         Locker locker { m_familyNameToFontDescriptorsLock };
-        auto it = m_familyNameToFontDescriptors.find(folded);
-        if (it != m_familyNameToFontDescriptors.end())
-            return *it->value;
+        if (auto* family = m_familyNameToFontDescriptors.get(folded))
+            return *family;
     }
 
     auto installedFontFamily = [&] {
@@ -79,12 +78,12 @@ const FontDatabase::InstalledFontFamily& FontDatabase::collectionForFamily(const
     }();
 
     Locker locker { m_familyNameToFontDescriptorsLock };
-    return *m_familyNameToFontDescriptors.add(folded.isolatedCopy(), WTF::move(installedFontFamily)).iterator->value;
+    return *m_familyNameToFontDescriptors.add(folded, WTF::move(installedFontFamily)).iterator->value;
 }
 
 const FontDatabase::InstalledFont& FontDatabase::fontForPostScriptName(const AtomString& postScriptName)
 {
-    const auto& folded = FontCascadeDescription::foldedFamilyName(postScriptName);
+    const auto& folded = FontFamilyName::fold(postScriptName);
     return m_postScriptNameToFontDescriptors.ensure(folded, [&] {
         auto postScriptNameString = folded.createCFString();
         CFStringRef nameAttribute = PAL::kCTFontPostScriptNameAttribute;

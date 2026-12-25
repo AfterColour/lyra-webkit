@@ -231,6 +231,9 @@ namespace Wasm { class Module; }
  *      | PredefinedColorSpaceTag::DisplayP3
  *      | PredefinedColorSpaceTag::SRGBLinear
  *      | PredefinedColorSpaceTag::DisplayP3Linear
+ *      | PredefinedColorSpaceTag::Rec2100HLG
+ *      | PredefinedColorSpaceTag::Rec2100PQ
+ *      | PredefinedColorSpaceTag::Rec2100Linear
  *
  * ColorSpace :-
  *        ColorSpaceSRGBTag
@@ -476,7 +479,7 @@ inline ErrorType toErrorType(SerializableErrorType value)
     return ErrorType::Error;
 }
 
-constexpr unsigned CurrentMajorVersion = 16;
+constexpr unsigned CurrentMajorVersion = 17;
 constexpr unsigned CurrentMinorVersion = 0;
 NODELETE inline constexpr unsigned majorVersionFor(unsigned version) { return version & 0x00FFFFFF; }
 NODELETE inline constexpr unsigned minorVersionFor(unsigned version) { return version >> 24; }
@@ -508,6 +511,7 @@ NODELETE inline constexpr unsigned makeVersion(unsigned major, unsigned minor)
  * Version 14. encode booleans as uint8_t instead of int32_t.
  * Version 15. changed the terminator of the indexed property section in array.
  * Version 16. added line/column/sourceURL/stack information to DOMException.
+ * Version 17. added support for ImageData's pixelFormat attribute.
  */
 // FIXME: We should have two versions one for JSC version changes and one for WebCore version changes.
 NODELETE inline constexpr unsigned currentVersion() { return makeVersion(CurrentMajorVersion, CurrentMinorVersion); }

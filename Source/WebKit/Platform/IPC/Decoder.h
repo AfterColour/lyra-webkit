@@ -30,6 +30,7 @@
 #include "MessageNames.h"
 #include "ReceiverMatcher.h"
 #include "SyncRequestID.h"
+#include "WebKitSharedExportMacros.h"
 #include <memory>
 #include <span>
 #include <wtf/ArgumentCoder.h>
@@ -64,7 +65,7 @@ template<typename T, typename = IsObjCObject<T>> Class getClass()
 }
 #endif
 
-class Decoder : public CanBorrow {
+class WEBKIT_SHARED_EXPORT Decoder : public CanBorrow {
     WTF_MAKE_TZONE_ALLOCATED(Decoder);
 public:
     static std::unique_ptr<Decoder> create(std::span<const uint8_t> buffer, Vector<Attachment>&&);
@@ -80,7 +81,7 @@ public:
     Decoder& operator=(const Decoder&) = delete;
     Decoder& operator=(Decoder&&) = delete;
 
-    ReceiverName messageReceiverName() const { return receiverName(m_messageName); }
+    ReceiverName messageReceiverName() const { return m_messageReceiverName; }
     MessageName messageName() const { return m_messageName; }
     uint64_t destinationID() const { return m_destinationID; }
     SyncRequestID syncRequestID() const { ASSERT(m_replyID); return SyncRequestID(m_replyID); }
@@ -174,6 +175,7 @@ private:
     OptionSet<MessageFlags> m_messageFlags;
     bool m_isAllowedWhenWaitingForSyncReplyOverride { false };
     MessageName m_messageName { MessageName::Invalid };
+    ReceiverName m_messageReceiverName { ReceiverName::Invalid };
 
 #if PLATFORM(MAC)
     ImportanceAssertion m_importanceAssertion;

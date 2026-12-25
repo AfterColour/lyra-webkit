@@ -82,8 +82,18 @@ void GamepadManager::findUnquarantinedNavigatorsAndWindows(WeakHashSet<Navigator
 
 void GamepadManager::platformGamepadConnected(PlatformGamepad& platformGamepad, EventMakesGamepadsVisible eventVisibility)
 {
-    if (eventVisibility == EventMakesGamepadsVisible::No)
+    if (eventVisibility == EventMakesGamepadsVisible::No) {
+        for (Ref navigator : m_navigators) {
+            if (m_gamepadBlindNavigators.contains(navigator.get()))
+                continue;
+#if PLATFORM(VISION)
+            if (m_gamepadQuarantinedNavigators.contains(navigator.get()))
+                continue;
+#endif
+            NavigatorGamepad::from(navigator).gamepadConnected(platformGamepad);
+        }
         return;
+    }
 
     // Notify blind Navigators and Windows about all gamepads except for this one.
     for (auto& weakGamepad : borrow(GamepadProvider::singleton().platformGamepads())) {
@@ -139,7 +149,7 @@ void GamepadManager::platformGamepadDisconnected(PlatformGamepad& platformGamepa
         navigatorGamepad.gamepadDisconnected(platformGamepad);
         notifiedNavigators.add(navigator.get());
 
-        window->dispatchEvent(GamepadEvent::create(eventNames().gamepaddisconnectedEvent, WTF::move(gamepad)), protect(window->document()).get());
+        window->dispatchEvent(GamepadEvent::create(eventNames().gamepaddisconnectedEvent, WTF::move(gamepad)));
     }
 
     // Notify all the Navigators that haven't already been notified.
@@ -192,7 +202,7 @@ void GamepadManager::makeGamepadVisible(PlatformGamepad& platformGamepad, WeakHa
 
         LOG_WITH_STREAM(Gamepad, stream << "("_s << (unsigned)getpid() << ") GamepadManager::makeGamepadVisible - Dispatching gamepadconnected event for gamepad '"_s << platformGamepad.id() << "'"_s);
         UserGestureIndicator gestureIndicator(IsProcessingUserGesture::Yes, document.get());
-        window->dispatchEvent(GamepadEvent::create(eventNames().gamepadconnectedEvent, WTF::move(gamepad)), protect(window->document()).get());
+        window->dispatchEvent(GamepadEvent::create(eventNames().gamepadconnectedEvent, WTF::move(gamepad)));
     }
 }
 

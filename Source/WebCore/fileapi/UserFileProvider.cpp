@@ -24,7 +24,6 @@
 #include "config.h"
 #include "UserFileProvider.h"
 
-#include <wtf/CrossThreadCopier.h>
 #include <wtf/MainThread.h>
 
 namespace WebCore {
@@ -39,7 +38,7 @@ void UserFileProvider::setSingleton(UserFileProvider& provider)
 std::optional<UserFileProvider::Info> UserFileProvider::info(const String& path)
 {
     std::optional<Info> result;
-    callOnMainThreadAndWait([&result, path = path.isolatedCopy()] {
+    callOnMainThreadAndWait([&result, path] {
         result = s_provider->getInfo(path);
     });
     return result;
@@ -48,7 +47,7 @@ std::optional<UserFileProvider::Info> UserFileProvider::info(const String& path)
 std::optional<FileSystem::FileType> UserFileProvider::fileType(const String& path)
 {
     if (!s_provider)
-        return FileSystem::fileType(path);
+        return FileSystem::fileType(path.impl());
     if (auto info = UserFileProvider::info(path))
         return info->type;
     return std::nullopt;
@@ -57,7 +56,7 @@ std::optional<FileSystem::FileType> UserFileProvider::fileType(const String& pat
 std::optional<FileSystem::FileType> UserFileProvider::fileTypeFollowingSymlinks(const String& path)
 {
     if (!s_provider)
-        return FileSystem::fileTypeFollowingSymlinks(path);
+        return FileSystem::fileTypeFollowingSymlinks(path.impl());
     if (auto info = UserFileProvider::info(path))
         return info->targetType;
     return std::nullopt;
@@ -66,7 +65,7 @@ std::optional<FileSystem::FileType> UserFileProvider::fileTypeFollowingSymlinks(
 std::optional<WallTime> UserFileProvider::fileModificationTime(const String& path)
 {
     if (!s_provider)
-        return FileSystem::fileModificationTime(path);
+        return FileSystem::fileModificationTime(path.impl());
     if (auto info = UserFileProvider::info(path))
         return info->modificationTime;
     return std::nullopt;
@@ -76,13 +75,13 @@ auto UserFileProvider::children(const String& path) -> Children
 {
     Children result;
     if (!s_provider) {
-        FileSystem::traverseDirectory(path, [&](const String& name, FileSystem::FileType type) {
+        FileSystem::traverseDirectory(path.impl(), [&](const String& name, FileSystem::FileType type) {
             result.append({ name, type });
         });
         return result;
     }
-    callOnMainThreadAndWait([&result, path = path.isolatedCopy()] {
-        result = crossThreadCopy(s_provider->getChildren(path));
+    callOnMainThreadAndWait([&result, path] {
+        result = s_provider->getChildren(path);
     });
     return result;
 }

@@ -168,7 +168,7 @@ private:
         }
     }
 
-    WeakPtr<DisplayRefreshMonitorWin> m_monitor; // Only used on the main thread.
+    ThreadSafeWeakPtr<DisplayRefreshMonitorWin> m_monitor; // Only used on the main thread.
     Seconds m_interval;
     Lock m_lock;
     Condition m_condition;

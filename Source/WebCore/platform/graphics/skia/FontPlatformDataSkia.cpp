@@ -27,7 +27,6 @@
 #include "FontPlatformData.h"
 
 #include "FontCache.h"
-#include "FontCascadeInlines.h"
 #include "FontCustomPlatformData.h"
 #include "FontRenderOptions.h"
 #include "FontVariationsSkia.h"
@@ -77,6 +76,12 @@ FontPlatformData::~FontPlatformData()
         // Clear sk_sp<SkTypeface> objects from cache if refcount is 1.
         m_customPlatformData->clearUnusedVariationTypefacesCacheEntries();
     }
+}
+
+void FontPlatformData::releaseNoncriticalMemory() const
+{
+    if (m_customPlatformData)
+        m_customPlatformData->clearVariationTypefacesCache();
 }
 
 bool FontPlatformData::skiaTypefaceHasAnySupportedColorTable(const SkTypeface& typeface)
@@ -136,12 +141,14 @@ void FontPlatformData::platformDataInit()
     m_font.setSkewX(m_metadata.isSyntheticOblique ? -SK_Scalar1 / 4 : 0);
 
     bool useSubpixelPositioning = FontRenderOptions::singleton().useSubpixelPositioning();
+    // Rounding the widths to whole pixels would make the glyphs of a tiny font empty.
+    bool isTiny = m_font.getSize() < tinyFontSize;
 
     m_font.setEdging(FontRenderOptions::singleton().antialias());
-    if (m_font.getEdging() == SkFont::Edging::kAlias) {
+    if (m_font.getEdging() == SkFont::Edging::kAlias && !isTiny) {
         // Force full hinting when antialiasing is disabled like Cairo does.
         m_font.setHinting(SkFontHinting::kFull);
-    } else if (useSubpixelPositioning) {
+    } else if (useSubpixelPositioning || isTiny) {
         // Disable hinting when subpixel positioning is enabled.
         m_font.setHinting(SkFontHinting::kNone);
     } else
@@ -149,7 +156,7 @@ void FontPlatformData::platformDataInit()
 
     // Force subpixel positioning when not running tests and full hinting was not requested.
     bool forceSubpixel = !FontRenderOptions::singleton().isHintingDisabledForTesting() && m_font.getHinting() != SkFontHinting::kFull;
-    m_font.setSubpixel(forceSubpixel || useSubpixelPositioning);
+    m_font.setSubpixel(forceSubpixel || useSubpixelPositioning || isTiny);
 
     m_font.setLinearMetrics(m_font.getHinting() == SkFontHinting::kNone && m_font.isSubpixel());
 
@@ -248,6 +255,16 @@ FontPlatformData FontPlatformData::create(const Attributes& data, FontCustomPlat
     }
     sk_sp<SkTypeface> typeface = FontCache::forCurrentThread().matchFamilyStyle(AtomString::fromUTF8(data.m_familyName.c_str()), data.m_style);
     return { WTF::move(typeface), data.m_metadata, WTF::move(features) };
+}
+
+bool FontPlatformData::hasBoldTrait() const
+{
+    return skFont().getTypeface()->fontStyle().weight() >= SkFontStyle::kBold_Weight;
+}
+
+bool FontPlatformData::hasItalicTrait() const
+{
+    return skFont().getTypeface()->fontStyle().slant() != SkFontStyle::kUpright_Slant;
 }
 
 FontPlatformData::Attributes FontPlatformData::attributes() const

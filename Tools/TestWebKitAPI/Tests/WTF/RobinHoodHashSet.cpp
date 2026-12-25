@@ -551,13 +551,13 @@ TEST(WTF_RobinHoodHashSet, AddAndIdentity)
         auto string = String::number(index);
         auto result = set.add(string.impl());
         EXPECT_TRUE(result.isNewEntry);
-        EXPECT_EQ(*result.iterator, string.impl());
+        EXPECT_EQ(result.iterator->get(), string.impl());
     }
     for (unsigned index = 0; index < 1e3; ++index) {
         auto string = String::number(index);
         auto result = set.add(string.impl());
         EXPECT_FALSE(result.isNewEntry);
-        EXPECT_NE(*result.iterator, string.impl());
+        EXPECT_NE(result.iterator->get(), string.impl());
     }
 }
 
@@ -660,6 +660,24 @@ TEST(WTF_RobinHoodHashSet, RemoveIfLarge)
     }));
     EXPECT_TRUE(set.isEmpty());
     EXPECT_EQ(8u, set.capacity());
+}
+
+TEST(WTF_RobinHoodHashSetDeathTest, DereferenceFindMissCrashes)
+{
+    auto shouldCrash = [] {
+        FastRobinHoodHashSet<String> set { "a"_s };
+        [[maybe_unused]] String value = *set.find("b"_s);
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
+}
+
+TEST(WTF_RobinHoodHashSetDeathTest, DereferenceEndCrashes)
+{
+    auto shouldCrash = [] {
+        FastRobinHoodHashSet<String> set { "a"_s };
+        [[maybe_unused]] String value = *set.end();
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
 }
 
 } // namespace TestWebKitAPI

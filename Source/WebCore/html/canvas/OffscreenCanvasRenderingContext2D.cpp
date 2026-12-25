@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2017 Apple Inc. All rights reserved.
+ * Copyright (C) 2004-2016 Apple Inc. All rights reserved.
  * Copyright (C) 2008, 2010 Nokia Corporation and/or its subsidiary(-ies)
  * Copyright (C) 2007 Alp Toker <alp@atoker.com>
  * Copyright (C) 2008 Eric Seidel <eric@webkit.org>
@@ -35,12 +35,19 @@
 
 #if ENABLE(OFFSCREEN_CANVAS)
 
+#include "CSSFilterRenderer.h"
 #include "CSSFontSelector.h"
 #include "CSSParserContext.h"
+#include "CSSPropertyParserConsumer+Filter.h"
 #include "CSSPropertyParserConsumer+Font.h"
+#include "Document.h"
+#include "DocumentPage.h"
 #include "InspectorInstrumentation.h"
+#include "Page.h"
 #include "ScriptExecutionContext.h"
+#include "Settings.h"
 #include "StyleComputedStyle.h"
+#include "StyleFilter.h"
 #include "StyleResolveForFont.h"
 #include "TextMetrics.h"
 #include "TextRun.h"
@@ -89,7 +96,7 @@ void OffscreenCanvasRenderingContext2D::drawText(const String& text, double x, d
     if (!canDrawText(x, y, fill, maxWidth))
         return;
 
-    drawTextUnchecked(TextRun { normalizeSpaces(text), 0, 0, ExpansionBehavior::allowRightOnly(), toTextDirection(state().direction) }, x, y, fill, maxWidth);
+    drawTextUnchecked(TextRun { normalizeSpaces(text), { .direction = toTextDirection(state().direction) } }, x, y, fill, maxWidth);
 }
 
 OffscreenCanvasRenderingContext2D::~OffscreenCanvasRenderingContext2D() = default;
@@ -167,16 +174,84 @@ bool OffscreenCanvasRenderingContext2D::commitToPlaceholder(PlaceholderRendering
     RefPtr delegate = imageBuffer->layerContentsDisplayDelegate();
     if (!delegate || !delegate->threadSafeGrContext())
         return false;
+    imageBuffer->useSpareSurfacesForDisplay();
     imageBuffer->prepareForDisplay();
+    updateMemoryCost(imageBuffer->memoryCost());
 
     auto buffer = delegate->takeDisplayBuffer();
     if (!buffer)
         return false;
 
     Ref canvas = canvasBase();
-    return source.setPlaceholderDisplayBuffer(WTF::move(buffer), canvas->size(), canvas->originClean(), isOpaque(), dirtyRect);
+    return source.setPlaceholderDisplayBuffer(buffer.releaseNonNull(), canvas->size(), canvas->originClean(), isOpaque(), dirtyRect);
 }
 #endif
+
+RefPtr<Document> OffscreenCanvasRenderingContext2D::documentForFilter() const
+{
+    return dynamicDowncast<Document>(protect(canvasBase())->scriptExecutionContext());
+}
+
+std::optional<Style::Filter> OffscreenCanvasRenderingContext2D::setFilterStringWithoutUpdatingStyle(const String& filterString)
+{
+    RefPtr document = documentForFilter();
+    if (!document || !document->settings().canvasFiltersEnabled())
+        return std::nullopt;
+
+    // An OffscreenCanvas has no element to inherit a style from, so resolve against the initial style.
+    auto style = Style::ComputedStyle::clone(document->initialStyle());
+    auto parserContext = CSSParserContext(strictToCSSParserMode(!usesCSSCompatibilityParseMode()));
+    auto filter = CSSPropertyParserHelpers::parseFilterValueListOrNoneRaw(filterString, parserContext, *document, style.get());
+
+    // Reference filters need an element to be resolved from, which an OffscreenCanvas does not have.
+    if (filter && filter->hasReferenceFilter())
+        return std::nullopt;
+
+    return filter;
+}
+
+IntOutsets OffscreenCanvasRenderingContext2D::calculateFilterOutsets(const FloatRect& bounds) const
+{
+    if (state().filter.isNone())
+        return { };
+
+    RefPtr document = documentForFilter();
+    if (!document)
+        return { };
+
+    CheckedRef initialStyle = document->initialStyle();
+    return CSSFilterRenderer::calculateOutsets(initialStyle, state().filter, bounds);
+}
+
+RefPtr<Filter> OffscreenCanvasRenderingContext2D::createFilter(const FloatRect& bounds) const
+{
+    if (bounds.isEmpty())
+        return nullptr;
+
+    auto* context = effectiveDrawingContextNoSync();
+    if (!context)
+        return nullptr;
+
+    RefPtr document = documentForFilter();
+    if (!document)
+        return nullptr;
+
+    RefPtr page = document->page();
+    if (!page)
+        return nullptr;
+
+    auto outsets = calculateFilterOutsets(bounds);
+    auto filterRegion = bounds + toFloatBoxExtent(outsets);
+    auto preferredFilterRenderingModes = page->preferredFilterRenderingModes(*context, IsRenderingSVGFilter::No);
+
+    CheckedRef initialStyle = document->initialStyle();
+    return CSSFilterRenderer::create(initialStyle, state().filter, FilterGeometry {
+        .referenceBox = bounds,
+        .filterRegion = filterRegion,
+        .userSpaceOffset = { },
+        .scale = { 1, 1 },
+    }, preferredFilterRenderingModes, { }, *context);
+}
 
 AtomString OffscreenCanvasRenderingContext2D::inheritedLanguage() const
 {
@@ -215,7 +290,7 @@ void OffscreenCanvasRenderingContext2D::strokeText(const String& text, double x,
 
 Ref<TextMetrics> OffscreenCanvasRenderingContext2D::measureText(const String& text)
 {
-    return measureTextInternal(TextRun { normalizeSpaces(text), 0, 0, ExpansionBehavior::allowRightOnly(), toTextDirection(state().direction) });
+    return measureTextInternal(TextRun { normalizeSpaces(text), { .direction = toTextDirection(state().direction) } });
 }
 
 } // namespace WebCore

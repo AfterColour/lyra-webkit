@@ -36,6 +36,7 @@
 #import "WebPageProxy.h"
 #import <WebCore/FloatPoint.h>
 #import <WebCore/FloatSize.h>
+#import <wtf/BlockPtr.h>
 #import <wtf/RefPtr.h>
 #import <wtf/TZoneMallocInlines.h>
 
@@ -43,7 +44,7 @@
 #import "WKPortalVolumetricSceneController.h"
 #import "WebPreferences.h"
 #import <WebCore/TransformationMatrix.h>
-#import <wtf/BlockPtr.h>
+#import <wtf/text/TextStream.h>
 #endif
 
 namespace WebKit {
@@ -124,6 +125,10 @@ void PortalPresentationManagerProxy::pageScaleDidChange(CGFloat newScale)
             newTransform.m33 = newScale;
             modelView.get().transform3D = newTransform;
         }
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+        if (RetainPtr pageHostedPortalView = modelPresentation->pageHostedPortalView)
+            [pageHostedPortalView remoteModelViewGeometryDidChange];
+#endif
     }
 }
 
@@ -144,6 +149,10 @@ void PortalPresentationManagerProxy::invalidateModel(const WebCore::PlatformLaye
     }
 
     m_portalPresentations.remove(layerIdentifier);
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+    if (RefPtr webPageProxy = m_page)
+        webPageProxy->setPortalInteractionRegionContexts(layerIdentifier, { });
+#endif
     RELEASE_LOG_INFO(ModelElement, "%p - PortalPresentationManagerProxy removed model presentation for layer ID: %" PRIu64, this, layerIdentifier.object().toUInt64());
 }
 
@@ -190,6 +199,13 @@ void PortalPresentationManagerProxy::showVolumetricScene(WebCore::NodeIdentifier
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->hideVolumetricScene(nodeID);
     }).get()]);
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+    [sceneController setInteractionRegionContextsDidChangeHandler:makeBlockPtr([weakPage = m_page, nodeID](const Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>& contexts) {
+        if (RefPtr page = weakPage)
+            page->setVolumetricSceneInteractionRegionContexts(nodeID, contexts);
+    }).get()];
+#endif
 
     // Recorded before presenting, because the asynchronous completion below looks itself up by node.
     m_volumetricScenes.add(nodeID, makeUniqueRef<VolumetricScenePresentation>(VolumetricScenePresentation {
@@ -308,11 +324,61 @@ void PortalPresentationManagerProxy::hideAllVolumetricScenes()
 
 void PortalPresentationManagerProxy::updateVolumetricSceneHitSphere(WebCore::NodeIdentifier nodeID, const WebCore::FloatPoint3D& center, float radius)
 {
+    if (!std::isfinite(center.x()) || !std::isfinite(center.y()) || !std::isfinite(center.z()) || !std::isfinite(radius) || radius < 0)
+        return;
+
     auto it = m_volumetricScenes.find(nodeID);
     if (it == m_volumetricScenes.end())
         return;
 
+    it->value->hitSphereRadius = radius;
     [it->value->sceneController setHitSphereCenter:center radius:radius];
+}
+
+void PortalPresentationManagerProxy::updateVolumetricSceneContentSize(WebCore::NodeIdentifier nodeID, const WebCore::FloatSize& contentSize)
+{
+    if (!std::isfinite(contentSize.width()) || !std::isfinite(contentSize.height()) || contentSize.isEmpty())
+        return;
+
+    auto it = m_volumetricScenes.find(nodeID);
+    if (it == m_volumetricScenes.end())
+        return;
+
+    it->value->frontFaceContentSize = contentSize;
+    [it->value->sceneController setFrontFaceContentSize:contentSize];
+}
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+void PortalPresentationManagerProxy::updateVolumetricSceneInteractionLayers(WebCore::NodeIdentifier nodeID, const Vector<WebCore::PortalInteractionLayer>& interactionLayers)
+{
+    auto it = m_volumetricScenes.find(nodeID);
+    if (it == m_volumetricScenes.end())
+        return;
+
+    it->value->interactionLayerCount = interactionLayers.size();
+    [it->value->sceneController setInteractionLayers:interactionLayers];
+}
+#endif
+
+String PortalPresentationManagerProxy::volumetricSceneAsTextForTesting(WebCore::NodeIdentifier nodeID) const
+{
+    auto it = m_volumetricScenes.find(nodeID);
+    if (it == m_volumetricScenes.end())
+        return { };
+
+    TextStream stream(TextStream::LineMode::MultipleLine);
+    {
+        TextStream::GroupScope scope(stream);
+        stream << "volumetric scene"_s;
+        if (auto& contentSize = it->value->frontFaceContentSize)
+            stream.dumpProperty("front face content size"_s, *contentSize);
+        if (auto& hitSphereRadius = it->value->hitSphereRadius)
+            stream.dumpProperty("hit sphere radius"_s, *hitSphereRadius);
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+        stream.dumpProperty("interaction layers"_s, it->value->interactionLayerCount);
+#endif
+    }
+    return stream.release();
 }
 
 #endif // ENABLE(CONNECTED_VOLUMETRIC_SCENE)
@@ -331,6 +397,12 @@ PortalPresentationManagerProxy::PortalPresentation& PortalPresentationManagerPro
         modelPresentation.modelContext = modelContext;
     } else {
         RetainPtr pageHostedPortalView = adoptNS([[WKPageHostedPortalView alloc] init]);
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+        [pageHostedPortalView setInteractionRegionContextsDidChangeHandler:makeBlockPtr([weakPage = m_page, layerIdentifier](const Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>& contexts) {
+            if (RefPtr page = weakPage)
+                page->setPortalInteractionRegionContexts(layerIdentifier, contexts);
+        }).get()];
+#endif
         RetainPtr remoteModelView = adoptNS([[_UIRemoteView alloc] initWithFrame:CGRectZero pid:webPageProxy.legacyMainFrameProcessID() contextID:modelContext->modelContentsLayerHostingContextIdentifier().toUInt64()]);
         [pageHostedPortalView setRemoteModelView:remoteModelView.get()];
         auto modelPresentation = PortalPresentation {
@@ -407,6 +479,21 @@ void PortalPresentationManagerProxy::hideAllVolumetricScenes()
 
 void PortalPresentationManagerProxy::updateVolumetricSceneHitSphere(WebCore::NodeIdentifier, const WebCore::FloatPoint3D&, float)
 {
+}
+
+void PortalPresentationManagerProxy::updateVolumetricSceneContentSize(WebCore::NodeIdentifier, const WebCore::FloatSize&)
+{
+}
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+void PortalPresentationManagerProxy::updateVolumetricSceneInteractionLayers(WebCore::NodeIdentifier, const Vector<WebCore::PortalInteractionLayer>&)
+{
+}
+#endif
+
+String PortalPresentationManagerProxy::volumetricSceneAsTextForTesting(WebCore::NodeIdentifier) const
+{
+    return { };
 }
 
 #endif

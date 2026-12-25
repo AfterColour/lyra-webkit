@@ -266,7 +266,7 @@ public:
         validate();
     }
 
-    NODELETE const Intervals& intervals() const
+    NODELETE const Intervals& intervals() const LIFETIME_BOUND
     {
         return m_intervals;
     }
@@ -789,7 +789,7 @@ public:
         }
     }
 
-    NODELETE const List& useDefs() const { return m_instPoints; }
+    NODELETE const List& useDefs() const LIFETIME_BOUND { return m_instPoints; }
 
     void dump(PrintStream& out) const
     {
@@ -979,7 +979,7 @@ public:
         const char8_t* filter = Options::airGreedyRegAllocDumpFunction();
         if (!filter)
             return false;
-        return m_code.proc().name().find(String { filter }) != notFound;
+        return find(m_code.proc().name(), String { filter }) != notFound;
     }
 
     void dump(PrintStream& out) const

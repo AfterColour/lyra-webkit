@@ -49,6 +49,7 @@
 #include "JSWindowProxy.h"
 #include "LegacySchemeRegistry.h"
 #include "LocalFrame.h"
+#include "LocalFrameInlines.h"
 #include "LocalFrameLoaderClient.h"
 #include "OriginAccessPatterns.h"
 #include "PingLoader.h"
@@ -132,7 +133,7 @@ ContentSecurityPolicy::ContentSecurityPolicy(URL&& protectedURL, ScriptExecution
 
 ContentSecurityPolicy::~ContentSecurityPolicy() = default;
 
-void ContentSecurityPolicy::copyStateFrom(const ContentSecurityPolicy* other, ShouldMakeIsolatedCopy shouldMakeIsolatedCopy)
+void ContentSecurityPolicy::copyStateFrom(const ContentSecurityPolicy* other)
 {
     if (m_hasAPIPolicy)
         return;
@@ -141,7 +142,7 @@ void ContentSecurityPolicy::copyStateFrom(const ContentSecurityPolicy* other, Sh
     m_sandboxFlags = other->m_sandboxFlags;
     for (auto& policy : borrow(other->m_policies))
         didReceiveHeader(policy->header(), policy->headerType(), ContentSecurityPolicy::PolicyFrom::Inherited, String { });
-    m_referrer = shouldMakeIsolatedCopy == ShouldMakeIsolatedCopy::Yes ? other->m_referrer.isolatedCopy() : other->m_referrer;
+    m_referrer = other->m_referrer;
     m_httpStatusCode = other->m_httpStatusCode;
 }
 
@@ -165,10 +166,10 @@ void ContentSecurityPolicy::createPolicyForPluginDocumentFrom(const ContentSecur
     m_httpStatusCode = other.m_httpStatusCode;
 }
 
-void ContentSecurityPolicy::copyUpgradeInsecureRequestStateFrom(const ContentSecurityPolicy& other, ShouldMakeIsolatedCopy shouldMakeIsolatedCopy)
+void ContentSecurityPolicy::copyUpgradeInsecureRequestStateFrom(const ContentSecurityPolicy& other)
 {
     m_upgradeInsecureRequests = other.m_upgradeInsecureRequests;
-    m_insecureNavigationRequestsToUpgrade = shouldMakeIsolatedCopy == ShouldMakeIsolatedCopy::Yes ? crossThreadCopy(other.m_insecureNavigationRequestsToUpgrade) : other.m_insecureNavigationRequestsToUpgrade;
+    m_insecureNavigationRequestsToUpgrade = other.m_insecureNavigationRequestsToUpgrade;
 }
 
 void ContentSecurityPolicy::didCreateWindowProxy(JSWindowProxy& windowProxy) const
@@ -503,7 +504,7 @@ bool ContentSecurityPolicy::allowScriptForStrictDynamic(const URL& sourceURL, co
         TextPosition sourcePosition(contextLine, OrdinalNumber());
         const auto message = sourceURL.isEmpty() ? "Refused to execute a script"_s : "Refused to load"_s;
         String consoleMessage = consoleMessageForViolation(violatedDirective, sourceURL, message);
-        checkedThis->reportViolation(violatedDirective, sourceURL.isEmpty() ? "inline"_s : sourceURL.string(), consoleMessage, contextURL.string(), scriptContent, sourcePosition);
+        checkedThis->reportViolation(violatedDirective, sourceURL.isEmpty() ? "inline"_s : String { sourceURL.string() }, consoleMessage, contextURL.string(), scriptContent, sourcePosition);
     };
 
     auto subResourceIntegrityDigests = parseSubResourceIntegrityIntoDigests(subResourceIntegrity);
@@ -893,7 +894,7 @@ std::optional<CodePosition> ContentSecurityPolicy::getCurrentCodePosition()
     if (auto* callFrame = stack->firstNonNativeCallFrame()) {
         if (callFrame->lineNumber()) {
             return CodePosition {
-                callFrame->preRedirectURL().isEmpty() ? callFrame->sourceURL() : callFrame->preRedirectURL(),
+                isEmpty(callFrame->preRedirectURL()) ? callFrame->sourceURL() : callFrame->preRedirectURL(),
                 OrdinalNumber::fromOneBasedInt(callFrame->lineNumber()),
                 OrdinalNumber::fromOneBasedInt(callFrame->columnNumber())
             };
@@ -937,7 +938,7 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
         blockedURI = blockedURLString;
     else {
         // If there is a redirect then we use the pre-redirect URL: https://www.w3.org/TR/CSP3/#security-violation-reports.
-        blockedURI = createURLForReporting(preRedirectURL.isNull() ? URL { blockedURLString } : preRedirectURL, effectiveViolatedDirective, usesReportTo);
+        blockedURI = createURLForReporting(preRedirectURL.isNull() ? URL { blockedURLString.impl() } : preRedirectURL, effectiveViolatedDirective, usesReportTo);
     }
 
     info.url = m_documentURL ? m_documentURL.value().strippedForUseAsReferrer().string : blockedURI;
@@ -962,7 +963,8 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
         auto stack = createScriptCallStack(JSExecState::currentState(), 2);
         auto* callFrame = stack->firstNonNativeCallFrame();
         if (callFrame && callFrame->lineNumber()) {
-            info.sourceFile = createURLForReporting(URL { callFrame->preRedirectURL().isEmpty() ? callFrame->sourceURL() : callFrame->preRedirectURL() }, effectiveViolatedDirective, usesReportTo);
+            RefPtr sourceURL = isEmpty(callFrame->preRedirectURL()) ? callFrame->sourceURL() : callFrame->preRedirectURL();
+            info.sourceFile = createURLForReporting(URL { sourceURL.get() }, effectiveViolatedDirective, usesReportTo);
             info.lineNumber = callFrame->lineNumber();
             info.columnNumber = callFrame->columnNumber();
         }
@@ -1234,10 +1236,15 @@ void ContentSecurityPolicy::setUpgradeInsecureRequests(bool upgradeInsecureReque
     notifyInsecureNavigationRequestsToUpgradeChanged();
 }
 
+void ContentSecurityPolicy::inheritUpgradeInsecureRequestStateFromParent(bool upgradeInsecureRequests, const HashSet<SecurityOriginData>& insecureNavigationRequestsToUpgrade)
+{
+    m_upgradeInsecureRequests = upgradeInsecureRequests;
+    m_insecureNavigationRequestsToUpgrade = insecureNavigationRequestsToUpgrade;
+}
+
 void ContentSecurityPolicy::inheritInsecureNavigationRequestsToUpgradeFromOpener(const ContentSecurityPolicy& other)
 {
     m_insecureNavigationRequestsToUpgrade.addAll(other.m_insecureNavigationRequestsToUpgrade);
-    notifyInsecureNavigationRequestsToUpgradeChanged();
 }
 
 HashSet<SecurityOriginData> ContentSecurityPolicy::takeNavigationRequestsToUpgrade()
@@ -1248,7 +1255,6 @@ HashSet<SecurityOriginData> ContentSecurityPolicy::takeNavigationRequestsToUpgra
 void ContentSecurityPolicy::setInsecureNavigationRequestsToUpgrade(HashSet<SecurityOriginData>&& insecureNavigationRequests)
 {
     m_insecureNavigationRequestsToUpgrade = WTF::move(insecureNavigationRequests);
-    notifyInsecureNavigationRequestsToUpgradeChanged();
 }
 
 void ContentSecurityPolicy::notifyInsecureNavigationRequestsToUpgradeChanged() const
@@ -1259,7 +1265,7 @@ void ContentSecurityPolicy::notifyInsecureNavigationRequestsToUpgradeChanged() c
     if (!document->settings().siteIsolationEnabled())
         return;
     RefPtr frame = document->frame();
-    if (!frame)
+    if (!frame || frame->document() != document)
         return;
     frame->loader().client().dispatchDidChangeCSPOriginsThatUpgradeInsecureNavigations(m_insecureNavigationRequestsToUpgrade);
 }

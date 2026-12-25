@@ -72,6 +72,7 @@ NonInheritedRareData::NonInheritedRareData()
     , perspectiveOrigin({ ComputedStyle::initialPerspectiveOriginX(), ComputedStyle::initialPerspectiveOriginY() })
 #if ENABLE(SPATIAL_PORTAL)
     , portalTransform(ComputedStyle::initialPortalTransform())
+    , portalStage(ComputedStyle::initialPortalStage())
     , environmentMap(ComputedStyle::initialEnvironmentMap())
     , insetFront(ComputedStyle::initialInsetFront())
     , insetBack(ComputedStyle::initialInsetBack())
@@ -125,6 +126,9 @@ NonInheritedRareData::NonInheritedRareData()
     , positionContext(static_cast<unsigned>(PositionContextType::Container))
     , transformStyle3D(static_cast<unsigned>(ComputedStyle::initialTransformStyle3D()))
     , transformStyleForcedToFlat(false)
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    , prefersSpatialSceneLayer(false)
+#endif
     , backfaceVisibility(static_cast<unsigned>(ComputedStyle::initialBackfaceVisibility()))
     , blendMode(static_cast<unsigned>(ComputedStyle::initialBlendMode()))
     , textDecorationStyle(static_cast<unsigned>(ComputedStyle::initialTextDecorationStyle()))
@@ -147,6 +151,7 @@ NonInheritedRareData::NonInheritedRareData()
     , appleVisualEffect(static_cast<unsigned>(ComputedStyle::initialAppleVisualEffect()))
 #endif
     , fieldSizing(static_cast<unsigned>(ComputedStyle::initialFieldSizing()))
+    , viewTransitionScope(static_cast<unsigned>(ComputedStyle::initialViewTransitionScope()))
     , nativeAppearanceDisabled(static_cast<unsigned>(false))
     , displayVisibility(static_cast<unsigned>(ComputedStyle::initialDisplayVisibility()))
     , positionTryOrder(static_cast<unsigned>(ComputedStyle::initialPositionTryOrder()))
@@ -198,6 +203,7 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , perspectiveOrigin(o.perspectiveOrigin)
     , portalTransform(o.portalTransform)
 #if ENABLE(SPATIAL_PORTAL)
+    , portalStage(o.portalStage)
     , environmentMap(o.environmentMap)
     , insetFront(o.insetFront)
     , insetBack(o.insetBack)
@@ -249,6 +255,9 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , positionContext(o.positionContext)
     , transformStyle3D(o.transformStyle3D)
     , transformStyleForcedToFlat(o.transformStyleForcedToFlat)
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    , prefersSpatialSceneLayer(o.prefersSpatialSceneLayer)
+#endif
     , backfaceVisibility(o.backfaceVisibility)
     , blendMode(o.blendMode)
     , textDecorationStyle(o.textDecorationStyle)
@@ -271,6 +280,7 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , appleVisualEffect(o.appleVisualEffect)
 #endif
     , fieldSizing(o.fieldSizing)
+    , viewTransitionScope(o.viewTransitionScope)
     , nativeAppearanceDisabled(o.nativeAppearanceDisabled)
     , displayVisibility(o.displayVisibility)
     , positionTryOrder(o.positionTryOrder)
@@ -329,6 +339,7 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && perspectiveOrigin == o.perspectiveOrigin
         && portalTransform == o.portalTransform
 #if ENABLE(SPATIAL_PORTAL)
+        && portalStage == o.portalStage
         && environmentMap == o.environmentMap
         && insetFront == o.insetFront
         && insetBack == o.insetBack
@@ -380,6 +391,9 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && positionContext == o.positionContext
         && transformStyle3D == o.transformStyle3D
         && transformStyleForcedToFlat == o.transformStyleForcedToFlat
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+        && prefersSpatialSceneLayer == o.prefersSpatialSceneLayer
+#endif
         && backfaceVisibility == o.backfaceVisibility
         && blendMode == o.blendMode
         && textDecorationStyle == o.textDecorationStyle
@@ -402,6 +416,7 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && appleVisualEffect == o.appleVisualEffect
 #endif
         && fieldSizing == o.fieldSizing
+        && viewTransitionScope == o.viewTransitionScope
         && nativeAppearanceDisabled == o.nativeAppearanceDisabled
         && displayVisibility == o.displayVisibility
         && positionTryOrder == o.positionTryOrder
@@ -477,6 +492,7 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
     LOG_IF_DIFFERENT(perspectiveOrigin);
     LOG_IF_DIFFERENT(portalTransform);
 #if ENABLE(SPATIAL_PORTAL)
+    LOG_IF_DIFFERENT(portalStage);
     LOG_IF_DIFFERENT(environmentMap);
     LOG_IF_DIFFERENT(insetFront);
     LOG_IF_DIFFERENT(insetBack);
@@ -544,6 +560,9 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
 
     LOG_IF_DIFFERENT_WITH_CAST(TransformStyle3D, transformStyle3D);
     LOG_IF_DIFFERENT_WITH_CAST(bool, transformStyleForcedToFlat);
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    LOG_IF_DIFFERENT_WITH_CAST(bool, prefersSpatialSceneLayer);
+#endif
     LOG_IF_DIFFERENT_WITH_CAST(BackfaceVisibility, backfaceVisibility);
 
     LOG_IF_DIFFERENT_WITH_CAST(BlendMode, blendMode);
@@ -575,6 +594,7 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
 #endif
 
     LOG_IF_DIFFERENT_WITH_CAST(FieldSizing, fieldSizing);
+    LOG_IF_DIFFERENT_WITH_CAST(ViewTransitionScope, viewTransitionScope);
     LOG_IF_DIFFERENT_WITH_CAST(bool, nativeAppearanceDisabled);
 
     LOG_IF_DIFFERENT_WITH_CAST(DisplayVisibility, displayVisibility);

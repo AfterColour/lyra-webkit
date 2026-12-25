@@ -154,7 +154,7 @@ Protocol::ErrorStringOr<std::tuple<Ref<Protocol::Runtime::RemoteObject>, std::op
         muteConsole();
     }
 
-    injectedScript.evaluate(errorString, expression, objectGroup, includeCommandLineAPI.value_or(false), returnByValue.value_or(false), generatePreview.value_or(false), saveResult.value_or(false), result, wasThrown, savedResultIndex);
+    injectedScript.evaluate(errorString, expression.impl(), objectGroup.impl(), includeCommandLineAPI.value_or(false), returnByValue.value_or(false), generatePreview.value_or(false), saveResult.value_or(false), result, wasThrown, savedResultIndex);
 
     if (pauseAndMute)
         unmuteConsole();
@@ -165,15 +165,16 @@ Protocol::ErrorStringOr<std::tuple<Ref<Protocol::Runtime::RemoteObject>, std::op
     return { {result.releaseNonNull(), WTF::move(wasThrown), WTF::move(savedResultIndex) } };
 }
 
-void InspectorRuntimeAgent::awaitPromise(const Protocol::Runtime::RemoteObjectId& promiseObjectId, std::optional<bool>&& returnByValue, std::optional<bool>&& generatePreview, std::optional<bool>&& saveResult, Ref<AwaitPromiseCallback>&& callback)
+void InspectorRuntimeAgent::awaitPromise(const Protocol::Runtime::RemoteObjectId& promiseObjectId, std::optional<bool>&& returnByValue, std::optional<bool>&& generatePreview, std::optional<bool>&& saveResult, Ref<AwaitPromiseCallback>&& callbackMoveIn)
 {
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(promiseObjectId);
+    Ref callback = WTF::move(callbackMoveIn);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(promiseObjectId.impl());
     if (injectedScript.hasNoValue()) {
         callback->sendFailure("Missing injected script for given promiseObjectId"_s);
         return;
     }
 
-    injectedScript.awaitPromise(promiseObjectId, returnByValue.value_or(false), generatePreview.value_or(false), saveResult.value_or(false), [callback = WTF::move(callback)] (Protocol::ErrorString& errorString, RefPtr<Protocol::Runtime::RemoteObject>&& result, std::optional<bool>&& wasThrown, std::optional<int>&& savedResultIndex) {
+    injectedScript.awaitPromise(promiseObjectId.impl(), returnByValue.value_or(false), generatePreview.value_or(false), saveResult.value_or(false), [callback = WTF::move(callback)](Protocol::ErrorString& errorString, RefPtr<Protocol::Runtime::RemoteObject>&& result, std::optional<bool>&& wasThrown, std::optional<int>&& savedResultIndex) {
         if (!result)
             callback->sendFailure(errorString);
         else
@@ -181,9 +182,10 @@ void InspectorRuntimeAgent::awaitPromise(const Protocol::Runtime::RemoteObjectId
     });
 }
 
-void InspectorRuntimeAgent::callFunctionOn(const Protocol::Runtime::RemoteObjectId& objectId, const String& functionDeclaration, RefPtr<JSON::Array>&& arguments, std::optional<bool>&& doNotPauseOnExceptionsAndMuteConsole, std::optional<bool>&& returnByValue, std::optional<bool>&& generatePreview, std::optional<bool>&& emulateUserGesture, std::optional<bool>&& awaitPromise, Ref<CallFunctionOnCallback>&& callback)
+void InspectorRuntimeAgent::callFunctionOn(const Protocol::Runtime::RemoteObjectId& objectId, const String& functionDeclaration, RefPtr<JSON::Array>&& arguments, std::optional<bool>&& doNotPauseOnExceptionsAndMuteConsole, std::optional<bool>&& returnByValue, std::optional<bool>&& generatePreview, std::optional<bool>&& emulateUserGesture, std::optional<bool>&& awaitPromise, Ref<CallFunctionOnCallback>&& callbackMoveIn)
 {
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId);
+    Ref callback = WTF::move(callbackMoveIn);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId.impl());
     if (injectedScript.hasNoValue()) {
         callback->sendFailure("Missing injected script for given objectId"_s);
         return;
@@ -192,8 +194,9 @@ void InspectorRuntimeAgent::callFunctionOn(const Protocol::Runtime::RemoteObject
     callFunctionOn(injectedScript, objectId, functionDeclaration, WTF::move(arguments), WTF::move(doNotPauseOnExceptionsAndMuteConsole), WTF::move(returnByValue), WTF::move(generatePreview), WTF::move(emulateUserGesture), WTF::move(awaitPromise), WTF::move(callback));
 }
 
-void InspectorRuntimeAgent::callFunctionOn(InjectedScript& injectedScript, const Protocol::Runtime::RemoteObjectId& objectId, const String& functionDeclaration, RefPtr<JSON::Array>&& arguments, std::optional<bool>&& doNotPauseOnExceptionsAndMuteConsole, std::optional<bool>&& returnByValue, std::optional<bool>&& generatePreview, std::optional<bool>&& /* emulateUserGesture */, std::optional<bool>&& awaitPromise, Ref<CallFunctionOnCallback>&& callback)
+void InspectorRuntimeAgent::callFunctionOn(InjectedScript& injectedScript, const Protocol::Runtime::RemoteObjectId& objectId, const String& functionDeclaration, RefPtr<JSON::Array>&& argumentsMoveIn, std::optional<bool>&& doNotPauseOnExceptionsAndMuteConsole, std::optional<bool>&& returnByValue, std::optional<bool>&& generatePreview, std::optional<bool>&& /* emulateUserGesture */, std::optional<bool>&& awaitPromise, Ref<CallFunctionOnCallback>&& callback)
 {
+    const RefPtr arguments = WTF::move(argumentsMoveIn);
     ASSERT(!injectedScript.hasNoValue());
 
     std::optional<JSC::Debugger::TemporarilyDisableExceptionBreakpoints> temporarilyDisableExceptionBreakpoints;
@@ -207,7 +210,7 @@ void InspectorRuntimeAgent::callFunctionOn(InjectedScript& injectedScript, const
         muteConsole();
     }
 
-    injectedScript.callFunctionOn(objectId, functionDeclaration, arguments ? arguments->toJSONString() : nullString(), returnByValue.value_or(false), generatePreview.value_or(false), awaitPromise.value_or(false), [callback = WTF::move(callback)] (Protocol::ErrorString& errorString, RefPtr<Protocol::Runtime::RemoteObject>&& result, std::optional<bool>&& wasThrown, std::optional<int>&& savedResultIndex) {
+    injectedScript.callFunctionOn(objectId.impl(), functionDeclaration.impl(), (arguments ? arguments->toJSONString() : nullString()).impl(), returnByValue.value_or(false), generatePreview.value_or(false), awaitPromise.value_or(false), [callback = WTF::move(callback)](Protocol::ErrorString& errorString, RefPtr<Protocol::Runtime::RemoteObject>&& result, std::optional<bool>&& wasThrown, std::optional<int>&& savedResultIndex) {
         UNUSED_PARAM(savedResultIndex);
         if (!result)
             callback->sendFailure(errorString);
@@ -223,7 +226,7 @@ Protocol::ErrorStringOr<Ref<Protocol::Runtime::ObjectPreview>> InspectorRuntimeA
 {
     Protocol::ErrorString errorString;
 
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId.impl());
     if (injectedScript.hasNoValue())
         return makeUnexpected("Missing injected script for given objectId"_s);
 
@@ -237,7 +240,7 @@ Protocol::ErrorStringOr<Ref<Protocol::Runtime::ObjectPreview>> InspectorRuntimeA
 
     muteConsole();
 
-    injectedScript.getPreview(errorString, objectId, preview);
+    injectedScript.getPreview(errorString, objectId.impl(), preview);
 
     unmuteConsole();
 
@@ -251,7 +254,7 @@ Protocol::ErrorStringOr<std::tuple<Ref<JSON::ArrayOf<Protocol::Runtime::Property
 {
     Protocol::ErrorString errorString;
 
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId.impl());
     if (injectedScript.hasNoValue())
         return makeUnexpected("Missing injected script for given objectId"_s);
 
@@ -274,11 +277,11 @@ Protocol::ErrorStringOr<std::tuple<Ref<JSON::ArrayOf<Protocol::Runtime::Property
 
     muteConsole();
 
-    injectedScript.getProperties(errorString, objectId, ownProperties.value_or(false), start, count, generatePreview.value_or(false), properties);
+    injectedScript.getProperties(errorString, objectId.impl(), ownProperties.value_or(false), start, count, generatePreview.value_or(false), properties);
 
     // Only include internal properties for the first fetch.
     if (!start)
-        injectedScript.getInternalProperties(errorString, objectId, generatePreview.value_or(false), internalProperties);
+        injectedScript.getInternalProperties(errorString, objectId.impl(), generatePreview.value_or(false), internalProperties);
 
     unmuteConsole();
 
@@ -292,7 +295,7 @@ Protocol::ErrorStringOr<std::tuple<Ref<JSON::ArrayOf<Protocol::Runtime::Property
 {
     Protocol::ErrorString errorString;
 
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId.impl());
     if (injectedScript.hasNoValue())
         return makeUnexpected("Missing injected script for given objectId"_s);
 
@@ -315,11 +318,11 @@ Protocol::ErrorStringOr<std::tuple<Ref<JSON::ArrayOf<Protocol::Runtime::Property
 
     muteConsole();
 
-    injectedScript.getDisplayableProperties(errorString, objectId, start, count, generatePreview.value_or(false), properties);
+    injectedScript.getDisplayableProperties(errorString, objectId.impl(), start, count, generatePreview.value_or(false), properties);
 
     // Only include internal properties for the first fetch.
     if (!start)
-        injectedScript.getInternalProperties(errorString, objectId, generatePreview.value_or(false), internalProperties);
+        injectedScript.getInternalProperties(errorString, objectId.impl(), generatePreview.value_or(false), internalProperties);
 
     unmuteConsole();
 
@@ -333,7 +336,7 @@ Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Protocol::Runtime::CollectionEntry>>> 
 {
     Protocol::ErrorString errorString;
 
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId.impl());
     if (injectedScript.hasNoValue())
         return makeUnexpected("Missing injected script for given objectId"_s);
 
@@ -347,7 +350,7 @@ Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Protocol::Runtime::CollectionEntry>>> 
 
     RefPtr<JSON::ArrayOf<Protocol::Runtime::CollectionEntry>> entries;
 
-    injectedScript.getCollectionEntries(errorString, objectId, objectGroup, start, count, entries);
+    injectedScript.getCollectionEntries(errorString, objectId.impl(), objectGroup.impl(), start, count, entries);
 
     if (!entries)
         return makeUnexpected(errorString);
@@ -355,26 +358,27 @@ Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Protocol::Runtime::CollectionEntry>>> 
     return entries.releaseNonNull();
 }
 
-Protocol::ErrorStringOr<std::optional<int> /* saveResultIndex */> InspectorRuntimeAgent::saveResult(Ref<JSON::Object>&& callArgument, std::optional<Protocol::Runtime::ExecutionContextId>&& executionContextId)
+Protocol::ErrorStringOr<std::optional<int> /* saveResultIndex */> InspectorRuntimeAgent::saveResult(Ref<JSON::Object>&& callArgumentMoveIn, std::optional<Protocol::Runtime::ExecutionContextId>&& executionContextId)
 {
+    const Ref callArgument = WTF::move(callArgumentMoveIn);
     Protocol::ErrorString errorString;
 
     InjectedScript injectedScript;
 
-    auto objectId = callArgument->getString("objectId"_s);
+    String objectId = callArgument->getString("objectId"_s);
     if (!objectId) {
         injectedScript = injectedScriptForEval(errorString, WTF::move(executionContextId));
         if (injectedScript.hasNoValue())
             return makeUnexpected(errorString);
     } else {
-        injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId);
+        injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId.impl());
         if (injectedScript.hasNoValue())
             return makeUnexpected("Missing injected script for given objectId"_s);
     }
 
     std::optional<int> savedResultIndex;
 
-    injectedScript.saveResult(errorString, callArgument->toJSONString(), savedResultIndex);
+    injectedScript.saveResult(errorString, callArgument->toJSONString().impl(), savedResultIndex);
 
     if (!savedResultIndex)
         return makeUnexpected(errorString);
@@ -384,23 +388,23 @@ Protocol::ErrorStringOr<std::optional<int> /* saveResultIndex */> InspectorRunti
 
 Protocol::ErrorStringOr<void> InspectorRuntimeAgent::setSavedResultAlias(const String& savedResultAlias)
 {
-    injectedScriptManager().injectedScriptHost().setSavedResultAlias(savedResultAlias);
+    injectedScriptManager().injectedScriptHost().setSavedResultAlias(savedResultAlias.impl());
 
     return { };
 }
 
 Protocol::ErrorStringOr<void> InspectorRuntimeAgent::releaseObject(const Protocol::Runtime::RemoteObjectId& objectId)
 {
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(objectId.impl());
     if (!injectedScript.hasNoValue())
-        injectedScript.releaseObject(objectId);
+        injectedScript.releaseObject(objectId.impl());
 
     return { };
 }
 
 Protocol::ErrorStringOr<void> InspectorRuntimeAgent::releaseObjectGroup(const String& objectGroup)
 {
-    injectedScriptManager().releaseObjectGroup(objectGroup);
+    injectedScriptManager().releaseObjectGroup(objectGroup.impl());
 
     return { };
 }

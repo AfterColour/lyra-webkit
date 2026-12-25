@@ -4,17 +4,15 @@
 // found in the LICENSE file.
 //
 
-#ifdef UNSAFE_BUFFERS_BUILD
-#    pragma allow_unsafe_buffers
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <sstream>
 #include "anglebase/numerics/safe_conversions.h"
+#include "common/debug.h"
 #include "common/mathutil.h"
+#include "common/span.h"
 #include "test_utils/ANGLETest.h"
 #include "test_utils/gl_raii.h"
 #include "util/random_utils.h"
@@ -1197,6 +1195,26 @@ class VertexAttributeTestES3 : public VertexAttributeTest
   protected:
     VertexAttributeTestES3() {}
 
+    enum class VertexBufferBindAPI
+    {
+        VertexAttribPointer,
+        BindVertexBuffer,
+    };
+
+    enum class VertexArrayObjectMode
+    {
+        DefaultVAO,
+        NonDefaultVAO,
+    };
+
+    struct ColorQuadSetup
+    {
+        GLProgram program;
+        GLVertexArray vao;
+        GLBuffer indexBuffer;
+        GLBuffer posBuffer;
+    };
+
     void initLargeGridData(std::vector<int32_t> &initData,
                            size_t bufferSize,
                            uint32_t gridSize,
@@ -1206,6 +1224,12 @@ class VertexAttributeTestES3 : public VertexAttributeTest
                              uint32_t stride,
                              GLColor expectedDrawColor,
                              GLColor expectedBackgroundColor);
+    void initColorQuadSetup(VertexBufferBindAPI bindAPI,
+                            VertexArrayObjectMode vaoMode,
+                            ColorQuadSetup *setupOut);
+    void bindColorBuffer(VertexBufferBindAPI bindAPI, GLuint buffer, GLintptr offset);
+    void testRebindBufferAfterDeletingOldBuffer(VertexBufferBindAPI bindAPI);
+    void testDeleteNonZeroOffsetBufferWithoutRebind(VertexBufferBindAPI bindAPI);
 };
 
 void VertexAttributeTestES3::initLargeGridData(std::vector<int32_t> &initData,
@@ -1977,16 +2001,21 @@ TEST_P(VertexAttributeTest, DrawArraysWith2FloatAtOffsetNotDivisbleBy8)
     glUseProgram(mProgram);
 
     // input data is GL_FLOATx2 (8 bytes) and stride=36
-    std::array<GLubyte, 36 * kVertexCount> inputData;
+    ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
+    struct Vertex
+    {
+        std::array<GLfloat, 2> value;
+        std::array<GLubyte, 28> padding = {};
+    };
+    ANGLE_DISABLE_STRUCT_PADDING_WARNINGS
+    std::array<Vertex, kVertexCount> inputData;
     std::array<GLfloat, 2 * kVertexCount> expectedData;
     for (size_t i = 0; i < kVertexCount; ++i)
     {
         expectedData[2 * i]     = 2 * i;
         expectedData[2 * i + 1] = 2 * i + 1;
 
-        GLubyte *input = inputData.data() + 36 * i;
-        memcpy(input, &expectedData[2 * i], sizeof(float));
-        memcpy(input + sizeof(float), &expectedData[2 * i + 1], sizeof(float));
+        inputData[i].value = {expectedData[2 * i], expectedData[2 * i + 1]};
     }
 
     GLBuffer quadBuffer;
@@ -1998,11 +2027,11 @@ TEST_P(VertexAttributeTest, DrawArraysWith2FloatAtOffsetNotDivisbleBy8)
     glEnableVertexAttribArray(positionLocation);
 
     // offset is not float2 aligned (28)
-    GLsizei dataSize = 36 * kVertexCount + 28;
+    GLsizei dataSize = sizeof(inputData) + 28;
     glBindBuffer(GL_ARRAY_BUFFER, mBuffer);
     glBufferData(GL_ARRAY_BUFFER, dataSize, nullptr, GL_STATIC_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 28, dataSize - 28, inputData.data());
-    glVertexAttribPointer(mTestAttrib, 2, GL_FLOAT, GL_FALSE, /* stride */ 36,
+    glVertexAttribPointer(mTestAttrib, 2, GL_FLOAT, GL_FALSE, /* stride */ sizeof(Vertex),
                           reinterpret_cast<void *>(28));
     glEnableVertexAttribArray(mTestAttrib);
 
@@ -2462,7 +2491,7 @@ TEST_P(VertexAttributeTest, DrawArraysWithNonOverlapBufferSubData)
     glBindBuffer(GL_ARRAY_BUFFER, mBuffer);
     glBufferSubData(GL_ARRAY_BUFFER, 0, halfDataSize, inputData.data());
     glBufferSubData(GL_ARRAY_BUFFER, halfDataSize, fullDataSize - halfDataSize,
-                    inputData.data() + halfDataSize);
+                    &inputData[halfDataSize]);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glVertexAttribPointer(mExpectedAttrib, 3, GL_FLOAT, GL_FALSE, 0, expectedData.data());
 
@@ -2553,7 +2582,7 @@ TEST_P(VertexAttributeTest, DrawArraysWithOverlapBufferSubData)
         inputData[4 * i + 2] = 3 * (i + vertexCount) + 2;
     }
     glBufferSubData(GL_ARRAY_BUFFER, halfDataSize, fullDataSize - halfDataSize,
-                    inputData.data() + halfDataSize);
+                    &inputData[halfDataSize]);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glVertexAttribPointer(mExpectedAttrib, 3, GL_FLOAT, GL_FALSE, 0, expectedData.data());
 
@@ -2616,7 +2645,7 @@ TEST_P(VertexAttributeTest, DrawArraysWithLargerBindingOffset)
                           reinterpret_cast<const void *>(4 * vertexCount));
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glVertexAttribPointer(mExpectedAttrib, 3, GL_FLOAT, GL_FALSE, 0,
-                          expectedData.data() + 3 * vertexCount);
+                          &expectedData[3 * vertexCount]);
     // Draw quad and verify data
     glDrawArrays(GL_TRIANGLES, 0, vertexCount);
     checkPixels();
@@ -2663,7 +2692,7 @@ TEST_P(VertexAttributeTest, DrawArraysWithSmallerBindingOffset)
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glVertexAttribPointer(mExpectedAttrib, 3, GL_FLOAT, GL_FALSE, 0,
-                          expectedData.data() + 3 * vertexCount);
+                          &expectedData[3 * vertexCount]);
     glEnableVertexAttribArray(mExpectedAttrib);
 
     // Draw quad and verify data
@@ -3793,7 +3822,6 @@ class VertexAttributeCachingTest : public VertexAttributeTest
 
     template <typename DestT>
     static std::vector<GLfloat> GetExpectedData(const std::vector<GLubyte> &srcData,
-                                                GLenum attribType,
                                                 GLboolean normalized);
 
     void initDoubleAttribProgram()
@@ -3858,26 +3886,24 @@ VertexAttributeCachingTest::AttribData::AttribData(GLenum typeIn,
 template <typename DestT>
 std::vector<GLfloat> VertexAttributeCachingTest::GetExpectedData(
     const std::vector<GLubyte> &srcData,
-    GLenum attribType,
     GLboolean normalized)
 {
     std::vector<GLfloat> expectedData;
 
-    const DestT *typedSrcPtr = reinterpret_cast<const DestT *>(srcData.data());
-    size_t iterations        = srcData.size() / TypeStride(attribType);
+    Span<const DestT> typedSrc = reinterpret_span<const DestT>(Span(srcData));
 
     if (normalized)
     {
-        for (size_t index = 0; index < iterations; ++index)
+        for (DestT value : typedSrc)
         {
-            expectedData.push_back(Normalize(typedSrcPtr[index]));
+            expectedData.push_back(Normalize(value));
         }
     }
     else
     {
-        for (size_t index = 0; index < iterations; ++index)
+        for (DestT value : typedSrc)
         {
-            expectedData.push_back(static_cast<GLfloat>(typedSrcPtr[index]));
+            expectedData.push_back(static_cast<GLfloat>(value));
         }
     }
 
@@ -3934,22 +3960,19 @@ void VertexAttributeCachingTest::testSetUp()
         }
     }
 
-    mExpectedData[GL_BYTE]          = GetExpectedData<GLbyte>(srcData, GL_BYTE, GL_FALSE);
-    mExpectedData[GL_UNSIGNED_BYTE] = GetExpectedData<GLubyte>(srcData, GL_UNSIGNED_BYTE, GL_FALSE);
-    mExpectedData[GL_SHORT]         = GetExpectedData<GLshort>(srcData, GL_SHORT, GL_FALSE);
-    mExpectedData[GL_UNSIGNED_SHORT] =
-        GetExpectedData<GLushort>(srcData, GL_UNSIGNED_SHORT, GL_FALSE);
-    mExpectedData[GL_INT]          = GetExpectedData<GLint>(srcData, GL_INT, GL_FALSE);
-    mExpectedData[GL_UNSIGNED_INT] = GetExpectedData<GLuint>(srcData, GL_UNSIGNED_INT, GL_FALSE);
+    mExpectedData[GL_BYTE]           = GetExpectedData<GLbyte>(srcData, GL_FALSE);
+    mExpectedData[GL_UNSIGNED_BYTE]  = GetExpectedData<GLubyte>(srcData, GL_FALSE);
+    mExpectedData[GL_SHORT]          = GetExpectedData<GLshort>(srcData, GL_FALSE);
+    mExpectedData[GL_UNSIGNED_SHORT] = GetExpectedData<GLushort>(srcData, GL_FALSE);
+    mExpectedData[GL_INT]            = GetExpectedData<GLint>(srcData, GL_FALSE);
+    mExpectedData[GL_UNSIGNED_INT]   = GetExpectedData<GLuint>(srcData, GL_FALSE);
 
-    mNormExpectedData[GL_BYTE] = GetExpectedData<GLbyte>(srcData, GL_BYTE, GL_TRUE);
-    mNormExpectedData[GL_UNSIGNED_BYTE] =
-        GetExpectedData<GLubyte>(srcData, GL_UNSIGNED_BYTE, GL_TRUE);
-    mNormExpectedData[GL_SHORT] = GetExpectedData<GLshort>(srcData, GL_SHORT, GL_TRUE);
-    mNormExpectedData[GL_UNSIGNED_SHORT] =
-        GetExpectedData<GLushort>(srcData, GL_UNSIGNED_SHORT, GL_TRUE);
-    mNormExpectedData[GL_INT]          = GetExpectedData<GLint>(srcData, GL_INT, GL_TRUE);
-    mNormExpectedData[GL_UNSIGNED_INT] = GetExpectedData<GLuint>(srcData, GL_UNSIGNED_INT, GL_TRUE);
+    mNormExpectedData[GL_BYTE]           = GetExpectedData<GLbyte>(srcData, GL_TRUE);
+    mNormExpectedData[GL_UNSIGNED_BYTE]  = GetExpectedData<GLubyte>(srcData, GL_TRUE);
+    mNormExpectedData[GL_SHORT]          = GetExpectedData<GLshort>(srcData, GL_TRUE);
+    mNormExpectedData[GL_UNSIGNED_SHORT] = GetExpectedData<GLushort>(srcData, GL_TRUE);
+    mNormExpectedData[GL_INT]            = GetExpectedData<GLint>(srcData, GL_TRUE);
+    mNormExpectedData[GL_UNSIGNED_INT]   = GetExpectedData<GLuint>(srcData, GL_TRUE);
 }
 
 // In D3D11, we must sometimes translate buffer data into static attribute caches. We also use a
@@ -4136,6 +4159,63 @@ void main()
         ASSERT_GL_NO_ERROR();
         EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
     }
+}
+
+// Tests that each draw call reads the current value that a disabled attribute has when the draw
+// call is made, also when the draw calls are in the same render pass, and that the disabled
+// attribute can have a lower location than an enabled one.
+TEST_P(VertexAttributeTest, DisabledAttribCurrentValueChangesBetweenDraws)
+{
+    constexpr char kVS[] = R"(attribute vec2 position;
+attribute vec4 color;
+varying vec4 v_color;
+void main()
+{
+    v_color = color;
+    gl_Position = vec4(position, 0, 1);
+})";
+
+    constexpr char kFS[] = R"(varying mediump vec4 v_color;
+void main()
+{
+    gl_FragColor = v_color;
+})";
+
+    constexpr GLuint kColorLocation    = 0;
+    constexpr GLuint kPositionLocation = 1;
+    GLuint program                     = CompileProgram(kVS, kFS, [&](GLuint program) {
+        glBindAttribLocation(program, kColorLocation, "color");
+        glBindAttribLocation(program, kPositionLocation, "position");
+    });
+    ASSERT_NE(0u, program);
+    glUseProgram(program);
+
+    // The left half and the right half of the window.
+    constexpr std::array<GLfloat, 24> kPositions = {
+        -1, -1, 0, -1, -1, 1, -1, 1, 0, -1, 0, 1, 0, -1, 1, -1, 0, 1, 0, 1, 1, -1, 1, 1,
+    };
+    GLBuffer positionBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, positionBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kPositions), kPositions.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(kPositionLocation, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glEnableVertexAttribArray(kPositionLocation);
+    glDisableVertexAttribArray(kColorLocation);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glVertexAttrib4f(kColorLocation, 0, 1, 0, 1);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glVertexAttrib4f(kColorLocation, 0, 0, 1, 1);
+    glDrawArrays(GL_TRIANGLES, 6, 6);
+    ASSERT_GL_NO_ERROR();
+
+    const int halfWidth = getWindowWidth() / 2;
+    EXPECT_PIXEL_RECT_EQ(0, 0, halfWidth, getWindowHeight(), GLColor::green);
+    EXPECT_PIXEL_RECT_EQ(halfWidth, 0, getWindowWidth() - halfWidth, getWindowHeight(),
+                         GLColor::blue);
+
+    glDeleteProgram(program);
 }
 
 // Test that even inactive attributes are taken into account when checking for aliasing in case the
@@ -4536,7 +4616,9 @@ void main() {
 
     constexpr size_t kBufferSize = 1 * 1024 * 1024;
     std::vector<uint8_t> bufferData(kBufferSize, 0);
-    memcpy(bufferData.data() + kOffset, kVertexData.data(), kVertexData.size() * sizeof(float));
+    Span(bufferData)
+        .subspan(kOffset, Span(kVertexData).size_bytes())
+        .copy_from(as_byte_span(kVertexData));
 
     GLBuffer buffer;
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -5615,15 +5697,21 @@ void main(void) {
 
     const std::array<Vector3, 6> &quadVerts = GetQuadVertices();
     // Data for packed attributes.
-    std::array<float, ((3 + 4) * 6)> data;
-
-    float kYellow[4] = {1.0f, 1.0f, 0.0f, 1.0f};
-    float kGreen[4]  = {0.0f, 1.0f, 0.0f, 1.0f};
-
-    for (int i = 0; i < 6; i++)
+    ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
+    struct Vertex
     {
-        memcpy(&data[i * (3 + 4)], &quadVerts[i], sizeof(Vector3));
-        memcpy(&data[i * (3 + 4) + 3], &kYellow, 4 * sizeof(float));
+        Vector3 position;
+        std::array<float, 4> color;
+    };
+    ANGLE_DISABLE_STRUCT_PADDING_WARNINGS
+    std::array<Vertex, 6> data;
+
+    constexpr std::array<float, 4> kYellow = {1.0f, 1.0f, 0.0f, 1.0f};
+    constexpr std::array<float, 4> kGreen  = {0.0f, 1.0f, 0.0f, 1.0f};
+
+    for (size_t i = 0; i < data.size(); i++)
+    {
+        data[i] = {quadVerts[i], kYellow};
     }
 
     {
@@ -5634,8 +5722,10 @@ void main(void) {
         glEnableVertexAttribArray(posLoc);
         glEnableVertexAttribArray(colorLoc);
 
-        glVertexAttribPointer(posLoc, 3, GL_FLOAT, false, 28, reinterpret_cast<void *>(0));
-        glVertexAttribPointer(colorLoc, 4, GL_FLOAT, false, 28, reinterpret_cast<void *>(12));
+        glVertexAttribPointer(posLoc, 3, GL_FLOAT, false, sizeof(Vertex),
+                              reinterpret_cast<void *>(0));
+        glVertexAttribPointer(colorLoc, 4, GL_FLOAT, false, sizeof(Vertex),
+                              reinterpret_cast<void *>(offsetof(Vertex, color)));
 
         glDrawArrays(GL_TRIANGLES, 0, 6);
         EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::yellow);
@@ -5645,14 +5735,14 @@ void main(void) {
     }
 
     // Modify color to green.
-    for (int i = 0; i < 6; i++)
+    for (Vertex &vertex : data)
     {
-        memcpy(&data[i * (3 + 4) + 3], &kGreen, 4 * sizeof(float));
+        vertex.color = kGreen;
     }
 
     // Provide client pointer.
-    glVertexAttribPointer(posLoc, 3, GL_FLOAT, false, 28, data.data());
-    glVertexAttribPointer(colorLoc, 4, GL_FLOAT, false, 28, &data[3]);
+    glVertexAttribPointer(posLoc, 3, GL_FLOAT, false, sizeof(Vertex), data.data());
+    glVertexAttribPointer(colorLoc, 4, GL_FLOAT, false, sizeof(Vertex), data[0].color.data());
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
@@ -5802,14 +5892,13 @@ TEST_P(VertexAttributeTestES3, FullClientBuffersSwitchToMixed)
         attribStream << "a" << attribIndex;
         GLint location = glGetAttribLocation(program, attribStream.str().c_str());
         ASSERT_NE(-1, location);
-        glVertexAttribPointer(location, 1, GL_FLOAT, GL_FALSE, stride,
-                              vertexData.data() + attribIndex);
+        glVertexAttribPointer(location, 1, GL_FLOAT, GL_FALSE, stride, &vertexData[attribIndex]);
         glEnableVertexAttribArray(location);
     }
     GLint posLoc = glGetAttribLocation(program, "position");
     ASSERT_NE(-1, posLoc);
     glEnableVertexAttribArray(posLoc);
-    glVertexAttribPointer(posLoc, 2, GL_FLOAT, GL_FALSE, stride, vertexData.data() + drawAttribs);
+    glVertexAttribPointer(posLoc, 2, GL_FLOAT, GL_FALSE, stride, &vertexData[drawAttribs]);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
 
     // the result color should be (0 + 1 + 2 + ... + 14)/256 * 255;
@@ -5855,8 +5944,7 @@ TEST_P(VertexAttributeTestES3, FullClientBuffersSwitchToMixed)
         attribStream << "a" << attribIndex;
         GLint location = glGetAttribLocation(program, attribStream.str().c_str());
         ASSERT_NE(-1, location);
-        glVertexAttribPointer(location, 1, GL_FLOAT, GL_FALSE, stride,
-                              vertexData.data() + attribIndex);
+        glVertexAttribPointer(location, 1, GL_FLOAT, GL_FALSE, stride, &vertexData[attribIndex]);
         glEnableVertexAttribArray(location);
     }
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
@@ -7002,8 +7090,127 @@ void main()
     }
 }
 
-ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(IndexedDrawStreamingTest, ES3_WEBGPU());
-ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(WebGLIndexedDrawStreamingTest, ES3_WEBGPU());
+// Tests of the vertex attributes of 8-bit and 16-bit components with 1 and 2 components, in buffers
+// with the strides and the offsets that OpenGL ES allows, which needn't be multiples of 4 bytes or
+// of the size of the components (the OpenGL ES 3.0 specification, section 2.8).
+class VertexAttributeFormatAndAlignmentTest : public ANGLETest<>
+{
+  protected:
+    VertexAttributeFormatAndAlignmentTest()
+    {
+        setWindowWidth(8);
+        setWindowHeight(8);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+};
+
+TEST_P(VertexAttributeFormatAndAlignmentTest, ByteAndShortFormats)
+{
+    constexpr char kVS[] = R"(precision highp float;
+attribute vec2 position;
+attribute vec2 value;
+varying vec2 vValue;
+void main()
+{
+    gl_Position = vec4(position, 0, 1);
+    vValue = value;
+})";
+    constexpr char kFS[] = R"(precision highp float;
+varying vec2 vValue;
+void main()
+{
+    gl_FragColor = vec4(vValue, 0, 1);
+})";
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    const GLint positionLoc = glGetAttribLocation(program, "position");
+    const GLint valueLoc    = glGetAttribLocation(program, "value");
+    ASSERT_NE(-1, positionLoc);
+    ASSERT_NE(-1, valueLoc);
+
+    const std::array<GLfloat, 12> positions = {-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1};
+    GLBuffer positionBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, positionBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(positions), positions.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(positionLoc, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glEnableVertexAttribArray(positionLoc);
+
+    struct Type
+    {
+        GLenum type;
+        size_t size;
+        GLboolean normalized;
+        // The bytes of the component values, and the value that the shader reads.
+        std::array<uint8_t, 2> bytes;
+        float value;
+    };
+    // 0x40 is 64 / 255 normalized for the unsigned bytes, and 64 / 127 for the signed ones. 0x4000
+    // is 16384 / 65535 and 16384 / 32767.
+    const std::array<Type, 8> types = {{
+        {GL_UNSIGNED_BYTE, 1, GL_TRUE, {0x40, 0}, 64.0f / 255.0f},
+        {GL_BYTE, 1, GL_TRUE, {0x40, 0}, 64.0f / 127.0f},
+        {GL_UNSIGNED_BYTE, 1, GL_FALSE, {1, 0}, 1.0f},
+        {GL_BYTE, 1, GL_FALSE, {1, 0}, 1.0f},
+        {GL_UNSIGNED_SHORT, 2, GL_TRUE, {0x00, 0x40}, 16384.0f / 65535.0f},
+        {GL_SHORT, 2, GL_TRUE, {0x00, 0x40}, 16384.0f / 32767.0f},
+        {GL_UNSIGNED_SHORT, 2, GL_FALSE, {1, 0}, 1.0f},
+        {GL_SHORT, 2, GL_FALSE, {1, 0}, 1.0f},
+    }};
+
+    for (const Type &type : types)
+    {
+        for (GLint components : {1, 2})
+        {
+            const size_t attribSize = type.size * components;
+            for (GLsizei stride : {0, 1, 2, 3, 4, 5, 6, 8})
+            {
+                const size_t effectiveStride = stride == 0 ? attribSize : stride;
+                if (effectiveStride < attribSize)
+                {
+                    continue;
+                }
+                for (size_t offset : {0, 1, 2, 3, 4})
+                {
+                    // The first component is the value, and the second one is zero. The bytes of
+                    // the vertices overlap when the stride is smaller than the attribute.
+                    std::vector<uint8_t> data(offset + effectiveStride * 6 + attribSize, 0xff);
+                    for (size_t vertex = 0; vertex < 6; ++vertex)
+                    {
+                        uint8_t *attrib = data.data() + offset + vertex * effectiveStride;
+                        memset(attrib, 0, attribSize);
+                        memcpy(attrib, type.bytes.data(), type.size);
+                    }
+                    GLBuffer valueBuffer;
+                    glBindBuffer(GL_ARRAY_BUFFER, valueBuffer);
+                    glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+                    glVertexAttribPointer(valueLoc, components, type.type, type.normalized, stride,
+                                          reinterpret_cast<const void *>(offset));
+                    glEnableVertexAttribArray(valueLoc);
+
+                    glClearColor(0, 0, 1, 1);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glDrawArrays(GL_TRIANGLES, 0, 6);
+                    ASSERT_GL_NO_ERROR();
+                    const GLColor expected(static_cast<GLubyte>(type.value * 255.0f + 0.5f), 0, 0,
+                                           255);
+                    std::ostringstream trace;
+                    trace << "type " << type.type << ", normalized " << int(type.normalized)
+                          << ", components " << components << ", stride " << stride << ", offset "
+                          << offset;
+                    SCOPED_TRACE(trace.str());
+                    EXPECT_PIXEL_COLOR_NEAR(4, 4, expected, 1);
+                }
+            }
+        }
+    }
+}
+
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(IndexedDrawStreamingTest);
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(VertexAttributeFormatAndAlignmentTest);
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(WebGLIndexedDrawStreamingTest);
 
 // Tests vertex attributes whose WebGPU vertex formats have large values: the 32-bit integer formats
 // and the packed 10_10_10_2 format.
@@ -7165,8 +7372,70 @@ void main()
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
 }
 
+// Tests that disabled ivec4 and uvec4 attributes read the current values set with
+// glVertexAttribI4i and glVertexAttribI4ui when each draw call is made, also when the draw calls
+// are in the same render pass.
+TEST_P(IntegerVertexAttributeTest, DisabledAttribsReadCurrentValues)
+{
+    constexpr char kVS[] = R"(#version 300 es
+layout(location = 0) in ivec4 a_int4;
+layout(location = 1) in uvec4 a_uint4;
+layout(location = 2) in vec2 a_position;
+out vec4 v_color;
+void main()
+{
+    gl_Position = vec4(a_position, 0.0, 1.0);
+    if (a_int4 == ivec4(-1, 2, -3, 400000) && a_uint4 == uvec4(5u, 6u, 7u, 0x80000000u))
+        v_color = vec4(0.0, 1.0, 0.0, 1.0);
+    else if (a_int4 == ivec4(8, -9, 10, -11) && a_uint4 == uvec4(0xFFFFFFFFu, 0u, 1u, 2u))
+        v_color = vec4(0.0, 0.0, 1.0, 1.0);
+    else
+        v_color = vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in vec4 v_color;
+out vec4 color;
+void main()
+{
+    color = v_color;
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+
+    // The left half and the right half of the window.
+    constexpr std::array<GLfloat, 24> kPositions = {
+        -1, -1, 0, -1, -1, 1, -1, 1, 0, -1, 0, 1, 0, -1, 1, -1, 0, 1, 0, 1, 1, -1, 1, 1,
+    };
+    constexpr GLuint kPositionLocation = 2;
+    GLBuffer positionBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, positionBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kPositions), kPositions.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(kPositionLocation, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glEnableVertexAttribArray(kPositionLocation);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    ASSERT_GL_NO_ERROR();
+
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glVertexAttribI4i(0, -1, 2, -3, 400000);
+    glVertexAttribI4ui(1, 5, 6, 7, 0x80000000u);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glVertexAttribI4i(0, 8, -9, 10, -11);
+    glVertexAttribI4ui(1, 0xFFFFFFFFu, 0, 1, 2);
+    glDrawArrays(GL_TRIANGLES, 6, 6);
+    ASSERT_GL_NO_ERROR();
+
+    const int halfWidth = getWindowWidth() / 2;
+    EXPECT_PIXEL_RECT_EQ(0, 0, halfWidth, getWindowHeight(), GLColor::green);
+    EXPECT_PIXEL_RECT_EQ(halfWidth, 0, getWindowWidth() - halfWidth, getWindowHeight(),
+                         GLColor::blue);
+}
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(IntegerVertexAttributeTest);
-ANGLE_INSTANTIATE_TEST_ES3_AND(IntegerVertexAttributeTest, ES3_WEBGPU());
+ANGLE_INSTANTIATE_TEST_ES3(IntegerVertexAttributeTest);
 
 // VAO emulation fails on Mac but is not used on Mac in the wild. http://anglebug.com/40096758
 #if !defined(__APPLE__)
@@ -8182,9 +8451,9 @@ void main() {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 32, clientData.data() + 0);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 32, clientData.data());
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, clientData.data() + 4);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, &clientData[4]);
     glEnableVertexAttribArray(2);
     glBindBuffer(GL_ARRAY_BUFFER, bufNorm);
     glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 16, nullptr);
@@ -8461,14 +8730,11 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     // Each draw must have captured its own value of attribute 0.
-    const GLfloat *captured = static_cast<const GLfloat *>(glMapBufferRange(
-        GL_TRANSFORM_FEEDBACK_BUFFER, 0, 2 * sizeof(kBufferValue), GL_MAP_READ_BIT));
-    ASSERT_NE(nullptr, captured);
-    for (size_t i = 0; i < kBufferValue.size(); ++i)
-    {
-        EXPECT_EQ(kBufferValue[i], captured[i]);
-        EXPECT_EQ(kClientValue[i], captured[kBufferValue.size() + i]);
-    }
+    Span<const GLfloat> captured = MapBufferRange<const GLfloat>(
+        GL_TRANSFORM_FEEDBACK_BUFFER, 0, 2 * sizeof(kBufferValue), GL_MAP_READ_BIT);
+    ASSERT_FALSE(captured.empty());
+    EXPECT_EQ(Span(kBufferValue), captured.first(kBufferValue.size()));
+    EXPECT_EQ(Span(kClientValue), captured.subspan(kBufferValue.size()));
     glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
 }
 
@@ -8738,21 +9004,33 @@ TEST_P(VertexAttributeTestES3, RedefineAttributeBufferAsLargeNoData)
 {
     constexpr char kVS[] = R"(#version 300 es
 layout(location=0) in vec2 posIn;
+uniform int uUsePosIn;
+uniform uint uZeroMask;
+flat out highp uint vAttrBits;
 void main()
 {
-    gl_Position = vec4(posIn, 0.0, 1.0);
+    gl_Position = (uUsePosIn != 0) ? vec4(posIn, 0.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
     gl_PointSize = 1.0;
+    uvec2 bits = floatBitsToUint(posIn);
+    vAttrBits = (bits.x ^ bits.y) & uZeroMask;
 })";
     constexpr char kFS[] = R"(#version 300 es
 precision mediump float;
+flat in highp uint vAttrBits;
 out vec4 outColor;
 void main()
 {
-    outColor = vec4(1.0, 0.0, 0.0, 1.0);
+    outColor = vec4(1.0, float(vAttrBits), 0.0, 1.0);
 })";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     glUseProgram(program);
+    GLint usePosInLoc = glGetUniformLocation(program, "uUsePosIn");
+    GLint zeroMaskLoc = glGetUniformLocation(program, "uZeroMask");
+    ASSERT_NE(-1, usePosInLoc);
+    ASSERT_NE(-1, zeroMaskLoc);
+    glUniform1i(usePosInLoc, 1);
+    glUniform1ui(zeroMaskLoc, 0u);
     glViewport(0, 0, 1, 1);
 
     // Use an RGBA framebuffer for the draw.
@@ -8785,7 +9063,10 @@ void main()
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // Expand the buffer with no input data, and redraw with a new large offset.
+    // Expand the buffer with no input data, and redraw with a new large offset. Keep posIn active
+    // via vAttrBits (masked to 0) without feeding uninitialized values into gl_Position, which
+    // would clip the point whenever the driver returns non-zero recycled memory.
+    glUniform1i(usePosInLoc, 0);
     constexpr size_t kLargeSize = 16 * 1024 * 1024;
     glBufferData(GL_ARRAY_BUFFER, kLargeSize, nullptr, GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);
@@ -9345,6 +9626,908 @@ TEST_P(VertexAttributeTestES3, MaxVaryings)
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
 }
 
+void VertexAttributeTestES3::initColorQuadSetup(VertexBufferBindAPI bindAPI,
+                                                VertexArrayObjectMode vaoMode,
+                                                ColorQuadSetup *setupOut)
+{
+    constexpr char kVS[] = R"(#version 300 es
+layout(location = 0) in vec4 a_position;
+layout(location = 1) in vec4 a_color;
+out vec4 v_color;
+void main()
+{
+    gl_Position = a_position;
+    v_color = a_color;
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in vec4 v_color;
+out vec4 fragColor;
+void main()
+{
+    fragColor = v_color;
+})";
+
+    setupOut->program.makeRaster(kVS, kFS);
+    ASSERT_TRUE(setupOut->program.valid());
+    glUseProgram(setupOut->program);
+
+    if (vaoMode == VertexArrayObjectMode::NonDefaultVAO)
+    {
+        glBindVertexArray(setupOut->vao);
+    }
+    else
+    {
+        glBindVertexArray(0);
+    }
+
+    constexpr size_t kQuadVertices                     = 6;
+    const std::array<Vector3, kQuadVertices> &quadVert = GetQuadVertices();
+
+    constexpr std::array<GLushort, kQuadVertices> kIndices = {0, 1, 2, 3, 4, 5};
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, setupOut->indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, kIndices.size() * sizeof(GLushort), kIndices.data(),
+                 GL_STATIC_DRAW);
+
+    glBindBuffer(GL_ARRAY_BUFFER, setupOut->posBuffer);
+    glBufferData(GL_ARRAY_BUFFER, quadVert.size() * sizeof(Vector3), quadVert.data(),
+                 GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+
+    switch (bindAPI)
+    {
+        case VertexBufferBindAPI::VertexAttribPointer:
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+            break;
+        case VertexBufferBindAPI::BindVertexBuffer:
+            glVertexAttribFormat(0, 3, GL_FLOAT, GL_FALSE, 0);
+            glVertexAttribBinding(0, 0);
+            glBindVertexBuffer(0, setupOut->posBuffer, 0, sizeof(Vector3));
+            glVertexAttribFormat(1, 4, GL_FLOAT, GL_FALSE, 0);
+            glVertexAttribBinding(1, 1);
+            break;
+    }
+}
+
+void VertexAttributeTestES3::bindColorBuffer(VertexBufferBindAPI bindAPI,
+                                             GLuint buffer,
+                                             GLintptr offset)
+{
+    switch (bindAPI)
+    {
+        case VertexBufferBindAPI::VertexAttribPointer:
+            glBindBuffer(GL_ARRAY_BUFFER, buffer);
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GLColor32F),
+                                  reinterpret_cast<const void *>(offset));
+            break;
+        case VertexBufferBindAPI::BindVertexBuffer:
+            glBindVertexBuffer(1, buffer, offset, sizeof(GLColor32F));
+            break;
+    }
+}
+
+void VertexAttributeTestES3::testRebindBufferAfterDeletingOldBuffer(VertexBufferBindAPI bindAPI)
+{
+    ColorQuadSetup setup;
+    ASSERT_NO_FATAL_FAILURE(
+        initColorQuadSetup(bindAPI, VertexArrayObjectMode::NonDefaultVAO, &setup));
+
+    constexpr size_t kQuadVertices = 6;
+    const std::vector<GLColor32F> redColors(kQuadVertices, kFloatRed);
+    GLBuffer oldColorBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, oldColorBuffer);
+    glBufferData(GL_ARRAY_BUFFER, redColors.size() * sizeof(GLColor32F), redColors.data(),
+                 GL_STATIC_DRAW);
+    glEnableVertexAttribArray(1);
+    bindColorBuffer(bindAPI, oldColorBuffer, 0);
+
+    // Initial draw establishes oldColorBuffer in the backend VAO state.
+    glDrawElements(GL_TRIANGLES, kQuadVertices, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+
+    // Populate newColorBuffer with green in the first half (offset 0) and blue in the second half.
+    std::vector<GLColor32F> greenAndBlueColors(kQuadVertices * 2, kFloatGreen);
+    std::fill_n(greenAndBlueColors.begin() + kQuadVertices, kQuadVertices, kFloatBlue);
+
+    constexpr GLintptr kSecondHalfOffset =
+        static_cast<GLintptr>(kQuadVertices * sizeof(GLColor32F));
+
+    GLBuffer newColorBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, newColorBuffer);
+    glBufferData(GL_ARRAY_BUFFER, greenAndBlueColors.size() * sizeof(GLColor32F),
+                 greenAndBlueColors.data(), GL_STATIC_DRAW);
+
+    // Bind attribute 1 to the second half (blue) of newColorBuffer and delete oldColorBuffer so the
+    // backend VAO holds the last reference to oldColorBuffer until the next draw syncs state.
+    bindColorBuffer(bindAPI, newColorBuffer, kSecondHalfOffset);
+    oldColorBuffer.reset();
+
+    glDrawElements(GL_TRIANGLES, kQuadVertices, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+
+    // Rebind attribute 1 to offset 0 (green) of newColorBuffer and verify the offset update is
+    // applied rather than deduplicated against a clobbered shadow offset.
+    bindColorBuffer(bindAPI, newColorBuffer, 0);
+    glDrawElements(GL_TRIANGLES, kQuadVertices, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+}
+
+void VertexAttributeTestES3::testDeleteNonZeroOffsetBufferWithoutRebind(VertexBufferBindAPI bindAPI)
+{
+    // Use the default VAO for glVertexAttribPointer so client-side array paths are also exercised
+    // on GLES and compatibility GL contexts; glBindVertexBuffer requires a non-zero VAO.
+    const VertexArrayObjectMode vaoMode = (bindAPI == VertexBufferBindAPI::BindVertexBuffer)
+                                              ? VertexArrayObjectMode::NonDefaultVAO
+                                              : VertexArrayObjectMode::DefaultVAO;
+
+    ColorQuadSetup setup;
+    ASSERT_NO_FATAL_FAILURE(initColorQuadSetup(bindAPI, vaoMode, &setup));
+
+    constexpr size_t kQuadVertices = 6;
+    std::vector<GLColor32F> redAndBlueColors(kQuadVertices * 2, kFloatRed);
+    std::fill_n(redAndBlueColors.begin() + kQuadVertices, kQuadVertices, kFloatBlue);
+
+    constexpr GLintptr kSecondHalfOffset =
+        static_cast<GLintptr>(kQuadVertices * sizeof(GLColor32F));
+
+    GLBuffer oldColorBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, oldColorBuffer);
+    glBufferData(GL_ARRAY_BUFFER, redAndBlueColors.size() * sizeof(GLColor32F),
+                 redAndBlueColors.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(1);
+    bindColorBuffer(bindAPI, oldColorBuffer, kSecondHalfOffset);
+
+    glDrawElements(GL_TRIANGLES, kQuadVertices, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+
+    // Delete the buffer bound at a non-zero offset without rebinding another buffer, then draw
+    // with the attribute disabled and using a constant value.
+    oldColorBuffer.reset();
+    glDisableVertexAttribArray(1);
+    glVertexAttrib4f(1, kFloatGreen.R, kFloatGreen.G, kFloatGreen.B, kFloatGreen.A);
+
+    glDrawElements(GL_TRIANGLES, kQuadVertices, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    if (bindAPI == VertexBufferBindAPI::BindVertexBuffer)
+    {
+        // Explicitly binding buffer 0 with a non-zero offset must keep native VAO state valid
+        // while preserving the frontend GL_VERTEX_BINDING_OFFSET query value.
+        constexpr GLintptr kExplicitUnboundOffset = kSecondHalfOffset * 2;
+        glBindVertexBuffer(1, 0, kExplicitUnboundOffset, sizeof(GLColor32F) * 2);
+
+        GLint queriedOffset = 0;
+        glGetIntegeri_v(GL_VERTEX_BINDING_OFFSET, 1, &queriedOffset);
+        EXPECT_EQ(kExplicitUnboundOffset, queriedOffset);
+
+        glDrawElements(GL_TRIANGLES, kQuadVertices, GL_UNSIGNED_SHORT, nullptr);
+        ASSERT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    }
+
+    // Re-enable attribute 1 with a fresh buffer at offset 0 and verify rendering recovers cleanly.
+    const std::vector<GLColor32F> redColors(kQuadVertices, kFloatRed);
+    GLBuffer replacementColorBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, replacementColorBuffer);
+    glBufferData(GL_ARRAY_BUFFER, redColors.size() * sizeof(GLColor32F), redColors.data(),
+                 GL_STATIC_DRAW);
+    glEnableVertexAttribArray(1);
+    bindColorBuffer(bindAPI, replacementColorBuffer, 0);
+
+    glDrawElements(GL_TRIANGLES, kQuadVertices, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+}
+
+// Test that rebinding an attribute via glVertexAttribPointer to a new buffer at a non-zero offset
+// while deleting the previously bound buffer keeps the tracked binding offset in sync when
+// subsequently rebinding the same buffer at offset 0.
+TEST_P(VertexAttributeTestES3, RebindBufferWithNonZeroOffsetAndDeleteOldBufferThenZeroOffset)
+{
+    testRebindBufferAfterDeletingOldBuffer(VertexBufferBindAPI::VertexAttribPointer);
+}
+
+// Tests vertex attributes that read the same buffer, separate buffers, and more buffers than the
+// backend has vertex buffer slots for.
+class VertexAttributeBufferSharingTest : public ANGLETest<>
+{
+  protected:
+    VertexAttributeBufferSharingTest()
+    {
+        setWindowWidth(16);
+        setWindowHeight(16);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+
+    // Where the data of an attribute is. The attributes whose buffer is kClientMemory each read
+    // their own client memory.
+    static constexpr size_t kClientMemory = std::numeric_limits<size_t>::max();
+    struct AttribLayout
+    {
+        size_t buffer;
+        size_t offset;
+        size_t stride;
+    };
+
+    static constexpr size_t kVertexCount                                         = 6;
+    static constexpr std::array<std::array<GLfloat, 2>, kVertexCount> kPositions = {{
+        {-1.0f, -1.0f},
+        {1.0f, -1.0f},
+        {-1.0f, 1.0f},
+        {-1.0f, 1.0f},
+        {1.0f, -1.0f},
+        {1.0f, 1.0f},
+    }};
+
+    GLint getAttribCount()
+    {
+        GLint maxAttribs = 0;
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
+        return std::min(maxAttribs, 16);
+    }
+
+    // Attribute 0 is the vec2 position, the other attributes are floats. The value of attribute i
+    // at a vertex is i + x + 2 * y, where (x, y) is the position of the vertex, so the vertices
+    // whose attributes are not read from the right vertex draw red.
+    GLuint compileProgram(GLint attribCount, const std::vector<GLuint> &locations)
+    {
+        std::stringstream vs;
+        vs << "attribute vec2 a0;\n";
+        for (GLint attribIndex = 1; attribIndex < attribCount; ++attribIndex)
+        {
+            vs << "attribute float a" << attribIndex << ";\n";
+        }
+        vs << "varying vec4 v_color;\n"
+              "void main()\n"
+              "{\n"
+              "    gl_Position = vec4(a0, 0.0, 1.0);\n"
+              "    float vertexValue = a0.x + 2.0 * a0.y;\n"
+              "    bool ok = true;\n";
+        for (GLint attribIndex = 1; attribIndex < attribCount; ++attribIndex)
+        {
+            vs << "    ok = ok && abs(a" << attribIndex << " - (" << attribIndex
+               << ".0 + vertexValue)) < 0.01;\n";
+        }
+        vs << "    v_color = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);\n"
+              "}\n";
+
+        constexpr char kFS[] =
+            "precision mediump float;\n"
+            "varying vec4 v_color;\n"
+            "void main()\n"
+            "{\n"
+            "    gl_FragColor = v_color;\n"
+            "}\n";
+
+        return CompileProgram(vs.str().c_str(), kFS, [&](GLuint program) {
+            for (size_t attribIndex = 0; attribIndex < locations.size(); ++attribIndex)
+            {
+                std::stringstream name;
+                name << "a" << attribIndex;
+                glBindAttribLocation(program, locations[attribIndex], name.str().c_str());
+            }
+        });
+    }
+
+    std::vector<GLuint> defaultLocations(GLint attribCount)
+    {
+        std::vector<GLuint> locations(attribCount);
+        for (GLint attribIndex = 0; attribIndex < attribCount; ++attribIndex)
+        {
+            locations[attribIndex] = attribIndex;
+        }
+        return locations;
+    }
+
+    // Fills the buffers with the attribute data of the layouts, and points the attributes at it.
+    void setupAttribs(const std::vector<AttribLayout> &layouts,
+                      const std::vector<GLuint> &locations,
+                      std::vector<GLBuffer> *buffers)
+    {
+        size_t bufferCount = 0;
+        for (const AttribLayout &layout : layouts)
+        {
+            if (layout.buffer != kClientMemory)
+            {
+                bufferCount = std::max(bufferCount, layout.buffer + 1);
+            }
+        }
+        buffers->resize(bufferCount);
+
+        std::vector<std::vector<uint8_t>> bufferData(bufferCount);
+        mClientMemory.clear();
+        mClientMemory.resize(layouts.size());
+        for (size_t attribIndex = 0; attribIndex < layouts.size(); ++attribIndex)
+        {
+            const AttribLayout &layout = layouts[attribIndex];
+            std::vector<uint8_t> &data = layout.buffer == kClientMemory ? mClientMemory[attribIndex]
+                                                                        : bufferData[layout.buffer];
+            const size_t componentCount = attribIndex == 0 ? 2 : 1;
+            // The quad that is drawn starts at vertex mFirstVertex. The vertices before it are a
+            // quad with wrong values, which draws red.
+            for (size_t vertex = 0; vertex < mFirstVertex + kVertexCount; ++vertex)
+            {
+                const std::array<GLfloat, 2> &position = kPositions[vertex % kVertexCount];
+                std::array<GLfloat, 2> values;
+                if (attribIndex == 0)
+                {
+                    values = position;
+                }
+                else
+                {
+                    values[0] =
+                        static_cast<GLfloat>(attribIndex) + position[0] + 2.0f * position[1];
+                    if (vertex < mFirstVertex)
+                    {
+                        values[0] += 100.0f;
+                    }
+                }
+                const size_t offset = layout.offset + vertex * layout.stride;
+                const size_t size   = componentCount * sizeof(GLfloat);
+                data.resize(std::max(data.size(), offset + size));
+                memcpy(data.data() + offset, values.data(), size);
+            }
+        }
+
+        for (size_t bufferIndex = 0; bufferIndex < bufferCount; ++bufferIndex)
+        {
+            glBindBuffer(GL_ARRAY_BUFFER, (*buffers)[bufferIndex]);
+            glBufferData(GL_ARRAY_BUFFER, bufferData[bufferIndex].size(),
+                         bufferData[bufferIndex].data(), GL_STATIC_DRAW);
+        }
+
+        for (size_t attribIndex = 0; attribIndex < layouts.size(); ++attribIndex)
+        {
+            const AttribLayout &layout = layouts[attribIndex];
+            const uint8_t *pointer     = reinterpret_cast<const uint8_t *>(layout.offset);
+            if (layout.buffer == kClientMemory)
+            {
+                glBindBuffer(GL_ARRAY_BUFFER, 0);
+                pointer = mClientMemory[attribIndex].data() + layout.offset;
+            }
+            else
+            {
+                glBindBuffer(GL_ARRAY_BUFFER, (*buffers)[layout.buffer]);
+            }
+            glVertexAttribPointer(locations[attribIndex], attribIndex == 0 ? 2 : 1, GL_FLOAT,
+                                  GL_FALSE, static_cast<GLsizei>(layout.stride), pointer);
+            glEnableVertexAttribArray(locations[attribIndex]);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        ASSERT_GL_NO_ERROR();
+    }
+
+    enum class DrawMode
+    {
+        // glDrawArrays from vertex 0.
+        Arrays,
+        // glDrawArrays from vertex kFirstVertex.
+        ArraysWithFirst,
+        // glDrawElements with indices in a buffer.
+        ElementsFromBuffer,
+        // glDrawElements with indices in client memory.
+        ElementsFromClientMemory,
+    };
+    static constexpr size_t kFirstVertex = kVertexCount;
+
+    std::vector<DrawMode> getDrawModes()
+    {
+        std::vector<DrawMode> modes = {DrawMode::Arrays, DrawMode::ArraysWithFirst,
+                                       DrawMode::ElementsFromBuffer};
+        if (mClientArraysEnabled)
+        {
+            modes.push_back(DrawMode::ElementsFromClientMemory);
+        }
+        return modes;
+    }
+
+    // Sets how drawAndCheck() draws, and where setupAttribs() puts the drawn quad.
+    void setDrawMode(DrawMode mode)
+    {
+        mDrawMode    = mode;
+        mFirstVertex = mode == DrawMode::Arrays ? 0 : kFirstVertex;
+    }
+
+    void drawAndCheck(GLuint program)
+    {
+        glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(program);
+
+        // The indices of the quad, in a different order than the vertices.
+        std::array<GLushort, kVertexCount> indices;
+        for (size_t index = 0; index < kVertexCount; ++index)
+        {
+            indices[index] = static_cast<GLushort>(mFirstVertex + kVertexCount - 1 - index);
+        }
+        GLBuffer indexBuffer;
+        switch (mDrawMode)
+        {
+            case DrawMode::Arrays:
+            case DrawMode::ArraysWithFirst:
+                glDrawArrays(GL_TRIANGLES, static_cast<GLint>(mFirstVertex), kVertexCount);
+                break;
+            case DrawMode::ElementsFromBuffer:
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices.data(),
+                             GL_STATIC_DRAW);
+                glDrawElements(GL_TRIANGLES, kVertexCount, GL_UNSIGNED_SHORT, nullptr);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+                break;
+            case DrawMode::ElementsFromClientMemory:
+                glDrawElements(GL_TRIANGLES, kVertexCount, GL_UNSIGNED_SHORT, indices.data());
+                break;
+        }
+        ASSERT_GL_NO_ERROR();
+        EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    }
+
+    // Draws with the layouts in each draw mode.
+    void drawLayouts(const std::vector<AttribLayout> &layouts)
+    {
+        const GLint attribCount             = static_cast<GLint>(layouts.size());
+        const std::vector<GLuint> locations = defaultLocations(attribCount);
+        GLuint program                      = compileProgram(attribCount, locations);
+        ASSERT_NE(0u, program);
+        for (DrawMode mode : getDrawModes())
+        {
+            SCOPED_TRACE(static_cast<int>(mode));
+            setDrawMode(mode);
+            std::vector<GLBuffer> buffers;
+            setupAttribs(layouts, locations, &buffers);
+            drawAndCheck(program);
+        }
+        setDrawMode(DrawMode::Arrays);
+        glDeleteProgram(program);
+    }
+
+    void drawAllAttributesFromSeparateBuffers()
+    {
+        const GLint attribCount = getAttribCount();
+        std::vector<AttribLayout> layouts;
+        layouts.push_back({0, 0, 2 * sizeof(GLfloat)});
+        for (GLint attribIndex = 1; attribIndex < attribCount; ++attribIndex)
+        {
+            layouts.push_back({static_cast<size_t>(attribIndex), 0, sizeof(GLfloat)});
+        }
+        drawLayouts(layouts);
+    }
+
+    // Draws with attributes interleaved in shared buffers, attributes that read the same buffer
+    // with different strides, and attributes in their own buffers.
+    void drawSharedAndSeparateBuffers()
+    {
+        const GLint attribCount           = getAttribCount();
+        std::vector<AttribLayout> layouts = {
+            // The position and attributes 1 to 3 are interleaved in buffer 0.
+            {0, 0, 20},
+            {0, 8, 20},
+            {0, 12, 20},
+            {0, 16, 20},
+            // Attributes 4 to 7 are interleaved in buffer 1, in a different order.
+            {1, 12, 16},
+            {1, 8, 16},
+            {1, 4, 16},
+            {1, 0, 16},
+            // Attributes 8 and 9 are interleaved in buffer 0 after the first attributes, with a
+            // different stride.
+            {0, 20 * (kFirstVertex + kVertexCount), 8},
+            {0, 20 * (kFirstVertex + kVertexCount) + 4, 8},
+        };
+        // The rest of the attributes are each in their own buffer, at an offset.
+        for (size_t attribIndex = layouts.size(); attribIndex < 16; ++attribIndex)
+        {
+            layouts.push_back({attribIndex - 8, 4 * attribIndex, 4});
+        }
+        layouts.resize(attribCount);
+        drawLayouts(layouts);
+    }
+
+    std::vector<std::vector<uint8_t>> mClientMemory;
+    DrawMode mDrawMode        = DrawMode::Arrays;
+    size_t mFirstVertex       = 0;
+    bool mClientArraysEnabled = true;
+};
+
+class WebGLVertexAttributeBufferSharingTest : public VertexAttributeBufferSharingTest
+{
+  protected:
+    WebGLVertexAttributeBufferSharingTest()
+    {
+        setWebGLCompatibilityEnabled(true);
+        setClientArraysEnabled(false);
+        mClientArraysEnabled = false;
+    }
+};
+
+// Checks that GL_MAX_VERTEX_ATTRIBS is at least the minimum of the context version: 8 in ES 2.0 and
+// 16 in ES 3.0.
+TEST_P(VertexAttributeBufferSharingTest, MaxVertexAttribsIsAtLeastTheMinimum)
+{
+    GLint maxAttribs = 0;
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
+    EXPECT_GE(maxAttribs, getClientMajorVersion() >= 3 ? 16 : 8);
+}
+
+// Draws with the position and a float interleaved in one buffer at a stride that is not a multiple
+// of the size of the position.
+TEST_P(VertexAttributeBufferSharingTest, StrideThatIsNotAMultipleOfTheAttributeSize)
+{
+    drawLayouts({{0, 0, 12}, {0, 8, 12}});
+}
+
+// Draws with GL_MAX_VERTEX_ATTRIBS attributes interleaved in one buffer.
+TEST_P(VertexAttributeBufferSharingTest, AllAttributesFromOneInterleavedBuffer)
+{
+    const GLint attribCount = getAttribCount();
+    const size_t stride     = 2 * sizeof(GLfloat) + (attribCount - 1) * sizeof(GLfloat);
+    std::vector<AttribLayout> layouts;
+    layouts.push_back({0, 0, stride});
+    for (GLint attribIndex = 1; attribIndex < attribCount; ++attribIndex)
+    {
+        layouts.push_back({0, (attribIndex + 1) * sizeof(GLfloat), stride});
+    }
+    drawLayouts(layouts);
+}
+
+// Draws with GL_MAX_VERTEX_ATTRIBS attributes, each in its own buffer. This can be more buffers
+// than the backend has vertex buffer slots.
+TEST_P(VertexAttributeBufferSharingTest, AllAttributesFromSeparateBuffers)
+{
+    drawAllAttributesFromSeparateBuffers();
+}
+
+// Draws with GL_MAX_VERTEX_ATTRIBS attributes, each in its own buffer, two of them at an offset
+// past the end of their buffers. The values of those attributes are undefined, but the draw must
+// not lose the work that was recorded before it.
+TEST_P(VertexAttributeBufferSharingTest, OutOfBoundsAttributeWithSeparateBuffers)
+{
+    // With 8 vertex buffers, attributes 7 to 15 do not fit and attribute 7 is the first one that
+    // the backend may stream. Point it past the end of its buffer. Also point attribute 1 past the
+    // end of its buffer, with a format that the backend may need to convert. Attribute 1 is the
+    // first attribute that the backend would read back to stream, so a rejected readback of it
+    // would be submitted with the clear before the draw, and lose it.
+    constexpr GLuint kOutOfBoundsAttrib          = 7;
+    constexpr GLuint kConvertedOutOfBoundsAttrib = 1;
+    const GLint attribCount                      = getAttribCount();
+    ANGLE_SKIP_TEST_IF(attribCount <= static_cast<GLint>(kOutOfBoundsAttrib));
+
+    std::vector<AttribLayout> layouts;
+    layouts.push_back({0, 0, 2 * sizeof(GLfloat)});
+    for (GLint attribIndex = 1; attribIndex < attribCount; ++attribIndex)
+    {
+        layouts.push_back({static_cast<size_t>(attribIndex), 0, sizeof(GLfloat)});
+    }
+    const std::vector<GLuint> locations = defaultLocations(attribCount);
+    GLuint program                      = compileProgram(attribCount, locations);
+    ASSERT_NE(0u, program);
+    std::vector<GLBuffer> buffers;
+    setupAttribs(layouts, locations, &buffers);
+
+    glBindBuffer(GL_ARRAY_BUFFER, buffers[kOutOfBoundsAttrib]);
+    glVertexAttribPointer(locations[kOutOfBoundsAttrib], 1, GL_FLOAT, GL_FALSE, sizeof(GLfloat),
+                          reinterpret_cast<const void *>(4096));
+    glBindBuffer(GL_ARRAY_BUFFER, buffers[kConvertedOutOfBoundsAttrib]);
+    glVertexAttribPointer(locations[kConvertedOutOfBoundsAttrib], 1, GL_BYTE, GL_FALSE, 1,
+                          reinterpret_cast<const void *>(4096));
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    glUseProgram(program);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    EXPECT_PIXEL_COLOR_EQ(1, 0, GLColor::red);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    // Draw one point: the Metal backend reads past the end of the buffer for later vertices of an
+    // attribute whose offset is past the end (a Metal backend bug).
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 1, 1);
+    glDrawArrays(GL_POINTS, 0, 1);
+    glDisable(GL_SCISSOR_TEST);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(1, 0, getWindowWidth() - 1, getWindowHeight(), GLColor::green);
+
+    // Drawing still works after it.
+    glBindBuffer(GL_ARRAY_BUFFER, buffers[kOutOfBoundsAttrib]);
+    glVertexAttribPointer(locations[kOutOfBoundsAttrib], 1, GL_FLOAT, GL_FALSE, sizeof(GLfloat),
+                          nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, buffers[kConvertedOutOfBoundsAttrib]);
+    glVertexAttribPointer(locations[kConvertedOutOfBoundsAttrib], 1, GL_FLOAT, GL_FALSE,
+                          sizeof(GLfloat), nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    drawAndCheck(program);
+    glDeleteProgram(program);
+}
+
+// Draws with attributes interleaved in shared buffers, attributes that read the same buffer with
+// different strides, and attributes in their own buffers.
+TEST_P(VertexAttributeBufferSharingTest, SharedAndSeparateBuffers)
+{
+    drawSharedAndSeparateBuffers();
+}
+
+// Draws with attributes in client memory mixed with attributes in buffers, more attributes than the
+// backend may have vertex buffer slots for.
+TEST_P(VertexAttributeBufferSharingTest, ClientMemoryAndBuffers)
+{
+    const GLint attribCount = getAttribCount();
+    std::vector<AttribLayout> layouts;
+    layouts.push_back({kClientMemory, 0, 2 * sizeof(GLfloat)});
+    for (GLint attribIndex = 1; attribIndex < attribCount; ++attribIndex)
+    {
+        switch (attribIndex % 3)
+        {
+            case 0:
+                layouts.push_back({kClientMemory, 4, 12});
+                break;
+            case 1:
+                // Interleaved in buffer 0.
+                layouts.push_back({0, sizeof(GLfloat) * (attribIndex / 3), 24});
+                break;
+            default:
+                // In its own buffer.
+                layouts.push_back({static_cast<size_t>(attribIndex), 0, sizeof(GLfloat)});
+                break;
+        }
+    }
+    drawLayouts(layouts);
+}
+
+// Draws with attributes that read the same buffer with the same stride, but at offsets more than a
+// stride apart, so that they cannot share a vertex buffer.
+TEST_P(VertexAttributeBufferSharingTest, SameBufferAndStrideAtDistantOffsets)
+{
+    constexpr size_t kStride          = 3 * sizeof(GLfloat);
+    constexpr size_t kFarOffset       = 1000 * sizeof(GLfloat);
+    std::vector<AttribLayout> layouts = {
+        {0, 0, kStride},
+        {0, 2 * sizeof(GLfloat), kStride},
+        {0, kFarOffset, kStride},
+        {0, kFarOffset + kStride * (kFirstVertex + kVertexCount) + sizeof(GLfloat), kStride},
+    };
+    drawLayouts(layouts);
+}
+
+// Draws with attribute locations that are not contiguous, and with enabled attributes that the
+// program does not use.
+TEST_P(VertexAttributeBufferSharingTest, EnabledAttributesThatTheProgramDoesNotUse)
+{
+    const GLint attribCount = getAttribCount();
+    ANGLE_SKIP_TEST_IF(attribCount < 8);
+
+    const std::vector<GLuint> locations     = {1, 3, 7};
+    const std::vector<AttribLayout> layouts = {
+        {0, 0, 2 * sizeof(GLfloat)},
+        {1, 0, sizeof(GLfloat)},
+        {2, 0, sizeof(GLfloat)},
+    };
+    GLuint program = compileProgram(3, locations);
+    ASSERT_NE(0u, program);
+
+    std::vector<GLBuffer> buffers;
+    setupAttribs(layouts, locations, &buffers);
+
+    // Enable the other attributes with data of their own, which the program does not read.
+    GLBuffer unusedBuffer;
+    std::array<GLfloat, 4 * kVertexCount> unusedData = {};
+    glBindBuffer(GL_ARRAY_BUFFER, unusedBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(unusedData), unusedData.data(), GL_STATIC_DRAW);
+    for (GLuint location : {0u, 2u, 4u, 5u, 6u})
+    {
+        glVertexAttribPointer(location, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glEnableVertexAttribArray(location);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    ASSERT_GL_NO_ERROR();
+
+    drawAndCheck(program);
+    glDeleteProgram(program);
+}
+
+// Draws with the same program and vertex arrays that have different attribute layouts.
+TEST_P(VertexAttributeBufferSharingTest, SwitchingVertexArrays)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_OES_vertex_array_object"));
+
+    const GLint attribCount             = 4;
+    const std::vector<GLuint> locations = defaultLocations(attribCount);
+    GLuint program                      = compileProgram(attribCount, locations);
+    ASSERT_NE(0u, program);
+
+    auto bindVertexArray = [&](GLuint vertexArray) {
+        if (getClientMajorVersion() >= 3)
+        {
+            glBindVertexArray(vertexArray);
+        }
+        else
+        {
+            glBindVertexArrayOES(vertexArray);
+        }
+    };
+    GLuint vertexArrays[2] = {};
+    if (getClientMajorVersion() >= 3)
+    {
+        glGenVertexArrays(2, vertexArrays);
+    }
+    else
+    {
+        glGenVertexArraysOES(2, vertexArrays);
+    }
+
+    // The attributes are interleaved in one buffer.
+    std::vector<GLBuffer> interleavedBuffers;
+    bindVertexArray(vertexArrays[0]);
+    setupAttribs({{0, 0, 20}, {0, 8, 20}, {0, 12, 20}, {0, 16, 20}}, locations,
+                 &interleavedBuffers);
+
+    // The attributes are in separate buffers, at different offsets.
+    std::vector<GLBuffer> separateBuffers;
+    bindVertexArray(vertexArrays[1]);
+    setupAttribs({{0, 4, 8}, {1, 0, 4}, {2, 8, 4}, {3, 12, 4}}, locations, &separateBuffers);
+
+    for (GLuint vertexArray : {vertexArrays[0], vertexArrays[1], vertexArrays[0], vertexArrays[1]})
+    {
+        bindVertexArray(vertexArray);
+        drawAndCheck(program);
+    }
+
+    bindVertexArray(0);
+    if (getClientMajorVersion() >= 3)
+    {
+        glDeleteVertexArrays(2, vertexArrays);
+    }
+    else
+    {
+        glDeleteVertexArraysOES(2, vertexArrays);
+    }
+    glDeleteProgram(program);
+}
+
+// Draws with attributes at offsets that are not multiples of 4, which WebGPU does not accept as
+// vertex buffer offsets: two unsigned bytes in the buffer of the position, which backends without
+// 2-byte vertex formats convert, and a float that cannot be read from its buffer directly.
+TEST_P(VertexAttributeBufferSharingTest, AttributesAtOffsetsThatAreNotMultiplesOf4)
+{
+    constexpr char kVS[] = R"(attribute vec2 a_position;
+attribute vec2 a_bytes;
+attribute float a_float;
+varying vec4 v_color;
+void main()
+{
+    gl_Position = vec4(a_position, 0.0, 1.0);
+    vec2 expectedBytes = vec2((a_position.x + 1.0) * 50.0, (a_position.y + 1.0) * 60.0) / 255.0;
+    float expectedFloat = 3.0 + a_position.x + 2.0 * a_position.y;
+    bool ok = all(lessThan(abs(a_bytes - expectedBytes), vec2(0.001))) &&
+              abs(a_float - expectedFloat) < 0.01;
+    v_color = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    constexpr char kFS[] = R"(precision mediump float;
+varying vec4 v_color;
+void main()
+{
+    gl_FragColor = v_color;
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    const GLint positionLocation = glGetAttribLocation(program, "a_position");
+    const GLint bytesLocation    = glGetAttribLocation(program, "a_bytes");
+    const GLint floatLocation    = glGetAttribLocation(program, "a_float");
+    ASSERT_NE(-1, positionLocation);
+    ASSERT_NE(-1, bytesLocation);
+    ASSERT_NE(-1, floatLocation);
+
+    // Buffer 0 has the position at offset 0 and the bytes at offset 10 of 12 byte elements.
+    struct Element
+    {
+        GLfloat position[2];
+        GLubyte padding[2];
+        GLubyte bytes[2];
+    };
+    static_assert(sizeof(Element) == 12);
+    std::array<Element, kVertexCount> elements = {};
+    // Buffer 1 has the floats at offset 2 of 4 byte elements.
+    constexpr size_t kFloatOffset                                             = 2;
+    std::array<uint8_t, kFloatOffset + kVertexCount * sizeof(GLfloat)> floats = {};
+    for (size_t vertex = 0; vertex < kVertexCount; ++vertex)
+    {
+        const std::array<GLfloat, 2> &position = kPositions[vertex];
+        elements[vertex].position[0]           = position[0];
+        elements[vertex].position[1]           = position[1];
+        elements[vertex].bytes[0]              = static_cast<GLubyte>((position[0] + 1.0f) * 50.0f);
+        elements[vertex].bytes[1]              = static_cast<GLubyte>((position[1] + 1.0f) * 60.0f);
+        const GLfloat value                    = 3.0f + position[0] + 2.0f * position[1];
+        memcpy(floats.data() + kFloatOffset + vertex * sizeof(GLfloat), &value, sizeof(value));
+    }
+
+    GLBuffer elementBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, elementBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(elements), elements.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(positionLocation, 2, GL_FLOAT, GL_FALSE, sizeof(Element),
+                          reinterpret_cast<const void *>(offsetof(Element, position)));
+    glEnableVertexAttribArray(positionLocation);
+    glVertexAttribPointer(bytesLocation, 2, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Element),
+                          reinterpret_cast<const void *>(offsetof(Element, bytes)));
+    glEnableVertexAttribArray(bytesLocation);
+
+    GLBuffer floatBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, floatBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(floats), floats.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(floatLocation, 1, GL_FLOAT, GL_FALSE, sizeof(GLfloat),
+                          reinterpret_cast<const void *>(kFloatOffset));
+    glEnableVertexAttribArray(floatLocation);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    ASSERT_GL_NO_ERROR();
+
+    drawAndCheck(program);
+}
+
+// Draws with GL_MAX_VERTEX_ATTRIBS attributes, each in its own buffer, in a WebGL context with
+// client arrays disabled. This can be more buffers than the backend has vertex buffer slots.
+TEST_P(WebGLVertexAttributeBufferSharingTest, AllAttributesFromSeparateBuffers)
+{
+    drawAllAttributesFromSeparateBuffers();
+}
+
+// Draws with attributes interleaved in shared buffers, attributes that read the same buffer with
+// different strides, and attributes in their own buffers, with client arrays disabled.
+TEST_P(WebGLVertexAttributeBufferSharingTest, SharedAndSeparateBuffers)
+{
+    drawSharedAndSeparateBuffers();
+}
+
+// Tests strides larger than GL_MAX_VERTEX_ATTRIB_STRIDE has to be. OpenGL ES 2.0 and 3.0 don't limit
+// the stride. GL_MAX_VERTEX_ATTRIB_STRIDE is from OpenGL ES 3.1, so the tests can't query it, and
+// run only on the backends that draw with any stride.
+class VertexAttributeLargeStrideTest : public VertexAttributeBufferSharingTest
+{
+  protected:
+    // The maxVertexBufferArrayStride of the WebGPU implementation of WebKit.
+    static constexpr size_t kLargeStride = 65532;
+    // A multiple of 4 larger than any maxVertexBufferArrayStride that fits in 16 bits.
+    static constexpr size_t kStrideAbove16Bits = 65540;
+};
+
+// Draws with the position and a float interleaved in one buffer at a large stride, with the float
+// at an offset that doesn't fit in 15 bits.
+TEST_P(VertexAttributeLargeStrideTest, InterleavedAtOffsetAbove15Bits)
+{
+    drawLayouts({{0, 0, kLargeStride}, {0, 40000, kLargeStride}});
+}
+
+// Draws with the position and a float interleaved in one buffer at a large stride, with the float
+// at the end of the stride.
+TEST_P(VertexAttributeLargeStrideTest, InterleavedAtEndOfStride)
+{
+    drawLayouts({{0, 0, kLargeStride}, {0, kLargeStride - sizeof(GLfloat), kLargeStride}});
+}
+
+// Draws with the position and a float interleaved in one buffer at a stride that doesn't fit in
+// 16 bits.
+TEST_P(VertexAttributeLargeStrideTest, InterleavedAtStrideAbove16Bits)
+{
+    drawLayouts({{0, 0, kStrideAbove16Bits}, {0, 40000, kStrideAbove16Bits}});
+}
+
+// Draws with attributes at a stride that doesn't fit in 16 bits, and attributes at a small stride.
+TEST_P(VertexAttributeLargeStrideTest, StrideAbove16BitsAndSmallStride)
+{
+    drawLayouts({{0, 0, kStrideAbove16Bits},
+                 {1, 0, sizeof(GLfloat)},
+                 {0, 8, kStrideAbove16Bits},
+                 {2, 4, 2 * sizeof(GLfloat)}});
+}
+
 ANGLE_INSTANTIATE_TEST_ES3(VertexAttributeResizeTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(VertexAttributeUint8Test);
@@ -9383,6 +10566,11 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
     ES3_METAL().disable(Feature::HasExplicitMemBarrier).enable(Feature::HasCheapRenderPass));
 
 ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(RobustVertexAttributeTest);
+
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(VertexAttributeBufferSharingTest);
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(WebGLVertexAttributeBufferSharingTest);
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(VertexAttributeLargeStrideTest);
+ANGLE_INSTANTIATE_TEST(VertexAttributeLargeStrideTest, ES3_METAL(), ES3_WEBGPU());
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(VertexAttributeTestES3);
 ANGLE_INSTANTIATE_TEST_ES3_AND(
@@ -9458,34 +10646,30 @@ void main()
     constexpr GLsizei kStride = 52;
     struct Vertex
     {
-        float pos[2];
-        float color_rg[2];
-        float color_b;
-        uint32_t data0[3];
-        uint8_t pad[12];
-        int32_t data1[2];
+        std::array<float, 2> pos      = {};
+        std::array<float, 2> color_rg = {0.0f, 0.0f};
+        float color_b                 = 1.0f;
+        std::array<uint32_t, 3> data0 = {1, 2, 3};
+        std::array<uint8_t, 12> pad   = {};
+        std::array<int32_t, 2> data1  = {1, 2};
     };
     static_assert(sizeof(Vertex) == 52, "Vertex must be 52 bytes");
 
-    const float kPositions[4][2] = {{-1.f, -1.f}, {1.f, -1.f}, {-1.f, 1.f}, {1.f, 1.f}};
-    Vertex vboData[4]            = {};
-    for (int i = 0; i < 4; ++i)
+    constexpr std::array<std::array<float, 2>, 4> kPositions = {{
+        {-1.f, -1.f},
+        {1.f, -1.f},
+        {-1.f, 1.f},
+        {1.f, 1.f},
+    }};
+    std::array<Vertex, 4> vboData;
+    for (size_t i = 0; i < vboData.size(); ++i)
     {
-        vboData[i].pos[0]      = kPositions[i][0];
-        vboData[i].pos[1]      = kPositions[i][1];
-        vboData[i].color_rg[0] = 0.0f;
-        vboData[i].color_rg[1] = 0.0f;
-        vboData[i].color_b     = 1.0f;
-        vboData[i].data0[0]    = 1;
-        vboData[i].data0[1]    = 2;
-        vboData[i].data0[2]    = 3;
-        vboData[i].data1[0]    = 1;
-        vboData[i].data1[1]    = 2;
+        vboData[i].pos = kPositions[i];
     }
 
     GLBuffer vbo;
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vboData), vboData, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vboData), vboData.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     glVertexAttribFormat(0, 2, GL_FLOAT, GL_FALSE, 0);
@@ -9516,6 +10700,59 @@ void main()
     ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
 }
+
+// Test that binding a new vertex buffer at a non-zero offset via glBindVertexBuffer while deleting
+// the previously bound buffer keeps the tracked binding offset in sync when subsequently rebinding
+// the same buffer at offset 0.
+TEST_P(VertexAttributeTestES31, BindVertexBufferWithNonZeroOffsetAndDeleteOldBufferThenZeroOffset)
+{
+    testRebindBufferAfterDeletingOldBuffer(VertexBufferBindAPI::BindVertexBuffer);
+}
+
+class VertexAttributeValidateStateTestES31 : public VertexAttributeTestES31
+{};
+
+// Test with GL state validation enabled that rebinding an attribute via glVertexAttribPointer at a
+// non-zero offset while deleting the old buffer keeps tracked VAO state in sync with native state.
+TEST_P(VertexAttributeValidateStateTestES31,
+       RebindBufferWithNonZeroOffsetAndDeleteOldBufferThenZeroOffset)
+{
+    testRebindBufferAfterDeletingOldBuffer(VertexBufferBindAPI::VertexAttribPointer);
+}
+
+// Test with GL state validation enabled that binding a new vertex buffer via glBindVertexBuffer at
+// a non-zero offset while deleting the old buffer keeps tracked VAO state in sync with native
+// state.
+TEST_P(VertexAttributeValidateStateTestES31,
+       BindVertexBufferWithNonZeroOffsetAndDeleteOldBufferThenZeroOffset)
+{
+    testRebindBufferAfterDeletingOldBuffer(VertexBufferBindAPI::BindVertexBuffer);
+}
+
+// Test with GL state validation enabled that deleting a buffer bound at a non-zero offset via
+// glVertexAttribPointer without rebinding keeps tracked VAO state in sync with native state.
+TEST_P(VertexAttributeValidateStateTestES31,
+       DeleteOldBufferAtNonZeroOffsetWithoutRebindAttribPointer)
+{
+    testDeleteNonZeroOffsetBufferWithoutRebind(VertexBufferBindAPI::VertexAttribPointer);
+}
+
+// Test with GL state validation enabled that deleting a buffer bound at a non-zero offset via
+// glBindVertexBuffer without rebinding keeps tracked VAO state in sync with native state.
+TEST_P(VertexAttributeValidateStateTestES31,
+       DeleteOldBufferAtNonZeroOffsetWithoutRebindBindVertexBuffer)
+{
+    testDeleteNonZeroOffsetBufferWithoutRebind(VertexBufferBindAPI::BindVertexBuffer);
+}
+
+// Instantiate Feature::ValidateState only on ES31_OPENGL (requires OpenGL 4.3+ vertex attribute
+// bindings, avoids ES 3.0 / GL < 4.3 initial-stride mismatches, avoids macOS GL 4.1, and avoids
+// Android GLES emulators missing state query enums). On ES 3.1 contexts, glVertexAttribPointer on
+// the default VAO still routes through the attrib-pointer sync path while glBindVertexBuffer on a
+// non-default VAO routes through the vertex-binding sync path.
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(VertexAttributeValidateStateTestES31);
+ANGLE_INSTANTIATE_TEST(VertexAttributeValidateStateTestES31,
+                       ES31_OPENGL().enable(Feature::ValidateState));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(VertexAttributeTestES31);
 ANGLE_INSTANTIATE_TEST_ES31_AND(

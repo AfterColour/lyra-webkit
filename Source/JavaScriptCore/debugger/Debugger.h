@@ -120,7 +120,7 @@ public:
         PausedAfterAwait,
     };
     ReasonForPause reasonForPause() const { return m_reasonForPause; }
-    BreakpointID pausingBreakpointID() const { return m_pausingBreakpointID; }
+    const Breakpoint* pausingBreakpoint() const { return m_pausingBreakpoint.get(); }
 
     void schedulePauseAtNextOpportunity();
     NODELETE void cancelPauseAtNextOpportunity();
@@ -239,8 +239,8 @@ public:
         virtual void breakpointActionLog(JSGlobalObject*, const String& /* data */) { }
         virtual void breakpointActionSound(BreakpointActionID) { }
         virtual void breakpointActionProbe(JSGlobalObject*, BreakpointActionID, unsigned /* batchId */, unsigned /* sampleId */, JSValue /* result */) { }
-        virtual void didDeferBreakpointPause(BreakpointID) { }
         virtual void didDropPauseAtNextOpportunity() { }
+        virtual void didStepEndInAnotherDebugger() { }
     };
 
     JS_EXPORT_PRIVATE void addObserver(Observer&);
@@ -288,6 +288,9 @@ protected:
 
     virtual bool isPauseBlockedByAnotherDebugger() const { return false; }
 
+    // True if a step carries on into the code of the other debuggers of the VM that return true too, as when one debugger covers all the code.
+    virtual bool sharesSteppingWithOtherDebuggers() const { return false; }
+
     virtual bool isContentScript(JSGlobalObject*) const { return false; }
     virtual bool isInternalScript(JSGlobalObject*) const { return false; }
 
@@ -320,11 +323,22 @@ private:
     enum CallFrameUpdateAction { AttemptPause, NoPause };
     void updateCallFrame(JSC::JSGlobalObject*, JSC::CallFrame*, CallFrameUpdateAction);
     void updateCallFrameInternal(JSC::CallFrame*);
-    void pauseIfNeeded(JSC::JSGlobalObject*);
+    void pauseIfNeeded(JSC::JSGlobalObject*, RefPtr<Breakpoint>&& breakpointEnteringDefaultClassConstructor = nullptr);
+    enum class BreakpointEvaluation { Detached, Continue, Pause };
+    BreakpointEvaluation evaluateBreakpoint(Breakpoint&, JSC::JSGlobalObject*);
+    void disableSteppingIfNothingIsPending();
     BlackboxFlags blackboxFlagsAtPosition(SourceID, const TextPosition&) const;
     void resetImmediatePauseState();
     NODELETE void resetEventualPauseState();
     void resetAsyncPauseState();
+    void dropPauseDeferredOnlyForBreakpoints();
+
+    Debugger* debuggerSharingSteppingWithCodeOf(CallFrame*) const;
+    bool handOffStepOut(CallFrame* callerFrame, bool pauseAtNextExpression);
+    void followStepInto();
+    void followStepOut(CallFrame* callerFrame, bool pauseAtNextExpression);
+    void stepEndedInAnotherDebugger();
+    void endStepsOfOtherDebuggers();
 
     enum SteppingMode {
         SteppingModeDisabled,
@@ -355,6 +369,7 @@ private:
     bool m_blackboxBreakpointEvaluations : 1;
 
     bool m_pauseAtNextOpportunity : 1;
+    bool m_pauseAtNextOpportunityIsStep : 1;
     bool m_pauseOnStepNext : 1;
     bool m_pauseOnStepOut : 1;
     bool m_pastFirstExpressionInStatement : 1;
@@ -373,6 +388,7 @@ private:
     unsigned m_lastExecutedLine;
     SourceID m_lastExecutedSourceID;
     bool m_afterBlackboxedScript { false };
+    bool m_isDeferredPauseRequested { false };
 
     class AbandonPauseInAwaitTimer final : public JSRunLoopTimer {
     public:
@@ -388,7 +404,8 @@ private:
     HashSet<Ref<Breakpoint>> m_breakpoints;
     RefPtr<Breakpoint> m_specialBreakpoint;
     ListHashSet<Ref<Breakpoint>> m_deferredBreakpoints;
-    BreakpointID m_pausingBreakpointID;
+    RefPtr<Breakpoint> m_pausingBreakpoint;
+    RefPtr<Breakpoint> m_afterBlackboxedScriptBreakpoint;
 
     RefPtr<Breakpoint> m_pauseOnAllExceptionsBreakpoint;
     RefPtr<Breakpoint> m_pauseOnUncaughtExceptionsBreakpoint;

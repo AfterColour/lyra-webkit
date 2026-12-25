@@ -59,8 +59,9 @@ BackgroundFetchStoreImpl::~BackgroundFetchStoreImpl() = default;
 
 String BackgroundFetchStoreImpl::getFilename(const ServiceWorkerRegistrationKey& key, const String& identifier)
 {
-    auto iterator = m_perClientOriginFetches.find(key.clientOrigin());
-    if (iterator == m_perClientOriginFetches.end())
+    Borrow perClientOriginFetches { m_perClientOriginFetches };
+    auto iterator = perClientOriginFetches->find(key.clientOrigin());
+    if (iterator == perClientOriginFetches->end())
         return { };
 
     return iterator->value.fetchToFilenames.get(std::make_pair(key.scope().string(), identifier));
@@ -70,8 +71,9 @@ void BackgroundFetchStoreImpl::registerFetch(const ClientOrigin& origin, const S
 {
     m_filenameToFetch.add(fetchStorageIdentifier, FetchInformation { origin, std::make_pair(key.scope().string(), backgroundFetchIdentifier) });
 
-    auto iterator = m_perClientOriginFetches.find(origin);
-    if (iterator != m_perClientOriginFetches.end())
+    Borrow perClientOriginFetches { m_perClientOriginFetches };
+    auto iterator = perClientOriginFetches->find(origin);
+    if (iterator != perClientOriginFetches->end())
         iterator->value.fetchToFilenames.add(std::make_pair(key.scope().string(), backgroundFetchIdentifier), WTF::move(fetchStorageIdentifier));
 }
 
@@ -101,7 +103,7 @@ void BackgroundFetchStoreImpl::initializeFetches(const WebCore::ClientOrigin& or
             for (auto& fetch : borrow(fetches)) {
                 engine->addFetchFromStore(Ref { *fetch.first }->span(), [&](auto& key, auto& identifier) {
                     if (identifier.isEmpty()) {
-                        manager->dispatchTaskToBackgroundFetchManager(origin, [identifier = crossThreadCopy(WTF::move(fetch.second))](auto* backgroundFetchManager) {
+                        manager->dispatchTaskToBackgroundFetchManager(origin, [identifier = WTF::move(fetch.second)](auto* backgroundFetchManager) {
                             if (backgroundFetchManager)
                                 backgroundFetchManager->clearFetch(identifier, [] { });
                         });
@@ -113,11 +115,14 @@ void BackgroundFetchStoreImpl::initializeFetches(const WebCore::ClientOrigin& or
             }
         }
 
-        auto iterator = protectedThis->m_perClientOriginFetches.find(origin);
-        if (iterator == protectedThis->m_perClientOriginFetches.end())
-            return;
-
-        auto callbacks = std::exchange(iterator->value.initializationCallbacks, { });
+        Vector<CompletionHandler<void()>> callbacks;
+        {
+            Borrow perClientOriginFetches { protectedThis->m_perClientOriginFetches };
+            auto iterator = perClientOriginFetches->find(origin);
+            if (iterator == perClientOriginFetches->end())
+                return;
+            callbacks = std::exchange(iterator->value.initializationCallbacks, { });
+        }
         for (auto& callback : borrow(callbacks))
             callback();
     });
@@ -150,13 +155,12 @@ void BackgroundFetchStoreImpl::clearFetch(const ServiceWorkerRegistrationKey& ke
         return callback();
 
     auto origin = key.clientOrigin();
-    auto iterator = m_perClientOriginFetches.find(origin);
-    if (iterator == m_perClientOriginFetches.end()) {
-        callback();
-        return;
+    String fetchStorageIdentifier;
+    {
+        Borrow perClientOriginFetches { m_perClientOriginFetches };
+        if (auto iterator = perClientOriginFetches->find(origin); iterator != perClientOriginFetches->end())
+            fetchStorageIdentifier = iterator->value.fetchToFilenames.take(std::make_pair(key.scope().string(), identifier));
     }
-
-    auto fetchStorageIdentifier = iterator->value.fetchToFilenames.take(std::make_pair(key.scope().string(), identifier));
     if (fetchStorageIdentifier.isEmpty()) {
         callback();
         return;
@@ -177,7 +181,7 @@ void BackgroundFetchStoreImpl::clearFetchInternal(const WebCore::ClientOrigin& o
     if (!manager)
         return internalCallback();
 
-    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier = crossThreadCopy(fetchStorageIdentifier), internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
+    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier, internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
         if (!backgroundFetchManager) {
             callOnMainRunLoop(WTF::move(internalCallback));
             return;
@@ -195,20 +199,26 @@ void BackgroundFetchStoreImpl::clearAllFetches(const ServiceWorkerRegistrationKe
         return callback();
 
     auto origin = key.clientOrigin();
-    auto iterator = m_perClientOriginFetches.find(origin);
-    if (iterator == m_perClientOriginFetches.end()) {
+    Vector<String> fetchStorageIdentifiers;
+    bool hasFetchesForOrigin;
+    {
+        Borrow perClientOriginFetches { m_perClientOriginFetches };
+        auto iterator = perClientOriginFetches->find(origin);
+        hasFetchesForOrigin = iterator != perClientOriginFetches->end();
+        if (hasFetchesForOrigin) {
+            iterator->value.fetchToFilenames.removeIf([&](auto& iterator) {
+                if (iterator.key.first != key.scope().string())
+                    return false;
+                fetchStorageIdentifiers.append(iterator.value);
+                m_filenameToFetch.remove(iterator.value);
+                return true;
+            });
+        }
+    }
+    if (!hasFetchesForOrigin) {
         callback();
         return;
     }
-
-    Vector<String> fetchStorageIdentifiers;
-    iterator->value.fetchToFilenames.removeIf([&] (auto& iterator) {
-        if (iterator.key.first != key.scope().string())
-            return false;
-        fetchStorageIdentifiers.append(iterator.value);
-        m_filenameToFetch.remove(iterator.value);
-        return true;
-    });
 
     clearAllFetchesInternal(origin, fetchStorageIdentifiers, [protectedThis = Ref { *this }, fetchStorageIdentifiers, callback = WTF::move(callback)]() mutable {
         RefPtr manager = protectedThis->m_manager.get();
@@ -226,7 +236,7 @@ void BackgroundFetchStoreImpl::clearAllFetchesInternal(const WebCore::ClientOrig
     if (!manager)
         return internalCallback();
 
-    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifiers = crossThreadCopy(fetchStorageIdentifiers), internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
+    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifiers, internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
         if (!backgroundFetchManager) {
             callOnMainRunLoop(WTF::move(internalCallback));
             return;
@@ -244,13 +254,18 @@ void BackgroundFetchStoreImpl::storeFetch(const ServiceWorkerRegistrationKey& ke
         return callback(StoreResult::InternalError);
 
     auto origin = key.clientOrigin();
-    auto iterator = m_perClientOriginFetches.find(origin);
-    if (iterator == m_perClientOriginFetches.end()) {
+    std::optional<String> existingFetchStorageIdentifier;
+    {
+        Borrow perClientOriginFetches { m_perClientOriginFetches };
+        if (auto iterator = perClientOriginFetches->find(origin); iterator != perClientOriginFetches->end())
+            existingFetchStorageIdentifier = iterator->value.fetchToFilenames.get(std::make_pair(key.scope().string(), identifier));
+    }
+    if (!existingFetchStorageIdentifier) {
         callback(StoreResult::InternalError);
         return;
     }
 
-    auto fetchStorageIdentifier = iterator->value.fetchToFilenames.get(std::make_pair(key.scope().string(), identifier));
+    auto fetchStorageIdentifier = WTF::move(*existingFetchStorageIdentifier);
     bool isNewFetchStorageIdentifier = fetchStorageIdentifier.isEmpty();
     if (isNewFetchStorageIdentifier)
         fetchStorageIdentifier = BackgroundFetchStoreManager::createNewStorageIdentifier();
@@ -272,7 +287,7 @@ void BackgroundFetchStoreImpl::storeFetchInternal(const WebCore::ClientOrigin& o
     if (!manager)
         return internalCallback(StoreResult::InternalError);
 
-    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier = crossThreadCopy(fetchStorageIdentifier), downloadTotal, uploadTotal, responseBodyIndexToClear, fetch = WTF::move(fetch), internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
+    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier, downloadTotal, uploadTotal, responseBodyIndexToClear, fetch = WTF::move(fetch), internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
         if (!backgroundFetchManager) {
             callOnMainRunLoop([internalCallback = WTF::move(internalCallback)]() mutable {
                 internalCallback(StoreResult::InternalError);
@@ -294,13 +309,12 @@ void BackgroundFetchStoreImpl::storeFetchResponseBodyChunk(const ServiceWorkerRe
         return callback(StoreResult::InternalError);
 
     auto origin = key.clientOrigin();
-    auto iterator = m_perClientOriginFetches.find(origin);
-    if (iterator == m_perClientOriginFetches.end()) {
-        callback(StoreResult::InternalError);
-        return;
+    String fetchStorageIdentifier;
+    {
+        Borrow perClientOriginFetches { m_perClientOriginFetches };
+        if (auto iterator = perClientOriginFetches->find(origin); iterator != perClientOriginFetches->end())
+            fetchStorageIdentifier = iterator->value.fetchToFilenames.get(std::make_pair(key.scope().string(), identifier));
     }
-
-    auto fetchStorageIdentifier = iterator->value.fetchToFilenames.get(std::make_pair(key.scope().string(), identifier));
     if (fetchStorageIdentifier.isEmpty()) {
         callback(StoreResult::InternalError);
         return;
@@ -320,7 +334,7 @@ void BackgroundFetchStoreImpl::storeFetchResponseBodyChunkInternal(const WebCore
     if (!manager)
         return internalCallback(StoreResult::InternalError);
 
-    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier = crossThreadCopy(fetchStorageIdentifier), index, data = Ref { data }, internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
+    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier, index, data = Ref { data }, internalCallback = WTF::move(internalCallback)](auto* backgroundFetchManager) mutable {
         if (!backgroundFetchManager) {
             callOnMainRunLoop([internalCallback = WTF::move(internalCallback)]() mutable {
                 internalCallback(StoreResult::InternalError);
@@ -342,19 +356,18 @@ void BackgroundFetchStoreImpl::retrieveResponseBody(const ServiceWorkerRegistrat
         return callback(makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, { }, "Record not found"_s }));
 
     auto origin = key.clientOrigin();
-    auto iterator = m_perClientOriginFetches.find(origin);
-    if (iterator == m_perClientOriginFetches.end()) {
-        callback(makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, { }, "Record not found"_s }));
-        return;
+    String fetchStorageIdentifier;
+    {
+        Borrow perClientOriginFetches { m_perClientOriginFetches };
+        if (auto iterator = perClientOriginFetches->find(origin); iterator != perClientOriginFetches->end())
+            fetchStorageIdentifier = iterator->value.fetchToFilenames.get(std::make_pair(key.scope().string(), identifier));
     }
-
-    auto fetchStorageIdentifier = iterator->value.fetchToFilenames.get(std::make_pair(key.scope().string(), identifier));
     if (fetchStorageIdentifier.isEmpty()) {
         callback(makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, { }, "Record not found"_s }));
         return;
     }
 
-    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier = crossThreadCopy(fetchStorageIdentifier), index, callback = WTF::move(callback)](auto* backgroundFetchManager) mutable {
+    manager->dispatchTaskToBackgroundFetchManager(origin, [fetchStorageIdentifier, index, callback = WTF::move(callback)](auto* backgroundFetchManager) mutable {
         if (!backgroundFetchManager) {
             callOnMainRunLoop([callback = WTF::move(callback)]() mutable {
                 callback(RefPtr<SharedBuffer> { });
@@ -372,14 +385,14 @@ void BackgroundFetchStoreImpl::retrieveResponseBody(const ServiceWorkerRegistrat
 void BackgroundFetchStoreImpl::fetchInformationFromFilename(const String& filename, CompletionHandler<void(const ServiceWorkerRegistrationKey&, const String&)>&& callback)
 {
     loadAllFetches([protectedThis = Ref { *this }, filename, callback = WTF::move(callback)]() mutable {
-        auto iterator = protectedThis->m_filenameToFetch.find(filename);
-        if (iterator == protectedThis->m_filenameToFetch.end()) {
+        auto information = protectedThis->m_filenameToFetch.getOptional(filename);
+        if (!information) {
             callback({ }, { });
             return;
         }
 
-        ServiceWorkerRegistrationKey key { SecurityOriginData { iterator->value.origin.topOrigin }, URL { { }, iterator->value.identifier.first } };
-        callback(key, iterator->value.identifier.second);
+        ServiceWorkerRegistrationKey key { SecurityOriginData { information->origin.topOrigin }, URL { { }, information->identifier.first.impl() } };
+        callback(key, information->identifier.second);
     });
 }
 
@@ -401,7 +414,8 @@ void BackgroundFetchStoreImpl::loadAllFetches(CompletionHandler<void()>&& callba
 void BackgroundFetchStoreImpl::getAllBackgroundFetchIdentifiers(CompletionHandler<void(Vector<String>&&)>&& callback)
 {
     loadAllFetches([protectedThis = Ref { *this }, callback = WTF::move(callback)]() mutable {
-        callback(copyToVector(protectedThis->m_filenameToFetch.keys()));
+        auto identifiers = copyToVector(protectedThis->m_filenameToFetch.keys());
+        callback(WTF::move(identifiers));
     });
 }
 

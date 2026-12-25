@@ -41,9 +41,6 @@
 #include "DrawableImage.h"
 #include "Element.h"
 #include "FloatPoint.h"
-#include "GPUCanvasContext.h"
-#include "GPUDevice.h"
-#include "GPUSupportedFeatures.h"
 #include "Gradient.h"
 #include "HTMLCanvasElement.h"
 #include "HTMLImageElement.h"
@@ -60,14 +57,17 @@
 #include "InspectorObjectIdentifier.h"
 #include "JSCanvasDirection.h"
 #include "JSCanvasFillRule.h"
+#include "JSCanvasFontKerning.h"
+#include "JSCanvasFontStretch.h"
+#include "JSCanvasFontVariantCaps.h"
 #include "JSCanvasLineCap.h"
 #include "JSCanvasLineJoin.h"
 #include "JSCanvasRenderingContext2D.h"
 #include "JSCanvasTextAlign.h"
 #include "JSCanvasTextBaseline.h"
+#include "JSCanvasTextRendering.h"
 #include "JSDOMWrapperCache.h"
 #include "JSExecState.h"
-#include "JSGPUDevice.h"
 #include "JSImageBitmapRenderingContext.h"
 #include "JSImageSmoothingQuality.h"
 #include "JSPredefinedColorSpace.h"
@@ -79,6 +79,7 @@
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/ScriptCallStackFactory.h>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/Function.h>
 #include <wtf/RefPtr.h>
@@ -93,6 +94,14 @@
 #include "OffscreenCanvasRenderingContext2D.h"
 #endif
 
+#if ENABLE(WEBGPU)
+#include "GPUCanvasContext.h"
+#include "GPUDevice.h"
+#include "GPUSupportedFeatures.h"
+#include "JSGPUDevice.h"
+#endif
+
+
 namespace WebCore {
 
 using namespace Inspector;
@@ -102,10 +111,12 @@ Ref<InspectorCanvas> InspectorCanvas::create(CanvasRenderingContext& context)
     return adoptRef(*new InspectorCanvas(context));
 }
 
+#if ENABLE(WEBGPU)
 Ref<InspectorCanvas> InspectorCanvas::create(GPUDevice& device)
 {
     return adoptRef(*new InspectorCanvas(device));
 }
+#endif
 
 InspectorCanvas::~InspectorCanvas() = default;
 
@@ -121,6 +132,7 @@ CanvasRenderingContext* InspectorCanvas::canvasContext() const
     return context ? context->ptr() : nullptr;
 }
 
+#if ENABLE(WEBGPU)
 InspectorCanvas::InspectorCanvas(GPUDevice& device)
     : m_identifier(makeString("canvas:"_s, generateInspectorObjectIdentifierString()))
     , m_context(device)
@@ -132,16 +144,19 @@ GPUDevice* InspectorCanvas::deviceContext() const
     auto* device = std::get_if<WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>>(&m_context);
     return device ? device->ptr() : nullptr;
 }
+#endif
 
 bool InspectorCanvas::hasActiveInspectorCanvasCallTracer() const
 {
     return WTF::switchOn(m_context,
         [](const WeakRef<CanvasRenderingContext>& context) {
             return context->hasActiveInspectorCanvasCallTracer();
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& device) {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& device) {
             return device->hasActiveInspectorCanvasCallTracer();
         }
+#endif
     );
 }
 
@@ -150,44 +165,50 @@ void InspectorCanvas::setHasActiveInspectorCanvasCallTracer(bool active)
     WTF::switchOn(m_context,
         [active](const WeakRef<CanvasRenderingContext>& context) {
             context->setHasActiveInspectorCanvasCallTracer(active);
-        },
-        [active](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& device) {
+        }
+#if ENABLE(WEBGPU)
+        , [active](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& device) {
             device->setHasActiveInspectorCanvasCallTracer(active);
         }
+#endif
     );
 }
 
+#if ENABLE(WEBGPU)
 static bool canvasContextMatchesDevice(const CanvasRenderingContext& context, const GPUDevice& device)
 {
     auto* gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(context);
     return gpuCanvasContext && gpuCanvasContext->device() == &device;
 }
+#endif
 
-HashSet<HTMLCanvasElement*> InspectorCanvas::canvasElements() const
+HashSet<Ref<HTMLCanvasElement>> InspectorCanvas::canvasElements() const
 {
     return WTF::switchOn(m_context,
         [](const WeakRef<CanvasRenderingContext>& weakContext) {
             Ref context = weakContext;
 
-            HashSet<HTMLCanvasElement*> canvasElements;
+            HashSet<Ref<HTMLCanvasElement>> canvasElements;
             if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(context->canvasBase()))
-                canvasElements.add(canvasElement);
+                canvasElements.add(canvasElement.releaseNonNull());
             return canvasElements;
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
             Ref device = weakDevice;
 
-            HashSet<HTMLCanvasElement*> canvasElements;
+            HashSet<Ref<HTMLCanvasElement>> canvasElements;
             Locker locker { CanvasRenderingContext::instancesLock() };
             for (SUPPRESS_UNCOUNTED_ARG auto* context : CanvasRenderingContext::instances()) {
                 if (!context->isContextThread() || !canvasContextMatchesDevice(*context, device))
                     continue;
 
                 if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(context->canvasBase()))
-                    canvasElements.add(canvasElement);
+                    canvasElements.add(canvasElement.releaseNonNull());
             }
             return canvasElements;
         }
+#endif
     );
 }
 
@@ -197,8 +218,9 @@ Vector<IntSize> InspectorCanvas::sizes() const
         [](const WeakRef<CanvasRenderingContext>& weakContext) -> Vector<IntSize> {
             Ref context = weakContext;
             return { context->canvasBase().size() };
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
             Ref device = weakDevice;
 
             Vector<IntSize> sizes;
@@ -211,6 +233,7 @@ Vector<IntSize> InspectorCanvas::sizes() const
             }
             return sizes;
         }
+#endif
     );
 }
 
@@ -226,8 +249,9 @@ Vector<String> InspectorCanvas::cssCanvasNames() const
                     cssCanvasNames.append(cssCanvasName);
             }
             return cssCanvasNames;
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
             Ref device = weakDevice;
 
             Vector<String> cssCanvasNames;
@@ -244,6 +268,7 @@ Vector<String> InspectorCanvas::cssCanvasNames() const
             }
             return cssCanvasNames;
         }
+#endif
     );
 
     std::ranges::sort(cssCanvasNames, codePointCompareLessThan);
@@ -256,11 +281,13 @@ ScriptExecutionContext* InspectorCanvas::scriptExecutionContext() const
         [](const WeakRef<CanvasRenderingContext>& weakContext) {
             Ref context = weakContext;
             return protect(context->canvasBase())->scriptExecutionContext();
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
             Ref device = weakDevice;
             return device->scriptExecutionContext();
         }
+#endif
     );
 }
 
@@ -287,11 +314,13 @@ JSC::JSValue InspectorCanvas::resolveContext(JSC::JSGlobalObject* exec)
                 return toJS(exec, globalObject, downcast<WebGL2RenderingContext>(context));
 #endif
             RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
+        }
+#if ENABLE(WEBGPU)
+        , [&](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
             Ref device = weakDevice;
             return toJS(exec, globalObject, device);
         }
+#endif
     );
 }
 
@@ -301,8 +330,9 @@ HashSet<Ref<Element>> InspectorCanvas::cssCanvasClientNodes() const
         [](const WeakRef<CanvasRenderingContext>& weakContext) {
             Ref context = weakContext;
             return protect(context->canvasBase())->cssCanvasClients();
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
             Ref device = weakDevice;
             HashSet<Ref<Element>> cssCanvasClientNodes;
             Locker locker { CanvasRenderingContext::instancesLock() };
@@ -315,6 +345,7 @@ HashSet<Ref<Element>> InspectorCanvas::cssCanvasClientNodes() const
             }
             return cssCanvasClientNodes;
         }
+#endif
     );
 }
 
@@ -325,8 +356,9 @@ size_t InspectorCanvas::memoryCost() const
             Ref context = weakContext;
 
             return context->memoryCost();
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) -> size_t {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) -> size_t {
             Ref device = weakDevice;
 
             CheckedSize memoryCost = device->memoryCost();
@@ -338,6 +370,7 @@ size_t InspectorCanvas::memoryCost() const
             }
             return memoryCost;
         }
+#endif
     );
 }
 
@@ -595,6 +628,17 @@ static RefPtr<Inspector::Protocol::Canvas::ContextAttributes> buildObjectForCanv
             contextAttributesPayload->setColorSpace(Inspector::Protocol::Canvas::ColorSpace::DisplayP3Linear);
             break;
 #endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+        case PredefinedColorSpace::Rec2100HLG:
+            contextAttributesPayload->setColorSpace(Inspector::Protocol::Canvas::ColorSpace::Rec2100Hlg);
+            break;
+        case PredefinedColorSpace::Rec2100PQ:
+            contextAttributesPayload->setColorSpace(Inspector::Protocol::Canvas::ColorSpace::Rec2100Pq);
+            break;
+        case PredefinedColorSpace::Rec2100Linear:
+            contextAttributesPayload->setColorSpace(Inspector::Protocol::Canvas::ColorSpace::Rec2100Linear);
+            break;
+#endif
         }
         contextAttributesPayload->setDesynchronized(attributes.desynchronized);
         contextAttributesPayload->setWillReadFrequently(attributes.willReadFrequently);
@@ -694,8 +738,9 @@ Ref<Inspector::Protocol::Canvas::Canvas> InspectorCanvas::buildObjectForCanvas(b
                 result->setContextAttributes(attributes.releaseNonNull());
 
             return result;
-        },
-        [&](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
+        }
+#if ENABLE(WEBGPU)
+        , [&](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) {
             Ref device = weakDevice;
 
             auto result = Inspector::Protocol::Canvas::Canvas::create()
@@ -705,7 +750,7 @@ Ref<Inspector::Protocol::Canvas::Canvas> InspectorCanvas::buildObjectForCanvas(b
 
             auto features = JSON::ArrayOf<String>::create();
             for (const String& feature : device->features()->backing().features())
-                features->addItem(feature);
+                features->addItem(feature.impl());
             result->setFeatures(WTF::move(features));
 
             if (auto label = device->label(); !label.isEmpty())
@@ -713,11 +758,12 @@ Ref<Inspector::Protocol::Canvas::Canvas> InspectorCanvas::buildObjectForCanvas(b
 
             return result;
         }
+#endif
     );
 
     if (auto sizes = this->sizes(); !sizes.isEmpty()) {
         auto sizesPayload = JSON::ArrayOf<Inspector::Protocol::GenericTypes::Size>::create();
-        for (auto& size : sizes) {
+        for (auto& size : borrow(sizes)) {
             sizesPayload->addItem(Inspector::Protocol::GenericTypes::Size::create()
                 .setWidth(size.width())
                 .setHeight(size.height())
@@ -728,8 +774,8 @@ Ref<Inspector::Protocol::Canvas::Canvas> InspectorCanvas::buildObjectForCanvas(b
 
     if (auto cssCanvasNames = this->cssCanvasNames(); !cssCanvasNames.isEmpty()) {
         auto cssCanvasNamesPayload = JSON::ArrayOf<String>::create();
-        for (auto& cssCanvasName : cssCanvasNames)
-            cssCanvasNamesPayload->addItem(cssCanvasName);
+        for (auto& cssCanvasName : borrow(cssCanvasNames))
+            cssCanvasNamesPayload->addItem(cssCanvasName.impl());
         canvas->setCssCanvasNames(WTF::move(cssCanvasNamesPayload));
     }
 
@@ -759,8 +805,11 @@ Ref<Inspector::Protocol::Recording::Recording> InspectorCanvas::releaseObjectFor
 
     Inspector::Protocol::Recording::Type type;
     if (!context) {
+#if ENABLE(WEBGPU)
         ASSERT(deviceContext());
+#endif
         type = Inspector::Protocol::Recording::Type::CanvasWebGPU;
+
     } else if (is<CanvasRenderingContext2D>(context)) {
         ASSERT(!isOffscreen);
         type = Inspector::Protocol::Recording::Type::Canvas2D;
@@ -813,8 +862,9 @@ Inspector::Protocol::ErrorStringOr<String> InspectorCanvas::getContentAsDataURL(
         [](const WeakRef<CanvasRenderingContext>& weakContext) {
             Ref context = weakContext;
             return getContentAsDataURL(context);
-        },
-        [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) -> Inspector::Protocol::ErrorStringOr<String> {
+        }
+#if ENABLE(WEBGPU)
+        , [](const WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>& weakDevice) -> Inspector::Protocol::ErrorStringOr<String> {
             Ref device = weakDevice;
             RefPtr<CanvasRenderingContext> context;
             {
@@ -833,6 +883,7 @@ Inspector::Protocol::ErrorStringOr<String> InspectorCanvas::getContentAsDataURL(
                 return makeUnexpected("GPUDevice must be configured for one <canvas>."_s);
             return getContentAsDataURL(*context);
         }
+#endif
     );
 }
 
@@ -977,7 +1028,7 @@ int InspectorCanvas::indexForData(DuplicateDataVariant data)
             index = indexForData(WTF::move(dataURL));
         },
 #endif
-        [&](const String& value) { item = JSON::Value::create(value); }
+        [&](const String& value) { item = JSON::Value::create(value.impl()); }
     );
 
     if (item) {
@@ -1041,29 +1092,37 @@ Ref<Inspector::Protocol::Recording::InitialState> InspectorCanvas::buildInitialS
             for (auto& state : context2d->stateStack()) {
                 auto statePayload = JSON::Object::create();
 
-                statePayload->setArray(stringIndexForKey("setTransform"_s), buildArrayForAffineTransform(state.transform));
-                statePayload->setDouble(stringIndexForKey("globalAlpha"_s), state.globalAlpha);
-                statePayload->setInteger(stringIndexForKey("globalCompositeOperation"_s), indexForData(state.globalCompositeOperationString()));
-                statePayload->setDouble(stringIndexForKey("lineWidth"_s), state.lineWidth);
-                statePayload->setInteger(stringIndexForKey("lineCap"_s), indexForData(convertEnumerationToString(state.canvasLineCap())));
-                statePayload->setInteger(stringIndexForKey("lineJoin"_s), indexForData(convertEnumerationToString(state.canvasLineJoin())));
-                statePayload->setDouble(stringIndexForKey("miterLimit"_s), state.miterLimit);
-                statePayload->setDouble(stringIndexForKey("shadowOffsetX"_s), state.shadowOffset.width());
-                statePayload->setDouble(stringIndexForKey("shadowOffsetY"_s), state.shadowOffset.height());
-                statePayload->setDouble(stringIndexForKey("shadowBlur"_s), state.shadowBlur);
-                statePayload->setInteger(stringIndexForKey("shadowColor"_s), indexForData(serializationForHTML(state.shadowColor)));
+                statePayload->setArray(stringIndexForKey("setTransform"_s).impl(), buildArrayForAffineTransform(state.transform));
+                statePayload->setDouble(stringIndexForKey("globalAlpha"_s).impl(), state.globalAlpha);
+                statePayload->setInteger(stringIndexForKey("globalCompositeOperation"_s).impl(), indexForData(state.globalCompositeOperationString()));
+                statePayload->setDouble(stringIndexForKey("lineWidth"_s).impl(), state.lineWidth);
+                statePayload->setInteger(stringIndexForKey("lineCap"_s).impl(), indexForData(convertEnumerationToString(state.canvasLineCap())));
+                statePayload->setInteger(stringIndexForKey("lineJoin"_s).impl(), indexForData(convertEnumerationToString(state.canvasLineJoin())));
+                statePayload->setDouble(stringIndexForKey("miterLimit"_s).impl(), state.miterLimit);
+                statePayload->setDouble(stringIndexForKey("shadowOffsetX"_s).impl(), state.shadowOffset.width());
+                statePayload->setDouble(stringIndexForKey("shadowOffsetY"_s).impl(), state.shadowOffset.height());
+                statePayload->setDouble(stringIndexForKey("shadowBlur"_s).impl(), state.shadowBlur);
+                statePayload->setInteger(stringIndexForKey("shadowColor"_s).impl(), indexForData(serializationForHTML(state.shadowColor)));
 
                 // The parameter to `setLineDash` is itself an array, so we need to wrap the parameters
                 // list in an array to allow spreading.
                 auto setLineDash = JSON::ArrayOf<JSON::Value>::create();
                 setLineDash->addItem(Inspector::Protocol::buildArray(state.lineDash));
-                statePayload->setArray(stringIndexForKey("setLineDash"_s), WTF::move(setLineDash));
+                statePayload->setArray(stringIndexForKey("setLineDash"_s).impl(), WTF::move(setLineDash));
 
-                statePayload->setDouble(stringIndexForKey("lineDashOffset"_s), state.lineDashOffset);
-                statePayload->setInteger(stringIndexForKey("font"_s), indexForData(state.fontString()));
-                statePayload->setInteger(stringIndexForKey("textAlign"_s), indexForData(convertEnumerationToString(state.canvasTextAlign())));
-                statePayload->setInteger(stringIndexForKey("textBaseline"_s), indexForData(convertEnumerationToString(state.canvasTextBaseline())));
-                statePayload->setInteger(stringIndexForKey("direction"_s), indexForData(convertEnumerationToString(state.direction)));
+                statePayload->setDouble(stringIndexForKey("lineDashOffset"_s).impl(), state.lineDashOffset);
+                statePayload->setInteger(stringIndexForKey("font"_s).impl(), indexForData(state.fontString()));
+                statePayload->setInteger(stringIndexForKey("textAlign"_s).impl(), indexForData(convertEnumerationToString(state.canvasTextAlign())));
+                statePayload->setInteger(stringIndexForKey("textBaseline"_s).impl(), indexForData(convertEnumerationToString(state.canvasTextBaseline())));
+                statePayload->setInteger(stringIndexForKey("direction"_s).impl(), indexForData(convertEnumerationToString(state.direction)));
+                statePayload->setInteger(stringIndexForKey("letterSpacing"_s).impl(), indexForData(state.letterSpacing));
+                statePayload->setInteger(stringIndexForKey("fontKerning"_s).impl(), indexForData(convertEnumerationToString(state.canvasFontKerning())));
+                statePayload->setInteger(stringIndexForKey("fontStretch"_s).impl(), indexForData(convertEnumerationToString(state.canvasFontStretch())));
+                statePayload->setInteger(stringIndexForKey("fontVariantCaps"_s).impl(), indexForData(convertEnumerationToString(state.canvasFontVariantCaps())));
+                statePayload->setInteger(stringIndexForKey("textRendering"_s).impl(), indexForData(convertEnumerationToString(state.canvasTextRendering())));
+                statePayload->setInteger(stringIndexForKey("wordSpacing"_s).impl(), indexForData(state.wordSpacing));
+                statePayload->setInteger(stringIndexForKey("lang"_s).impl(), indexForData(state.lang));
+                // FIXME: <https://webkit.org/b/333937> Record filter once the inspector page can set it.
 
                 int strokeStyleIndex;
                 if (RefPtr canvasGradient = state.strokeStyle.canvasGradient())
@@ -1072,7 +1131,7 @@ Ref<Inspector::Protocol::Recording::InitialState> InspectorCanvas::buildInitialS
                     strokeStyleIndex = indexForData(canvasPattern.releaseNonNull());
                 else
                     strokeStyleIndex = indexForData(state.strokeStyle.colorString());
-                statePayload->setInteger(stringIndexForKey("strokeStyle"_s), strokeStyleIndex);
+                statePayload->setInteger(stringIndexForKey("strokeStyle"_s).impl(), strokeStyleIndex);
 
                 int fillStyleIndex;
                 if (RefPtr canvasGradient = state.fillStyle.canvasGradient())
@@ -1081,15 +1140,15 @@ Ref<Inspector::Protocol::Recording::InitialState> InspectorCanvas::buildInitialS
                     fillStyleIndex = indexForData(canvasPattern.releaseNonNull());
                 else
                     fillStyleIndex = indexForData(state.fillStyle.colorString());
-                statePayload->setInteger(stringIndexForKey("fillStyle"_s), fillStyleIndex);
+                statePayload->setInteger(stringIndexForKey("fillStyle"_s).impl(), fillStyleIndex);
 
-                statePayload->setBoolean(stringIndexForKey("imageSmoothingEnabled"_s), state.imageSmoothingEnabled);
-                statePayload->setInteger(stringIndexForKey("imageSmoothingQuality"_s), indexForData(convertEnumerationToString(state.imageSmoothingQuality)));
+                statePayload->setBoolean(stringIndexForKey("imageSmoothingEnabled"_s).impl(), state.imageSmoothingEnabled);
+                statePayload->setInteger(stringIndexForKey("imageSmoothingQuality"_s).impl(), indexForData(convertEnumerationToString(state.imageSmoothingQuality)));
 
                 // FIXME: This is wrong: it will repeat the context's current path for every level in the stack, ignoring saved paths.
                 auto setPath = JSON::ArrayOf<JSON::Value>::create();
                 setPath->addItem(indexForData(buildStringFromPath(context2d->getPath()->path())));
-                statePayload->setArray(stringIndexForKey("setPath"_s), WTF::move(setPath));
+                statePayload->setArray(stringIndexForKey("setPath"_s).impl(), WTF::move(setPath));
 
                 statesPayload->addItem(WTF::move(statePayload));
             }
@@ -1194,12 +1253,8 @@ Ref<JSON::ArrayOf<JSON::Value>> InspectorCanvas::buildArrayForCanvasPattern(cons
     else
         repeat = "no-repeat"_s;
 
-    auto& tileImage = canvasPattern.tileImage();
-    auto tileDataURL = [&] {
-        if (RefPtr imageBuffer = tileImage.imageBufferIfExists())
-            return encodeDataURL(WTF::move(imageBuffer), "image/png"_s);
-        return encodeDataURL(RefPtr { tileImage.nativeImageIfExists() }, "image/png"_s);
-    }();
+    Ref tileImage = canvasPattern.tileImage();
+    auto tileDataURL = encodeDataURL(tileImage.get(), "image/png"_s);
 
     auto array = JSON::ArrayOf<JSON::Value>::create();
     array->addItem(indexForData(tileDataURL));

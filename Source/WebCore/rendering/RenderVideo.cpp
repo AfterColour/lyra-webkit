@@ -32,7 +32,6 @@
 #include "Document.h"
 #include "DocumentFullscreen.h"
 #include "GraphicsContext.h"
-#include "HTMLNames.h"
 #include "HTMLVideoElement.h"
 #include "LayoutIntegrationLineLayout.h"
 #include "LocalFrame.h"
@@ -40,6 +39,7 @@
 #include "MediaPlayer.h"
 #include "MediaPlayerEnums.h"
 #include "NaturalDimensions.h"
+#include "ObjectSizeNegotiation.h"
 #include "Page.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
@@ -55,8 +55,6 @@
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderVideo);
 
@@ -87,18 +85,14 @@ void RenderVideo::visibleInViewportStateChanged()
 
 IntSize RenderVideo::defaultSize()
 {
-    // These values are specified in the spec.
-    static const int cDefaultWidth = 300;
-    static const int cDefaultHeight = 150;
-
-    return IntSize(cDefaultWidth, cDefaultHeight);
+    return flooredIntSize(ObjectSizeNegotiation::defaultObjectSize);
 }
 
 void RenderVideo::intrinsicSizeChanged()
 {
     if (protect(videoElement())->shouldDisplayPosterImage()) {
         RenderMedia::intrinsicSizeChanged();
-        if (!imageResource().hasStyleImage()) {
+        if (!styleImage()) {
             m_cachedImageSize = intrinsicSize();
             if (updateIntrinsicSize() || selfNeedsLayout())
                 invalidateLineLayout();
@@ -111,16 +105,18 @@ void RenderVideo::intrinsicSizeChanged()
 
 bool RenderVideo::updateIntrinsicSize()
 {
+    bool naturalDimensionsChanged = updateZoomedNaturalDimensions();
+
     LayoutSize size = calculateIntrinsicSize();
     // Never set the element size to zero when in a media document.
-    if (size.isEmpty() && document().isMediaDocument())
+    if (size.isEmpty() && documentState().isMediaDocument())
         return false;
 
     // Treat the media player's natural size as visually non-empty.
     if (protect(videoElement())->readyState() >= HTMLMediaElementEnums::HAVE_METADATA)
         incrementVisuallyNonEmptyPixelCountIfNeeded(roundedIntSize(size));
 
-    if (size == intrinsicSize())
+    if (!naturalDimensionsChanged && (isSizedByNaturalDimensions() || size == intrinsicSize()))
         return false;
 
     setIntrinsicSize(size);
@@ -149,7 +145,7 @@ LayoutSize RenderVideo::calculateIntrinsicSizeInternal()
     // size since they also have audio-only files. By setting the intrinsic
     // size to 300x1 the video will resize itself in these cases, and audio will
     // have the correct height (it needs to be > 0 for controls to render properly).
-    if (videoElement->document().isMediaDocument())
+    if (documentState().isMediaDocument())
         return LayoutSize(defaultSize().width(), 1);
 
     return defaultSize();
@@ -216,9 +212,14 @@ LayoutSize RenderVideo::posterAwareIntrinsicSize() const
 
 NaturalDimensions RenderVideo::zoomedNaturalDimensions() const
 {
-    if (protect(videoElement())->shouldDisplayPosterImage())
+    if (isSizedByNaturalDimensions() || protect(videoElement())->shouldDisplayPosterImage())
         return RenderImage::zoomedNaturalDimensions();
     return NaturalDimensions::fixed(FloatSize { intrinsicSize() });
+}
+
+bool RenderVideo::shouldBeSizedByNaturalDimensions() const
+{
+    return protect(videoElement())->shouldDisplayPosterImage() && RenderMedia::shouldBeSizedByNaturalDimensions();
 }
 
 IntRect RenderVideo::videoBox() const
@@ -371,10 +372,10 @@ bool RenderVideo::shouldDisplayVideo() const
 
 bool RenderVideo::failedToLoadPosterImage() const
 {
-    return protect(imageResource())->errorOccurred();
+    return imageErrorOccurred();
 }
 
-void RenderVideo::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderVideo::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
 {
     ASSERT(!isSkippedContentRoot(*this));
 
@@ -415,7 +416,7 @@ void RenderVideo::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
     if (paintInfo.phase == PaintPhase::Foreground) {
         page->addRelevantRepaintedObject(*this, rect);
         if (displayingPoster && !context.paintingDisabled())
-            protect(document())->didPaintImage(videoElement.get(), protect(cachedImage()), videoBoxRect);
+            protect(document())->didPaintImage(videoElement.get(), protect(styleImage()), videoBoxRect);
     }
 
     if (context.detectingContentfulPaint()) {
@@ -470,32 +471,6 @@ void RenderVideo::layout()
     updatePlayer();
 }
 
-void RenderVideo::styleDidChange(Style::Difference difference, const Style::ComputedStyle* oldStyle)
-{
-    RenderMedia::styleDidChange(difference, oldStyle);
-    if (!oldStyle)
-        return;
-
-    if (style().objectFit() != oldStyle->objectFit())
-        setNeedsLayout();
-
-    // RenderReplaced::styleDidChange() already schedules a layout for an object-view-box change
-    // when a dimension is auto, since the view box can affect the natural size in that case. With
-    // explicit sizing that layout is skipped, but the compositing layer's cached crop rect and
-    // video gravity still need to be refreshed, which a plain repaint won't do on its own.
-    if (style().objectViewBox() != oldStyle->objectViewBox()) {
-        if (!needsLayout())
-            contentChanged(ContentChangeType::Video);
-#if ENABLE(VIDEO_PRESENTATION_MODE)
-        // Propagate the change to VideoPresentationInterfaceMac's cached hasObjectViewBox(),
-        // which drives PiP video gravity, so a style change made while already in an active
-        // fullscreen/PiP session doesn't leave it stale; see HTMLMediaElement::hasObjectViewBoxChanged().
-        Ref videoElement = this->videoElement();
-        videoElement->hasObjectViewBoxChanged(!style().objectViewBox().isNone());
-#endif
-    }
-}
-
 NODELETE HTMLVideoElement& RenderVideo::videoElement() const
 {
     return downcast<HTMLVideoElement>(RenderMedia::mediaElement());
@@ -511,9 +486,8 @@ Ref<NativePromise<Ref<ShareableBitmap>, void>> RenderVideo::createShareableBitma
     return protect(videoElement())->bitmapImageForCurrentTime();
 }
 
-void RenderVideo::updateFromElement()
+void RenderVideo::videoElementChanged()
 {
-    RenderMedia::updateFromElement();
     if (updatePlayer())
         invalidateLineLayout();
 }
@@ -606,7 +580,7 @@ bool RenderVideo::hasPosterFrameSize() const
     // so that contain: inline-size could affect the intrinsic size, which should be 0 x block-size.
     if (shouldApplyInlineSizeContainment())
         isEmpty = isHorizontalWritingMode() ? !m_cachedImageSize.height() : !m_cachedImageSize.width();
-    return protect(videoElement())->shouldDisplayPosterImage() && !isEmpty && !protect(imageResource())->errorOccurred();
+    return protect(videoElement())->shouldDisplayPosterImage() && !isEmpty && !imageErrorOccurred();
 }
 
 bool RenderVideo::hasDefaultObjectSize() const

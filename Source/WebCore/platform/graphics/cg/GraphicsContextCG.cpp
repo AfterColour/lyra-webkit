@@ -385,6 +385,9 @@ void GraphicsContextCG::save(GraphicsContextState::Purpose purpose)
     updatePlatformContextStateIfNeeded();
     GraphicsContext::save(purpose);
     CGContextSaveGState(contextForState());
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    m_hasLineDashStack.append(bool { m_hasLineDash });
+#endif
 }
 
 bool GraphicsContextCG::restore(GraphicsContextState::Purpose purpose)
@@ -395,6 +398,10 @@ bool GraphicsContextCG::restore(GraphicsContextState::Purpose purpose)
     GraphicsContext::restore(purpose);
     CGContextRestoreGState(contextForState());
     m_userToDeviceTransformKnownToBeIdentity = false;
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    if (!m_hasLineDashStack.isEmpty())
+        m_hasLineDash = m_hasLineDashStack.takeLast();
+#endif
     return true;
 }
 
@@ -1199,7 +1206,7 @@ void GraphicsContextCG::drawGlyphsImmediate(const FontBase& font, std::span<cons
         applyFillPattern();
     if (textDrawingMode.contains(TextDrawingMode::Stroke) && strokePattern())
         applyStrokePattern();
-    FontCascade::drawGlyphs(*this, font, glyphs, advances, point, fontSmoothingMode);
+    font.drawGlyphs(*this, glyphs, advances, point, fontSmoothingMode);
 }
 
 void GraphicsContextCG::beginTransparencyLayer(float opacity)
@@ -1488,7 +1495,9 @@ void GraphicsContextCG::strokeRect(const FloatRect& rect, float lineWidth)
 void GraphicsContextCG::strokeArc(const PathArc& arc)
 {
 #if HAVE(CGCONTEXT_STROKE_ARC)
-    if (!strokeGradient()) {
+    // FIXME(rdar://194745381): Remove the m_hasLineDash check once Whippet is no longer used for canvas. Whippet's
+    // CGContextStrokeArc ignores the line dash.
+    if (!strokeGradient() && !m_hasLineDash) {
         if (strokePattern())
             applyStrokePattern();
 
@@ -1547,6 +1556,9 @@ void GraphicsContextCG::setLineDash(const DashArray& dashes, float dashOffset)
     }
     auto dashesSpan = dashes.span();
     CGContextSetLineDash(contextForDraw(), dashOffset, dashesSpan.data(), dashesSpan.size());
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    m_hasLineDash = !dashes.isEmpty();
+#endif
 }
 
 void GraphicsContextCG::setLineJoin(LineJoin join)

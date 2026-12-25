@@ -100,7 +100,7 @@ void GStreamerAudioDecoder::create(const String& codecName, const Config& config
     auto& scanner = GStreamerRegistryScanner::singleton();
     auto lookupResult = scanner.isCodecSupported(GStreamerRegistryScanner::Configuration::Decoding, codecName);
     if (!lookupResult) {
-        GST_WARNING("No decoder found for codec %s", makeUTF8CString(codecName));
+        GST_WARNING("No decoder found for codec %s", codecName);
         callback(makeUnexpected(makeString("No decoder found for codec "_s, codecName)));
         return;
     }
@@ -130,7 +130,7 @@ GStreamerAudioDecoder::~GStreamerAudioDecoder()
 
 Ref<AudioDecoder::DecodePromise> GStreamerAudioDecoder::decode(AudioEncodedData&& data)
 {
-    return invokeAsync(gstDecoderWorkQueue(), [data = WTF::move(data).isolatedCopy(), decoder = m_internalDecoder] mutable {
+    return invokeAsync(gstDecoderWorkQueue(), [data = WTF::move(data), decoder = m_internalDecoder] mutable {
         return decoder->decode(WTF::move(data));
     });
 }

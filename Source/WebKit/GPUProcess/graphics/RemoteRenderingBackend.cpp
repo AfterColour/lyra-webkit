@@ -46,11 +46,7 @@
 #include "ImageBufferShareableBitmapBackend.h"
 #include "Logging.h"
 #include "PrepareBackingStoreBuffersData.h"
-#include "RemoteBarcodeDetector.h"
-#include "RemoteBarcodeDetectorMessages.h"
 #include "RemoteDisplayListRecorder.h"
-#include "RemoteFaceDetector.h"
-#include "RemoteFaceDetectorMessages.h"
 #include "RemoteGraphicsContext.h"
 #include "RemoteImageBuffer.h"
 #include "RemoteImageBufferProxyMessages.h"
@@ -62,9 +58,7 @@
 #include "RemoteSharedResourceCache.h"
 #include "RemoteSnapshot.h"
 #include "RemoteSnapshotRecorder.h"
-#include "RemoteTextDetector.h"
-#include "RemoteTextDetectorMessages.h"
-#include "ShapeDetectionObjectHeap.h"
+#include "ShapeDetectionFactory.h"
 #include "SharedFont.h"
 #include "WebPageProxy.h"
 #include <WebCore/Filter.h>
@@ -77,6 +71,7 @@
 #include <WebCore/RenderingResourceIdentifier.h>
 #include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
+#include <wtf/CompletionHandler.h>
 
 #if PLATFORM(WIN) && USE(SKIA)
 #include <WebCore/ImageBufferSkiaAcceleratedBackend.h>
@@ -91,12 +86,6 @@
 #include "ImageBufferShareableMappedIOSurfaceBackend.h"
 #include "ImageBufferShareableMappedIOSurfaceBitmapBackend.h"
 #include <WebCore/IOSurfacePool.h>
-#endif
-
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-#import <WebCore/BarcodeDetectorImplementation.h>
-#import <WebCore/FaceDetectorImplementation.h>
-#import <WebCore/TextDetectorImplementation.h>
 #endif
 
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
@@ -203,7 +192,6 @@ RemoteRenderingBackend::RemoteRenderingBackend(GPUConnectionToWebProcess& gpuCon
     , m_sharedResourceCache(gpuConnectionToWebProcess.sharedResourceCache())
     , m_sharedPreferencesForWebProcess(gpuConnectionToWebProcess.sharedPreferencesForWebProcessValue())
     , m_renderingBackendIdentifier(identifier)
-    , m_shapeDetectionObjectHeap(ShapeDetection::ObjectHeap::create())
 {
     ASSERT(RunLoop::isMain());
     weakPtrFactory().prepareForUseOnlyOnNonMainThread();
@@ -324,8 +312,8 @@ void RemoteRenderingBackend::moveToImageBuffer(RemoteSerializedImageBufferIdenti
     ImageBufferCreationContext creationContext;
     adjustImageBufferCreationContext(m_sharedResourceCache, creationContext);
     imageBuffer->transferToNewContext(creationContext);
-    auto result = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffer");
+    bool isNewEntry = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffer");
 }
 
 void RemoteRenderingBackend::moveSerializedBufferToTransferHeap(RemoteSerializedImageBufferIdentifier serializedIdentifier, CompletionHandler<void(std::optional<WebCore::ImageBufferTransferIdentifier>)>&& completionHandler)
@@ -364,8 +352,8 @@ void RemoteRenderingBackend::takeTransferredBuffer(const ImageBufferTransferHand
         imageBuffer = ImageBuffer::create<NullImageBufferBackend>({ 0, 0 }, 1, ColorSpace::SRGB(), { PixelFormat::BGRA8 }, RenderingPurpose::Unspecified, { });
         RELEASE_ASSERT(imageBuffer);
         streamConnection().send(Messages::RemoteImageBufferProxy::DidFailToCreateBackend(), imageBufferIdentifier);
-        auto result = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this));
-        MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffer");
+        bool isNewEntry = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this)).isNewEntry;
+        MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffer");
         return;
     }
 
@@ -377,8 +365,8 @@ void RemoteRenderingBackend::takeTransferredBuffer(const ImageBufferTransferHand
     creationContext.surfacePool = nullptr;
 #endif
     imageBuffer->transferToNewContext(creationContext);
-    auto result = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffer");
+    bool isNewEntry = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffer");
 }
 
 void RemoteRenderingBackend::createSnapshot(RemoteSnapshotIdentifier snapshotIdentifier, FrameIdentifier rootFrameIdentifier, const FloatSize& size, CompletionHandler<void()>&& completionHandler)
@@ -392,8 +380,8 @@ void RemoteRenderingBackend::createSnapshotRecorder(RemoteSnapshotRecorderIdenti
 {
     assertIsCurrent(workQueue());
     Ref snapshot = GPUProcess::singleton().snapshotForRecorder(snapshotIdentifier);
-    auto result = m_remoteSnapshotRecorders.add(identifier, RemoteSnapshotRecorder::create(identifier, snapshot, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Recorder already created");
+    bool isNewEntry = m_remoteSnapshotRecorders.add(identifier, RemoteSnapshotRecorder::create(identifier, snapshot, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Recorder already created");
 }
 
 void RemoteRenderingBackend::sinkSnapshotRecorderIntoSnapshotFrame(RemoteSnapshotRecorderIdentifier identifier, FrameIdentifier frameIdentifier, CompletionHandler<void(bool)>&& completionHandler)
@@ -528,17 +516,15 @@ void RemoteRenderingBackend::createImageBufferWithBackingStore(const FloatSize& 
         RELEASE_ASSERT(imageBuffer);
         streamConnection().send(Messages::RemoteImageBufferProxy::DidFailToCreateBackend(), identifier);
     }
-    bool isGPUPaintedTile = renderingMode == RenderingMode::Accelerated && purpose == RenderingPurpose::DOM;
-    auto result = m_remoteImageBuffers.add(identifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), identifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffers");
+    Ref remoteImageBuffer = RemoteImageBuffer::create(imageBuffer.releaseNonNull(), identifier, contextIdentifier, *this);
+    bool isNewEntry = m_remoteImageBuffers.add(identifier, Ref { remoteImageBuffer }).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffers");
 #if USE(GRAPHICS_LAYER_WC) && USE(SKIA)
-    if (isGPUPaintedTile) {
-        if (!result.iterator->value->isAcceleratedForTrace())
+    if (renderingMode == RenderingMode::Accelerated && purpose == RenderingPurpose::DOM) {
+        if (!remoteImageBuffer->isAcceleratedForTrace())
             MEDIA_TRACE("DOM tile %.0fx%.0f: asked for GPU, got CPU", logicalSize.width(), logicalSize.height());
-        result.iterator->value->setPublishesTileForWCScene();
+        remoteImageBuffer->setPublishesTileForWCScene();
     }
-#else
-    UNUSED_VARIABLE(isGPUPaintedTile);
 #endif
 }
 
@@ -574,8 +560,8 @@ RefPtr<NativeImage> RemoteRenderingBackend::createPlaceholderNativeImage()
 void RemoteRenderingBackend::createImageBufferSet(ImageBufferSetIdentifier identifier, RemoteGraphicsContextIdentifier contextIdentifier)
 {
     assertIsCurrent(workQueue());
-    auto result = m_remoteImageBufferSets.add(identifier, RemoteImageBufferSet::create(identifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBufferSet");
+    bool isNewEntry = m_remoteImageBufferSets.add(identifier, RemoteImageBufferSet::create(identifier, contextIdentifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBufferSet");
 }
 
 void RemoteRenderingBackend::releaseImageBufferSet(ImageBufferSetIdentifier identifier)
@@ -584,6 +570,31 @@ void RemoteRenderingBackend::releaseImageBufferSet(ImageBufferSetIdentifier iden
     bool success = m_remoteImageBufferSets.take(identifier).get();
     MESSAGE_CHECK(success, "Missing ImageBufferSet");
 }
+
+#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL) && HAVE(IOSURFACE)
+void RemoteRenderingBackend::frontBufferForExternalRead(ImageBufferSetIdentifier identifier, WTF::UUID externalReadToken, std::optional<uint64_t> alreadyMappedBuffer, CompletionHandler<void(std::optional<MachSendRight>&&, uint64_t, bool)>&& completionHandler)
+{
+    ASSERT(RunLoop::isMain());
+    CompletionHandlerWithFinalizer<void(std::optional<MachSendRight>&&, uint64_t, bool)> guardedHandler(
+        [completionHandler = WTF::move(completionHandler)](std::optional<MachSendRight>&& sendRight, uint64_t bufferIdentifier, bool isBusy) mutable {
+            ensureOnMainRunLoop([completionHandler = WTF::move(completionHandler), sendRight = WTF::move(sendRight), bufferIdentifier, isBusy] mutable {
+                completionHandler(WTF::move(sendRight), bufferIdentifier, isBusy);
+            });
+        },
+        [](auto& function) {
+            function(std::nullopt, 0, false);
+        },
+        CompletionHandlerCallThread::AnyThread
+    );
+
+    dispatch([protectedThis = Ref { *this }, identifier, externalReadToken, alreadyMappedBuffer, guardedHandler = WTF::move(guardedHandler)] mutable {
+        assertIsCurrent(protectedThis->workQueue());
+        RefPtr bufferSet = protectedThis->imageBufferSet(identifier);
+        auto result = bufferSet ? bufferSet->frontBufferSendRightForExternalRead(externalReadToken, alreadyMappedBuffer) : RemoteImageBufferSet::ExternalReadSendRight { };
+        guardedHandler(WTF::move(result.sendRight), result.bufferIdentifier, result.isBusy);
+    });
+}
+#endif
 
 void RemoteRenderingBackend::destroyGetPixelBufferSharedMemory()
 {
@@ -777,8 +788,8 @@ void RemoteRenderingBackend::releaseFilter(RenderingResourceIdentifier identifie
 void RemoteRenderingBackend::createDisplayListRecorder(RemoteDisplayListRecorderIdentifier identifier)
 {
     assertIsCurrent(workQueue());
-    auto result = m_remoteDisplayListRecorders.add(identifier, RemoteDisplayListRecorder::create(identifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Recorder already created");
+    bool isNewEntry = m_remoteDisplayListRecorders.add(identifier, RemoteDisplayListRecorder::create(identifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Recorder already created");
 }
 
 void RemoteRenderingBackend::sinkDisplayListRecorderIntoDisplayList(RemoteDisplayListRecorderIdentifier identifier, RemoteDisplayListIdentifier displayListIdentifier)
@@ -903,79 +914,37 @@ void RemoteRenderingBackend::finalizeRenderingUpdate(RenderingUpdateID rendering
 
 void RemoteRenderingBackend::createBarcodeDetector(ShapeDetectionIdentifier identifier, const WebCore::ShapeDetection::BarcodeDetectorOptions& barcodeDetectorOptions)
 {
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-    auto inner = WebCore::ShapeDetection::BarcodeDetectorImpl::create(barcodeDetectorOptions);
-    auto remoteBarcodeDetector = RemoteBarcodeDetector::create(WTF::move(inner), *this, identifier);
-    m_shapeDetectionObjectHeap->addObject(identifier, remoteBarcodeDetector);
-    m_streamConnection->startReceivingMessages(remoteBarcodeDetector, Messages::RemoteBarcodeDetector::messageReceiverName(), identifier.toUInt64());
-#else
-    UNUSED_PARAM(identifier);
-    UNUSED_PARAM(barcodeDetectorOptions);
-#endif
+    ShapeDetection::createBarcodeDetector(*this, identifier, barcodeDetectorOptions);
 }
 
 void RemoteRenderingBackend::releaseBarcodeDetector(ShapeDetectionIdentifier identifier)
 {
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-    m_streamConnection->stopReceivingMessages(Messages::RemoteBarcodeDetector::messageReceiverName(), identifier.toUInt64());
-    m_shapeDetectionObjectHeap->removeObject(identifier);
-#else
-    UNUSED_PARAM(identifier);
-#endif
+    ShapeDetection::releaseBarcodeDetector(*this, identifier);
 }
 
 void RemoteRenderingBackend::supportedBarcodeDetectorBarcodeFormats(CompletionHandler<void(Vector<WebCore::ShapeDetection::BarcodeFormat>&&)>&& completionHandler)
 {
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-    WebCore::ShapeDetection::BarcodeDetectorImpl::getSupportedFormats(WTF::move(completionHandler));
-#else
-    completionHandler({ });
-#endif
+    ShapeDetection::supportedBarcodeFormats(WTF::move(completionHandler));
 }
 
 void RemoteRenderingBackend::createFaceDetector(ShapeDetectionIdentifier identifier, const WebCore::ShapeDetection::FaceDetectorOptions& faceDetectorOptions)
 {
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-    auto inner = WebCore::ShapeDetection::FaceDetectorImpl::create(faceDetectorOptions);
-    auto remoteFaceDetector = RemoteFaceDetector::create(WTF::move(inner), *this, identifier);
-    m_shapeDetectionObjectHeap->addObject(identifier, remoteFaceDetector);
-    m_streamConnection->startReceivingMessages(remoteFaceDetector, Messages::RemoteFaceDetector::messageReceiverName(), identifier.toUInt64());
-#else
-    UNUSED_PARAM(identifier);
-    UNUSED_PARAM(faceDetectorOptions);
-#endif
+    ShapeDetection::createFaceDetector(*this, identifier, faceDetectorOptions);
 }
 
 void RemoteRenderingBackend::releaseFaceDetector(ShapeDetectionIdentifier identifier)
 {
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-    m_streamConnection->stopReceivingMessages(Messages::RemoteFaceDetector::messageReceiverName(), identifier.toUInt64());
-    m_shapeDetectionObjectHeap->removeObject(identifier);
-#else
-    UNUSED_PARAM(identifier);
-#endif
+    ShapeDetection::releaseFaceDetector(*this, identifier);
 }
 
 void RemoteRenderingBackend::createTextDetector(ShapeDetectionIdentifier identifier)
 {
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-    auto inner = WebCore::ShapeDetection::TextDetectorImpl::create();
-    auto remoteTextDetector = RemoteTextDetector::create(WTF::move(inner), *this, identifier);
-    m_shapeDetectionObjectHeap->addObject(identifier, remoteTextDetector);
-    m_streamConnection->startReceivingMessages(remoteTextDetector, Messages::RemoteTextDetector::messageReceiverName(), identifier.toUInt64());
-#else
-    UNUSED_PARAM(identifier);
-#endif
+    ShapeDetection::createTextDetector(*this, identifier);
 }
 
 void RemoteRenderingBackend::releaseTextDetector(ShapeDetectionIdentifier identifier)
 {
-#if HAVE(SHAPE_DETECTION_API_IMPLEMENTATION)
-    m_streamConnection->stopReceivingMessages(Messages::RemoteTextDetector::messageReceiverName(), identifier.toUInt64());
-    m_shapeDetectionObjectHeap->removeObject(identifier);
-#else
-    UNUSED_PARAM(identifier);
-#endif
+    ShapeDetection::releaseTextDetector(*this, identifier);
 }
 
 RefPtr<RemoteImageBufferSet> RemoteRenderingBackend::imageBufferSet(ImageBufferSetIdentifier identifier)

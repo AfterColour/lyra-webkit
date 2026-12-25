@@ -69,7 +69,7 @@ bool FrameDebuggerAgent::enabled() const
 
 CommandResultOf<Ref<Inspector::Protocol::Runtime::RemoteObject>, std::optional<bool> /* wasThrown */, std::optional<int> /* savedResultIndex */> FrameDebuggerAgent::evaluateOnCallFrame(const Inspector::Protocol::Debugger::CallFrameId& callFrameId, const String& expression, const String& objectGroup, std::optional<bool>&& includeCommandLineAPI, std::optional<bool>&& doNotPauseOnExceptionsAndMuteConsole, std::optional<bool>&& returnByValue, std::optional<bool>&& generatePreview, std::optional<bool>&& saveResult, std::optional<bool>&& emulateUserGesture)
 {
-    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(callFrameId);
+    auto injectedScript = injectedScriptManager().injectedScriptForObjectId(callFrameId.impl());
     if (injectedScript.hasNoValue())
         return makeUnexpected("Missing injected script for given callFrameId"_s);
 
@@ -103,7 +103,7 @@ String FrameDebuggerAgent::sourceMapURLForScript(const JSC::Debugger::Script& sc
     if (script.url.isEmpty())
         return InspectorDebuggerAgent::sourceMapURLForScript(script);
 
-    RefPtr resource = ResourceUtilities::cachedResource(protect(m_inspectedFrame).ptr(), URL({ }, script.url));
+    RefPtr resource = ResourceUtilities::cachedResource(protect(m_inspectedFrame).ptr(), URL({ }, script.url.impl()));
     if (!resource)
         return InspectorDebuggerAgent::sourceMapURLForScript(script);
 

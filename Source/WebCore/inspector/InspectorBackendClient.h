@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <WebCore/FloatQuad.h>
 #include <WebCore/FrameIdentifier.h>
 #include <optional>
 #include <wtf/CompletionHandler.h>
@@ -69,6 +70,8 @@ public:
     virtual void highlightFrame(LocalFrame&) { highlight(); }
     virtual void hideHighlightForFrame(LocalFrame&) { hideHighlight(); }
 
+    virtual void setFrameHighlightsNeedDisplay() { }
+
     virtual void showInspectorIndication() { }
     virtual void hideInspectorIndication() { }
 
@@ -97,12 +100,18 @@ public:
     virtual void frameDebuggerDidContinue(FrameIdentifier) { }
     virtual void debuggerDidPause() { }
     virtual unsigned paintRectCount() const { return 0; }
+    virtual Vector<FloatQuad> highlightQuadsForLocalRootForTesting(LocalFrame&) const { return { }; }
     virtual void didSetSearchingForNode(bool) { }
     virtual void elementSelectionChanged(bool) { }
     virtual void timelineRecordingChanged(bool) { }
     // Takes a Timeline screenshot that includes frames in other processes, and sends the record to
     // the frontend on behalf of the page. The completion handler runs once the screenshot is done.
     virtual void takeTimelineScreenshot(const IntRect&, double /* timestamp */, CompletionHandler<void()>&& completionHandler) { completionHandler(); }
+    // Takes a console.screenshot() image that includes frames in other processes: of the rect, in the main frame's document
+    // coordinates, or of the main frame's viewport without one. The image goes to the frontend on behalf of the frame, under
+    // the identifier of the console message. The returned scope discards the image.
+    virtual bool canTakeConsoleScreenshot() const { return false; }
+    virtual CompletionHandlerCallingScope takeConsoleScreenshot(FrameIdentifier, const String& /* identifier */, const std::optional<IntRect>&) { return { }; }
 
     using DeveloperPreference = InspectorBackendClientDeveloperPreference;
     virtual void setDeveloperPreferenceOverride(DeveloperPreference, std::optional<bool>) { }

@@ -57,7 +57,6 @@
 #include "EXTTextureMirrorClampToEdge.h"
 #include "EXTTextureNorm16.h"
 #include "EXTsRGB.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FrameLoader.h"
 #include "GraphicsContext.h"
@@ -102,6 +101,7 @@
 #include "RenderBox.h"
 #include "Settings.h"
 #include "ScriptExecutionContextInlines.h"
+#include "TaskSource.h"
 #include "WebCodecsVideoFrame.h"
 #include "WebCoreOpaqueRootInlines.h"
 #include "WebGL2RenderingContext.h"
@@ -822,6 +822,12 @@ static RefPtr<ImageBuffer> createImageBufferForWebGLContextReads(IntSize size, S
     return ImageBuffer::create(size, RenderingMode::Accelerated, RenderingPurpose::Canvas, 1, ColorSpace::SRGB(), PixelFormat::BGRA8, scriptExecutionContext.graphicsClient());
 }
 
+static void fillLostContextContents(ImageBuffer& buffer, const WebGLContextAttributes& attributes)
+{
+    if (!attributes.alpha)
+        buffer.context().fillRect({ { }, buffer.logicalSize() }, Color::black);
+}
+
 void WebGLRenderingContextBase::ReadSurfaceBuffer::clear()
 {
     image = nullptr;
@@ -858,9 +864,12 @@ RefPtr<NativeImage> WebGLRenderingContextBase::surfaceBufferToNativeImage(Surfac
         }
         readBuffer.image = protect(graphicsContextGL())->copyNativeImage(toGCGLSurfaceBuffer(sourceBuffer));
     }
-    // A lost context or a failed read is transparent black.
-    if (!readBuffer.image)
-        readBuffer.image = ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8));
+    if (!readBuffer.image) {
+        RefPtr buffer = ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+        if (buffer)
+            fillLostContextContents(*buffer, m_attributes);
+        readBuffer.image = ImageBuffer::sinkIntoNativeImage(WTF::move(buffer));
+    }
     if (readBuffer.image)
         updateMemoryCost();
     return readBuffer.image;
@@ -884,9 +893,10 @@ RefPtr<ImageBuffer> WebGLRenderingContextBase::surfaceBufferToImageBuffer(Surfac
     RefPtr buffer = readBuffer.buffer;
     if (!buffer)
         return nullptr;
-    // A lost context or a failed read is a transparent black buffer.
-    if (!image)
+    if (!image) {
+        fillLostContextContents(*buffer, m_attributes);
         return buffer;
+    }
     // FIXME: Remote ImageBuffers do not flush the buffers that are drawn to a buffer.
     // Avoid leaking the WebGL content in the cases where a WebGL canvas element is drawn to a Context2D
     // canvas element repeatedly.
@@ -912,6 +922,11 @@ RefPtr<ByteArrayPixelBuffer> WebGLRenderingContextBase::drawingBufferToPixelBuff
     // without touching the destination, and a partial read leaves the rest of it untouched.
     // This function will be replaced with NativeImage read in the future.
     pixelBuffer->zeroFill();
+    if (!m_attributes.alpha) {
+        auto bytes = pixelBuffer->bytes();
+        for (size_t alphaIndex = 3; alphaIndex < bytes.size(); alphaIndex += 4)
+            bytes[alphaIndex] = 255;
+    }
     clearIfComposited(CallerTypeOther);
     m_defaultFramebuffer->resolveColorIntoResult();
 
@@ -978,6 +993,8 @@ RefPtr<ImageBuffer> WebGLRenderingContextBase::transferToImageBuffer()
     RefPtr image = protect(graphicsContextGL())->copyNativeImage(GraphicsContextGL::SurfaceBuffer::DisplayBuffer);
     if (image)
         GraphicsContextGL::paintToCanvas(*image, buffer->backendSize(), buffer->context());
+    else
+        fillLostContextContents(*buffer, m_attributes);
     // Any draw or read sees cleared drawing buffer.
     m_defaultFramebuffer->markAllBuffersDirty();
     // Next transfer uses the cleared drawing buffer.
@@ -1042,6 +1059,11 @@ int WebGLRenderingContextBase::drawingBufferHeight() const
 
 void WebGLRenderingContextBase::setDrawingBufferColorSpace(PredefinedColorSpace colorSpace)
 {
+    // WebGL does not support the Rec. 2100 color spaces, and ignores them, as the setter of an attribute of
+    // enumeration type ignores a value which does not exist.
+    if (isRec2100ColorSpace(colorSpace))
+        return;
+
     if (m_drawingBufferColorSpace == colorSpace)
         return;
 
@@ -3753,7 +3775,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
         return { };
     }
 
-    RefPtr internalFrame = source.internalFrameForRendering(*protect(scriptExecutionContext()));
+    RefPtr internalFrame = source.internalFrame();
 
     // The texture has the size of the frame once rotated.
     auto frameSize = internalFrame->rotatedSize();
@@ -3781,8 +3803,9 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
 }
 #endif
 
-void WebGLRenderingContextBase::texImageArrayBufferViewHelper(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLsizei width, GCGLsizei height, GCGLsizei depth, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, RefPtr<ArrayBufferView>&& pixels, NullDisposition nullDisposition, uint64_t srcOffset)
+void WebGLRenderingContextBase::texImageArrayBufferViewHelper(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLsizei width, GCGLsizei height, GCGLsizei depth, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, RefPtr<ArrayBufferView>&& pixelsMoveIn, NullDisposition nullDisposition, uint64_t srcOffset)
 {
+    const RefPtr pixels = WTF::move(pixelsMoveIn);
     if (isContextLost())
         return;
 
@@ -4166,7 +4189,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
         auto scale = dstSize / normalizedSrcRect.size();
         context.translate(-toFloatSize(normalizedSrcRect.location()) * scale);
         context.scale(scale);
-        context.drawDisplayList(snapshot.displayList);
+        context.drawDisplayList(protect(snapshot.displayList));
     }
 
     RefPtr image = buffer->createNativeImageReference();
@@ -4186,21 +4209,27 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSubImage2D(GCGLenum targe
         return { };
 
     if (!source) {
-        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "source is null"_s);
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "source is null."_s);
         return { };
     }
 
     return WTF::switchOn(*source,
         [&](Ref<Element>& element) -> ExceptionOr<void> {
-            if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase())) {
-                if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
-                    return texElementSnapshot2D(target, level, xoffset, yoffset, *snapshot, config);
+            RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+            if (!canvasElement) {
+                synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "canvas is disconnected."_s);
+                return { };
             }
-            synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "element is not a direct child of the drawable canvas"_s);
+            if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
+                return texElementSnapshot2D(target, level, xoffset, yoffset, *snapshot, config);
+            synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "element is not canvas drawable."_s);
             return { };
         },
         [&](Ref<CanvasElementImage>& elementImage) -> ExceptionOr<void> {
-            return texElementSnapshot2D(target, level, xoffset, yoffset, elementImage->snapshot(), config);
+            if (auto snapshot = elementImage->snapshot())
+                return texElementSnapshot2D(target, level, xoffset, yoffset, *snapshot, config);
+            synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "elementImage is closed."_s);
+            return { };
         }
     );
 }
@@ -5170,7 +5199,7 @@ bool WebGLRenderingContextBase::commitToPlaceholder(PlaceholderRenderingContextS
     if (!buffer || buffer->type() != CoordinatedPlatformLayerBuffer::Type::DMABuf)
         return false;
     Ref canvas = canvasBase();
-    return source.setPlaceholderDisplayBuffer(WTF::move(buffer), clampedCanvasSize(), canvas->originClean(), isOpaque(), std::nullopt);
+    return source.setPlaceholderDisplayBuffer(buffer.releaseNonNull(), clampedCanvasSize(), canvas->originClean(), isOpaque(), std::nullopt);
 }
 #endif
 
@@ -5419,15 +5448,15 @@ void WebGLRenderingContextBase::printToConsole(MessageLevel level, String&& mess
     // Error messages can occur during function calls, so show stack traces for them.
     if (level == MessageLevel::Error) {
         Ref<Inspector::ScriptCallStack> stackTrace = Inspector::createScriptCallStack(JSExecState::currentState());
-        consoleMessage = makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, level, WTF::move(message), WTF::move(stackTrace));
+        consoleMessage = makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, level, message.releaseImpl(), WTF::move(stackTrace));
     } else
-        consoleMessage = makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, level, WTF::move(message));
+        consoleMessage = makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, level, message.releaseImpl());
 
     scriptExecutionContext->addConsoleMessage(WTF::move(consoleMessage));
 
     --m_numGLErrorsToConsoleAllowed;
     if (!m_numGLErrorsToConsoleAllowed)
-        scriptExecutionContext->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, MessageLevel::Warning, "WebGL: too many errors, no more errors will be reported to the console for this context."_s));
+        scriptExecutionContext->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, MessageLevel::Warning, "WebGL: too many errors, no more errors will be reported to the console for this context."_si));
 }
 
 bool WebGLRenderingContextBase::validateFramebufferTarget(GCGLenum target)
@@ -5617,13 +5646,19 @@ ExceptionOr<bool> WebGLRenderingContextBase::validateHTMLCanvasElement(HTMLCanva
 }
 
 #if ENABLE(VIDEO)
+bool WebGLRenderingContextBase::isProjectionRendererUpload(const HTMLVideoElement& video) const
+{
+    RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    return canvasElement && canvasElement->isInUserAgentShadowTree() && canvasElement->shadowHost() == &video && video.isSpatialVideoRendererActive();
+}
+
 ExceptionOr<bool> WebGLRenderingContextBase::validateHTMLVideoElement(ASCIILiteral functionName, HTMLVideoElement& video)
 {
     if (!video.videoWidth() || !video.videoHeight()) {
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, functionName, "no video"_s);
         return false;
     }
-    if (taintsOrigin(&video))
+    if (taintsOrigin(&video) && !isProjectionRendererUpload(video))
         return Exception { ExceptionCode::SecurityError };
     return true;
 }
@@ -5738,7 +5773,7 @@ void WebGLRenderingContextBase::maybeRestoreContextSoon(Seconds timeout)
     if (!scriptExecutionContext)
         return;
 
-    m_restoreTimer = protect(scriptExecutionContext->eventLoop())->scheduleTask(timeout, TaskSource::WebGL, [weakThis = WeakPtr { *this }] {
+    m_restoreTimer = scriptExecutionContext->scheduleTask(timeout, TaskSource::WebGL, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis.get()) {
             protectedThis->m_restoreTimer = nullptr;
             protectedThis->maybeRestoreContext();
@@ -6105,12 +6140,12 @@ void WebGLRenderingContextBase::addDebugMessage(GCGLenum type, GCGLenum id, GCGL
     } else
         formattedMessage = makeString("WebGL debug message: type:"_s, debugMessageTypeToString(type), ", id:"_s, id, " severity: "_s, debugMessageSeverityToString(severity), ": "_s, message);
 
-    auto consoleMessage = makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, level, WTF::move(formattedMessage));
+    auto consoleMessage = makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, level, formattedMessage.releaseImpl());
     scriptExecutionContext->addConsoleMessage(WTF::move(consoleMessage));
 
     --m_numGLErrorsToConsoleAllowed;
     if (!m_numGLErrorsToConsoleAllowed)
-        scriptExecutionContext->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, MessageLevel::Warning, "WebGL: too many errors, no more errors will be reported to the console for this context."_s));
+        scriptExecutionContext->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, MessageLevel::Warning, "WebGL: too many errors, no more errors will be reported to the console for this context."_si));
 }
 
 void WebGLRenderingContextBase::didChangeMemoryCost()

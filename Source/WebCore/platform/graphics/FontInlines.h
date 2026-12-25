@@ -30,6 +30,7 @@
 #pragma once
 
 #include <WebCore/Font.h>
+#include <wtf/Borrow.h>
 
 #if ENABLE(OPENTYPE_VERTICAL)
 #include "OpenTypeVerticalData.h"
@@ -56,7 +57,6 @@ ALWAYS_INLINE FloatRect Font::boundsForGlyph(Glyph glyph) const
     return bounds;
 }
 
-#if USE(CORE_TEXT) || USE(SKIA)
 ALWAYS_INLINE Vector<FloatRect, Font::inlineGlyphRunCapacity> Font::boundsForGlyphs(std::span<const Glyph> glyphs) const
 {
     const auto glyphCount = glyphs.size();
@@ -96,7 +96,7 @@ ALWAYS_INLINE Vector<FloatRect, Font::inlineGlyphRunCapacity> Font::boundsForGly
     auto measuredBounds = platformBoundsForGlyphs(glyphsNeedingMeasurement);
 
     size_t index = 0;
-    for (auto& bounds : measuredBounds) {
+    for (auto& bounds : borrow(measuredBounds)) {
         const auto measuredGlyph = glyphsNeedingMeasurement[index];
         const auto measuredGlyphPosition = positionsNeedingMeasurement[index];
 
@@ -106,7 +106,6 @@ ALWAYS_INLINE Vector<FloatRect, Font::inlineGlyphRunCapacity> Font::boundsForGly
     }
     return glyphBounds;
 }
-#endif
 
 ALWAYS_INLINE float Font::widthForGlyph(Glyph glyph) const
 {

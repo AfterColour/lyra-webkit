@@ -86,7 +86,7 @@ uint64_t RemoteGStreamerCaptureManager::startCapture(const GStreamerRemoteCaptur
         identifier = ++m_lastIdentifier;
         m_sessions.add(identifier, WTF::move(session));
     }
-    ensureOnMainRunLoop([this, protectedThis = Ref { *this }, identifier, target = crossThreadCopy(target)] {
+    ensureOnMainRunLoop([this, protectedThis = Ref { *this }, identifier, target] {
         ensureConnection()->send(Messages::RemoteGStreamerCaptureManagerProxy::StartCapture(identifier, target), 0);
     });
     return identifier;

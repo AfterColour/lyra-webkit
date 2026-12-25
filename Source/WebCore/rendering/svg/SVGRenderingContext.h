@@ -28,6 +28,7 @@
 #include "ImageBuffer.h"
 #include "LegacyRenderSVGResourceFilter.h"
 #include "PaintInfo.h"
+#include <wtf/WeakPtr.h>
 
 namespace WebCore {
 
@@ -67,15 +68,10 @@ public:
     bool pathClippingIsEntirelyWithinRendererContents() const { return m_pathClippingIsEntirelyWithinRendererContents; }
 
     static void renderSubtreeToContext(GraphicsContext&, RenderElement&, const AffineTransform&);
-    static void clipToNativeImage(GraphicsContext&, const FloatRect& targetRect, const FloatSize& scale, RefPtr<NativeImage>&, bool safeToClear);
+    static void clipToNativeImage(GraphicsContext&, const IntRect& scaledRect, const FloatSize& scale, RefPtr<NativeImage>&, bool safeToClear);
 
     static float calculateScreenFontSizeScalingFactor(const RenderObject&);
     static AffineTransform calculateTransformationToOutermostCoordinateSystem(const RenderObject&);
-
-    static IntRect calculateImageBufferRect(const FloatRect& targetRect, const AffineTransform& absoluteTransform)
-    {
-        return enclosingIntRect(absoluteTransform.mapRect(targetRect));
-    }
 
     // Support for the buffered-rendering hint.
     bool bufferForeground(RefPtr<ImageBuffer>&);
@@ -98,7 +94,12 @@ private:
     CheckedPtr<RenderElement> m_renderer;
     PaintInfo* m_paintInfo { nullptr };
     GraphicsContext* m_savedContext  { nullptr };
-    CheckedPtr<LegacyRenderSVGResourceFilter> m_filter;
+    // Weak because the filter's renderer lives in a different document (e.g. an external SVG filter
+    // referenced by an <image>), which can be laid out and torn down by the nested layout that runs
+    // while this context is painting. postApplyResource() must be skipped if it has been destroyed.
+    SingleThreadWeakPtr<LegacyRenderSVGResourceFilter> m_filter;
+    // Keeps the filter's source image alive while m_paintInfo's context points into it.
+    RefPtr<ImageBuffer> m_filterSourceImage;
     LayoutRect m_savedPaintRect;
     int m_renderingFlags { 0 };
     // True with path-based clipping is known to contrain the clipped area to within the renderer; used to optimize away a context clip.

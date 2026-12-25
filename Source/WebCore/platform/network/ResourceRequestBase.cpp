@@ -35,6 +35,7 @@
 #include "ResourceResponse.h"
 #include "SecurityOrigin.h"
 #include "SecurityPolicy.h"
+#include <wtf/Borrow.h>
 #include <wtf/PointerComparison.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -64,14 +65,14 @@ ResourceRequest ResourceRequestBase::isolatedCopy() const
 
 void ResourceRequestBase::setAsIsolatedCopy(const ResourceRequest& other)
 {
-    setURL(other.url().isolatedCopy());
+    setURL(URL { other.url() });
     setCachePolicy(other.cachePolicy());
     setTimeoutInterval(other.timeoutInterval());
-    setFirstPartyForCookies(other.firstPartyForCookies().isolatedCopy());
-    setHTTPMethod(other.httpMethod().isolatedCopy());
+    setFirstPartyForCookies(other.firstPartyForCookies());
+    setHTTPMethod(other.httpMethod());
     setInternalPriority(other.internalPriority());
     setRequester(other.requester());
-    setInitiatorIdentifier(other.initiatorIdentifier().isolatedCopy());
+    setInitiatorIdentifier(other.initiatorIdentifier());
     setShouldBlockThirdPartyStorage(other.shouldBlockThirdPartyStorage());
 
     if (auto inspectorInitiatorNodeIdentifier = other.inspectorInitiatorNodeIdentifier())
@@ -82,17 +83,17 @@ void ResourceRequestBase::setAsIsolatedCopy(const ResourceRequest& other)
     setIsTopSite(other.isTopSite());
 
     updateResourceRequest();
-    m_requestData.m_httpHeaderFields = other.httpHeaderFields().isolatedCopy();
+    m_requestData.m_httpHeaderFields = other.httpHeaderFields();
 
     size_t encodingCount = other.m_requestData.m_responseContentDispositionEncodingFallbackArray.size();
     if (encodingCount > 0) {
-        String encoding1 = other.m_requestData.m_responseContentDispositionEncodingFallbackArray[0].isolatedCopy();
+        String encoding1 = other.m_requestData.m_responseContentDispositionEncodingFallbackArray[0];
         String encoding2;
         String encoding3;
         if (encodingCount > 1) {
-            encoding2 = other.m_requestData.m_responseContentDispositionEncodingFallbackArray[1].isolatedCopy();
+            encoding2 = copy(other.m_requestData.m_responseContentDispositionEncodingFallbackArray[1]);
             if (encodingCount > 2)
-                encoding3 = other.m_requestData.m_responseContentDispositionEncodingFallbackArray[2].isolatedCopy();
+                encoding3 = copy(other.m_requestData.m_responseContentDispositionEncodingFallbackArray[2]);
         }
         ASSERT(encodingCount <= 3);
         setResponseContentDispositionEncodingFallbackArray(encoding1, encoding2, encoding3);
@@ -171,7 +172,7 @@ ResourceRequest ResourceRequestBase::redirectedRequest(const ResourceResponse& r
     auto location = redirectResponse.httpHeaderField(HTTPHeaderName::Location);
 
     // https://fetch.spec.whatwg.org/#concept-response-location-url
-    auto url = location.isEmpty() ? URL { } : URL { redirectResponse.url(), location };
+    auto url = location.isEmpty() ? URL { } : URL { redirectResponse.url(), location.impl() };
     if (shouldSetHash == ShouldSetHash::Yes && url.fragmentIdentifier().isEmpty() && !redirectResponse.url().fragmentIdentifier().isEmpty())
         url.setFragmentIdentifier(redirectResponse.url().fragmentIdentifier());
 
@@ -463,7 +464,7 @@ void ResourceRequestBase::setHTTPReferrer(const String& httpReferrer)
     constexpr size_t maxLength = 4096;
     if (httpReferrer.length() > maxLength) {
         RELEASE_LOG(Loading, "Truncating HTTP referer");
-        String origin = URL(SecurityOrigin::create(URL { httpReferrer })->toString()).string();
+        String origin = URL((SecurityOrigin::create(URL { httpReferrer.impl() })->toString()).releaseImpl()).string();
         if (origin.length() <= maxLength)
             setHTTPHeaderField(HTTPHeaderName::Referer, origin);
     } else
@@ -475,7 +476,7 @@ void ResourceRequestBase::setExistingHTTPReferrerToOriginString()
     if (!hasHTTPReferrer())
         return;
 
-    setHTTPHeaderField(HTTPHeaderName::Referer, SecurityPolicy::referrerToOriginString(URL { httpReferrer() }));
+    setHTTPHeaderField(HTTPHeaderName::Referer, SecurityPolicy::referrerToOriginString(URL { httpReferrer().releaseImpl() }));
 }
     
 void ResourceRequestBase::clearHTTPReferrer()

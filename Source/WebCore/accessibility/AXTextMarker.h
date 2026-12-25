@@ -33,11 +33,11 @@
 #include <wtf/text/WTFString.h>
 
 #define TEXT_MARKER_ASSERT(assertion) \
-    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", makeUTF8CString(originToString(origin())))
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", originToString(origin()))
 #define TEXT_MARKER_ASSERT_SINGLE(assertion, marker) \
-    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", makeUTF8CString(originToString(marker.origin())))
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", originToString(marker.origin()))
 #define TEXT_MARKER_ASSERT_DOUBLE(assertion, marker1, marker2) \
-    ASSERT_WITH_MESSAGE(assertion, "Text marker origins: %s, %s", makeUTF8CString(originToString(marker1.origin())), makeUTF8CString(originToString(marker2.origin())))
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origins: %s, %s", originToString(marker1.origin()), originToString(marker2.origin()))
 
 namespace WebCore {
 
@@ -416,7 +416,7 @@ public:
     bool isCollapsed() const { return m_start.isEqual(m_end); }
     NODELETE bool isConfinedTo(std::optional<AXID>) const;
     bool isConfined() const;
-    String toString(IncludeListMarkerText = IncludeListMarkerText::Yes, IncludeImageAltText = IncludeImageAltText::No) const;
+    String toString(IncludeListMarkerText = IncludeListMarkerText::Yes, IncludeImageAltText = IncludeImageAltText::No, IncludeARIAHiddenText = IncludeARIAHiddenText::Yes) const;
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     // The length of what toString returns, computed without building the string. AX-thread only.
@@ -441,7 +441,7 @@ private:
     // length never has to build the string. Each piece is a StringView into storage that outlives
     // the |append| call.
     template<typename AppendFunction>
-    void forEachTextPiece(IncludeListMarkerText, IncludeImageAltText, NOESCAPE const AppendFunction&) const;
+    void forEachTextPiece(IncludeListMarkerText, IncludeImageAltText, IncludeARIAHiddenText, NOESCAPE const AppendFunction&) const;
 #endif // ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 
     AXTextMarker m_start;

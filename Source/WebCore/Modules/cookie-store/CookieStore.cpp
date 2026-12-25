@@ -129,7 +129,7 @@ void CookieStore::MainThreadBridge::get(CookieStoreGetOptions&& options, URL&& u
 {
     ASSERT(m_cookieStore);
 
-    auto getCookies = [protectedThis = Ref { *this }, options = crossThreadCopy(WTF::move(options)), url = crossThreadCopy(WTF::move(url)), completionHandler = WTF::move(completionHandler)](ScriptExecutionContext& context) mutable {
+    auto getCookies = [protectedThis = Ref { *this }, options = WTF::move(options), url = WTF::move(url), completionHandler = WTF::move(completionHandler)](ScriptExecutionContext& context) mutable {
         Ref document = downcast<Document>(context);
         WeakPtr page = document->page();
         if (!page) {
@@ -141,7 +141,7 @@ void CookieStore::MainThreadBridge::get(CookieStoreGetOptions&& options, URL&& u
 
         Ref cookieJar = page->cookieJar();
         auto resultHandler = [protectedThis = WTF::move(protectedThis), completionHandler = WTF::move(completionHandler)] (std::optional<Vector<Cookie>>&& cookies) mutable {
-            protectedThis->ensureOnContextThread([completionHandler = WTF::move(completionHandler), cookies = crossThreadCopy(WTF::move(cookies))](CookieStore& cookieStore) mutable {
+            protectedThis->ensureOnContextThread([completionHandler = WTF::move(completionHandler), cookies = WTF::move(cookies)](CookieStore& cookieStore) mutable {
                 if (!cookies)
                     completionHandler(cookieStore, Exception { ExceptionCode::TypeError });
                 else
@@ -159,7 +159,7 @@ void CookieStore::MainThreadBridge::set(Cookie&& cookie, URL&& url, Function<voi
 {
     ASSERT(m_cookieStore);
 
-    auto setCookie = [this, protectedThis = Ref { *this }, cookie = crossThreadCopy(WTF::move(cookie)), url = crossThreadCopy(WTF::move(url)), completionHandler = WTF::move(completionHandler)](ScriptExecutionContext& context) mutable {
+    auto setCookie = [this, protectedThis = Ref { *this }, cookie = WTF::move(cookie), url = WTF::move(url), completionHandler = WTF::move(completionHandler)](ScriptExecutionContext& context) mutable {
         Ref document = downcast<Document>(context);
         WeakPtr page = document->page();
         if (!page) {
@@ -239,8 +239,9 @@ void CookieStore::getAll(CookieStoreGetOptions&& options, Ref<DeferredPromise>&&
     getShared(GetType::GetAll, WTF::move(options), WTF::move(promise));
 }
 
-void CookieStore::getShared(GetType getType, CookieStoreGetOptions&& options, Ref<DeferredPromise>&& promise)
+void CookieStore::getShared(GetType getType, CookieStoreGetOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context) {
         promise->reject(ExceptionCode::SecurityError);
@@ -317,8 +318,9 @@ void CookieStore::set(String&& name, String&& value, Ref<DeferredPromise>&& prom
     set(CookieInit { WTF::move(name), WTF::move(value) }, WTF::move(promise));
 }
 
-void CookieStore::set(CookieInit&& options, Ref<DeferredPromise>&& promise)
+void CookieStore::set(CookieInit&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context) {
         promise->reject(ExceptionCode::SecurityError);
@@ -507,8 +509,9 @@ void CookieStore::remove(String&& name, Ref<DeferredPromise>&& promise)
     remove(CookieStoreDeleteOptions { WTF::move(name), { } }, WTF::move(promise));
 }
 
-void CookieStore::remove(CookieStoreDeleteOptions&& options, Ref<DeferredPromise>&& promise)
+void CookieStore::remove(CookieStoreDeleteOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context) {
         promise->reject(ExceptionCode::SecurityError);

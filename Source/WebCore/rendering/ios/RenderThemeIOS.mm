@@ -65,7 +65,7 @@
 #import "LocalCurrentTraitCollection.h"
 #import "LocalFrame.h"
 #import "LocalFrameView.h"
-#import "LocalizedDateCache.h"
+#import "LocalizedDateWidthCache.h"
 #import "NativeImage.h"
 #import "NodeRenderStyle.h"
 #import "PaintInfo.h"
@@ -73,7 +73,6 @@
 #import "PlatformLocale.h"
 #import "RenderAttachment.h"
 #import "RenderBoxInlines.h"
-#import "RenderButton.h"
 #import "RenderElementInlines.h"
 #import "RenderMenuList.h"
 #import "RenderMeter.h"
@@ -336,21 +335,15 @@ void RenderThemeIOS::paintTextFieldDecorations(const RenderBox& box, const Paint
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
 
-    auto shouldPaintFillAndInnerShadow = false;
-    RefPtr element = box.element();
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(*element)) {
-        if (input->isTextField() && !input->isSearchField())
-            shouldPaintFillAndInnerShadow = true;
-    } else if (is<HTMLTextAreaElement>(*element))
-        shouldPaintFillAndInnerShadow = true;
+    auto shouldPaintFillAndInnerShadow = box.layoutBox().formControlKind() == Layout::Box::FormControlKind::TextField || box.elementName() == ElementName::HTML_textarea;
 
     if (PAL::currentUserInterfaceIdiomIsVision() && shouldPaintFillAndInnerShadow) {
         auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(box.usedStyle(), LayoutRect(rect));
-        auto path = borderShape.pathForOuterShape(protect(box.document())->deviceScaleFactor());
+        auto path = borderShape.pathForOuterShape(box.documentState().deviceScaleFactor);
         context.setFillColor(Color::black.colorWithAlphaByte(10));
         context.drawPath(path);
         context.clipPath(path);
-        paintTextFieldInnerShadow(paintInfo,  borderShape.deprecatedPixelSnappedRoundedRect(protect(box.document())->deviceScaleFactor()));
+        paintTextFieldInnerShadow(paintInfo,  borderShape.deprecatedPixelSnappedRoundedRect(box.documentState().deviceScaleFactor));
     }
 }
 
@@ -507,25 +500,6 @@ static void adjustSelectListButtonStyle(Style::ComputedStyle& style)
     style.setTextAutosizingAdjustedLineHeight(Style::ComputedStyle::initialLineHeight());
 }
 
-class RenderThemeMeasureTextClient : public MeasureTextClient {
-    // Stack-only: holds a reference to a FontCascade that must outlive it.
-    WTF_FORBID_HEAP_ALLOCATION;
-public:
-    RenderThemeMeasureTextClient(const FontCascade& font, const Style::ComputedStyle& style)
-        : m_font(font)
-        , m_style(style)
-    {
-    }
-    float measureText(const String& string) const override
-    {
-        TextRun run = RenderBlock::constructTextRun(string, m_style);
-        return m_font.width(run);
-    }
-private:
-    const FontCascade& m_font;
-    const CheckedRef<const Style::ComputedStyle> m_style;
-};
-
 static void adjustInputElementButtonStyle(Style::ComputedStyle& style, const HTMLInputElement& inputElement)
 {
     // Always Enforce "padding: 0 0.5em".
@@ -548,9 +522,7 @@ static void adjustInputElementButtonStyle(Style::ComputedStyle& style, const HTM
 #endif
 
     // Enforce the width and set the box-sizing to content-box to not conflict with the padding.
-    FontCascade font { style.fontCascade() };
-
-    float maximumWidth = localizedDateCache().estimatedMaximumWidthForDateType(dateType, font, RenderThemeMeasureTextClient(font, style));
+    float maximumWidth = LocalizedDateWidthCache::singleton().estimatedMaximumWidthForDateType(dateType, style);
 
     ASSERT(maximumWidth >= 0);
 
@@ -594,11 +566,11 @@ void RenderThemeIOS::adjustMenuListButtonStyle(Style::ComputedStyle& style, cons
 void RenderThemeIOS::paintMenuListButtonDecorations(const RenderBox& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (box.settings().formControlRefreshEnabled())
+    if (box.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintMenuListButtonDecorations(box, paintInfo, rect);
 #endif
 
-    if (is<HTMLInputElement>(box.element()))
+    if (box.elementName() == ElementName::HTML_input)
         return;
 
     auto& context = paintInfo.context();
@@ -609,7 +581,7 @@ void RenderThemeIOS::paintMenuListButtonDecorations(const RenderBox& box, const 
     Path glyphPath;
     FloatSize glyphSize;
 
-    if (box.isRenderMenuList() && downcast<HTMLSelectElement>(box.element())->multiple()) {
+    if (CheckedPtr menuList = dynamicDowncast<RenderMenuList>(box); menuList && menuList->isMultiple()) {
         constexpr int length = 18;
         constexpr int count = 3;
         constexpr int padding = 12;
@@ -666,7 +638,7 @@ void RenderThemeIOS::paintMenuListButtonDecorations(const RenderBox& box, const 
     auto glyphBlockSize = isHorizontalWritingMode ? glyphSize.height() : glyphSize.width();
 
     auto zoom = style->usedZoomForLength();
-    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
 
     FloatPoint glyphOrigin;
     glyphOrigin.setY(logicalRect.center().y() - glyphBlockSize / 2.0f);
@@ -716,7 +688,7 @@ constexpr auto nativeControlBorderInlineSize = 1.0f;
 bool RenderThemeIOS::paintSliderTrack(const RenderElement& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (box.settings().formControlRefreshEnabled())
+    if (box.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintSliderTrack(box, paintInfo, rect);
 #endif
 
@@ -822,7 +794,7 @@ constexpr auto reducedMotionProgressAnimationMaxOpacity = 0.6f;
 bool RenderThemeIOS::paintProgressBar(const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintProgressBar(renderer, paintInfo, rect);
 #endif
 
@@ -1103,7 +1075,7 @@ bool RenderThemeIOS::shouldHaveSpinButton(const HTMLInputElement&) const
 bool RenderThemeIOS::supportsFocusRing(const RenderElement& renderer, const Style::ComputedStyle& style) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::supportsFocusRing(renderer, style);
 #else
     UNUSED_PARAM(renderer);
@@ -1522,7 +1494,7 @@ void RenderThemeIOS::paintCheckboxRadioInnerShadow(const PaintInfo& paintInfo, c
 bool RenderThemeIOS::paintCheckbox(const RenderElement& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (box.settings().formControlRefreshEnabled())
+    if (box.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintCheckbox(box, paintInfo, rect);
 #endif
 
@@ -1612,7 +1584,7 @@ bool RenderThemeIOS::paintCheckbox(const RenderElement& box, const PaintInfo& pa
 bool RenderThemeIOS::paintRadio(const RenderElement& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (box.settings().formControlRefreshEnabled())
+    if (box.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintRadio(box, paintInfo, rect);
 #endif
 
@@ -1674,7 +1646,7 @@ bool RenderThemeIOS::supportsMeter(StyleAppearance appearance) const
 bool RenderThemeIOS::paintMeter(const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintMeter(renderer, paintInfo, rect);
 #endif
 
@@ -1682,7 +1654,7 @@ bool RenderThemeIOS::paintMeter(const RenderElement& renderer, const PaintInfo& 
     if (!renderMeter)
         return true;
 
-    RefPtr element = renderMeter->meterElement();
+    auto& meterValues = renderMeter->values();
 
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
@@ -1702,7 +1674,7 @@ bool RenderThemeIOS::paintMeter(const RenderElement& renderer, const PaintInfo& 
     FloatRect fillRect(roundedFillRect.rect());
 
     auto fillRectInlineSize = isHorizontalWritingMode ? fillRect.width() : fillRect.height();
-    FloatSize gaugeRegionPosition(fillRectInlineSize * (element->valueRatio() - 1), 0);
+    FloatSize gaugeRegionPosition(fillRectInlineSize * (meterValues.valueRatio - 1), 0);
 
     if (!isHorizontalWritingMode)
         gaugeRegionPosition = gaugeRegionPosition.transposedSize();
@@ -1713,14 +1685,14 @@ bool RenderThemeIOS::paintMeter(const RenderElement& renderer, const PaintInfo& 
     fillRect.move(gaugeRegionPosition);
     roundedFillRect.setRect(fillRect);
 
-    switch (element->gaugeRegion()) {
-    case HTMLMeterElement::GaugeRegion::Optimum:
+    switch (meterValues.gaugeRegion) {
+    case MeterPart::GaugeRegion::Optimum:
         context.fillRoundedRect(roundedFillRect, systemColor(CSSValueID::AppleSystemGreen, styleColorOptions));
         break;
-    case HTMLMeterElement::GaugeRegion::Suboptimal:
+    case MeterPart::GaugeRegion::Suboptimal:
         context.fillRoundedRect(roundedFillRect, systemColor(CSSValueID::AppleSystemYellow, styleColorOptions));
         break;
-    case HTMLMeterElement::GaugeRegion::EvenLessGood:
+    case MeterPart::GaugeRegion::EvenLessGood:
         context.fillRoundedRect(roundedFillRect, systemColor(CSSValueID::AppleSystemRed, styleColorOptions));
         break;
     }
@@ -1731,7 +1703,7 @@ bool RenderThemeIOS::paintMeter(const RenderElement& renderer, const PaintInfo& 
 bool RenderThemeIOS::paintListButton(const RenderElement& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (box.settings().formControlRefreshEnabled())
+    if (box.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintListButton(box, paintInfo, rect);
 #endif
 
@@ -1783,16 +1755,13 @@ bool RenderThemeIOS::paintListButton(const RenderElement& box, const PaintInfo& 
 
 void RenderThemeIOS::paintSliderTicks(const RenderElement& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
-    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element());
-    if (!input || !input->isRangeControl())
+    CheckedPtr slider = dynamicDowncast<RenderSlider>(box);
+    if (!slider || !slider->values().hasDataList)
         return;
 
-    auto dataList = input->dataList();
-    if (!dataList)
-        return;
-
-    double min = input->minimum();
-    double max = input->maximum();
+    auto& values = slider->values();
+    double min = values.minimum;
+    double max = values.maximum;
     if (min >= max)
         return;
 
@@ -1817,30 +1786,28 @@ void RenderThemeIOS::paintSliderTicks(const RenderElement& box, const PaintInfo&
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
 
-    auto value = input->valueAsNumber();
-    auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
+    auto value = values.value;
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     bool isInlineFlipped = (!isHorizontal && box.writingMode().isHorizontal()) || box.writingMode().isInlineFlipped();
-    for (Ref optionElement : dataList->suggestions()) {
-        if (auto optionValue = input->listOptionValueAsDouble(optionElement)) {
-            auto tickFraction = (*optionValue - min) / (max - min);
-            auto tickRatio = isInlineFlipped ? 1.0 - tickFraction : tickFraction;
-            if (isHorizontal)
-                tickRect.setX(rect.x() + tickRatio * (rect.width() - tickRect.width()));
-            else
-                tickRect.setY(rect.y() + tickRatio * (rect.height() - tickRect.height()));
+    for (auto optionValue : values.dataListValues) {
+        auto tickFraction = (optionValue - min) / (max - min);
+        auto tickRatio = isInlineFlipped ? 1.0 - tickFraction : tickFraction;
+        if (isHorizontal)
+            tickRect.setX(rect.x() + tickRatio * (rect.width() - tickRect.width()));
+        else
+            tickRect.setY(rect.y() + tickRatio * (rect.height() - tickRect.height()));
 
-            FloatRoundedRect roundedTickRect(snapRectToDevicePixels(LayoutRect(tickRect), deviceScaleFactor), tickCornerRadii);
-            context.fillRoundedRect(roundedTickRect, (value >= *optionValue) ? controlTintColor(protect(box.style()), styleColorOptions) : systemColor(CSSValueID::AppleSystemOpaqueSeparator, styleColorOptions));
-        }
+        FloatRoundedRect roundedTickRect(snapRectToDevicePixels(LayoutRect(tickRect), deviceScaleFactor), tickCornerRadii);
+        context.fillRoundedRect(roundedTickRect, (value >= optionValue) ? controlTintColor(protect(box.style()), styleColorOptions) : systemColor(CSSValueID::AppleSystemOpaqueSeparator, styleColorOptions));
     }
 }
 
 void RenderThemeIOS::paintColorWellDecorations(const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled()) {
+    if (renderer.pageSettings().formControlRefreshEnabled) {
         RenderThemeCocoa::paintColorWellDecorations(renderer, paintInfo, rect);
         return;
     }
@@ -1901,7 +1868,7 @@ void RenderThemeIOS::adjustSearchFieldDecorationPartStyle(Style::ComputedStyle& 
 bool RenderThemeIOS::paintSearchFieldDecorationPart(const RenderElement& box, const PaintInfo& paintInfo, const FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (box.settings().formControlRefreshEnabled())
+    if (box.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::paintSearchFieldDecorationPart(box, paintInfo, rect);
 #endif
 

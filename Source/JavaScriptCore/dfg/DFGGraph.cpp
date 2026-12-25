@@ -104,7 +104,7 @@ Graph::Graph(VM& vm, Plan& plan)
         m_ionGraphFunction = JSON::Object::create();
         auto passes = JSON::Array::create();
         m_ionGraphPasses = passes.get();
-        m_ionGraphFunction->setString("name"_s, m_codeBlock->inferredNameWithHash());
+        m_ionGraphFunction->setString("name"_s, m_codeBlock->inferredNameWithHash().impl());
         m_ionGraphFunction->setString("tier"_s, m_plan.isFTL() ? "FTL"_s : "DFG"_s);
         m_ionGraphFunction->setBoolean("osr"_s, m_plan.mode() == JITCompilationMode::FTLForOSREntry);
         m_ionGraphFunction->setArray("passes"_s, WTF::move(passes));
@@ -260,6 +260,8 @@ void Graph::dump(PrintStream& out, const char* prefixStr, Node* node, DumpContex
         out.print(comma, node->arithMode());
     if (node->hasArithRoundingMode())
         out.print(comma, "Rounding:"_s, node->arithRoundingMode());
+    if (node->op() == ValueRep && node->valueRepBoxesIntegralDoubleAsInt32())
+        out.print(comma, "BoxesIntegralDoubleAsInt32"_s);
     if (node->hasScopeOffset())
         out.print(comma, node->scopeOffset());
     if (node->hasDirectArgumentsOffset())
@@ -477,7 +479,7 @@ bool Graph::terminalsAreValid()
 }
 
 NODELETE static BasicBlock* unboxLoopNode(const CPSCFG::Node& node) { return node.node(); }
-NODELETE static BasicBlock* unboxLoopNode(BasicBlock* block) { return block; }
+NODELETE static BasicBlock* unboxLoopNode(BasicBlock* block LIFETIME_BOUND) { return block; }
 
 void Graph::dumpBlockHeader(PrintStream& out, const char* prefixStr, BasicBlock* block, PhiNodeDumpMode phiNodeDumpMode, DumpContext* context)
 {
@@ -1589,6 +1591,17 @@ ObjectPropertyConditionSet Graph::tryEnsureAbsence(JSGlobalObject* globalObject,
     return result;
 }
 
+bool Graph::isPropertyAbsentFromNumbers(JSGlobalObject* globalObject, CacheableIdentifier identifier)
+{
+    // A number has no own properties, so a load on one misses exactly when it misses on a fresh Number wrapper.
+    if (parseIndex(*identifier.uid()))
+        return false;
+    Structure* numberObjectStructure = globalObject->numberObjectStructureConcurrently();
+    if (!numberObjectStructure)
+        return false;
+    return watchConditions(tryEnsureAbsence(globalObject, StructureSet(numberObjectStructure), identifier));
+}
+
 static RegExp* constantRegExpFor(Graph& graph, Node* node, JSGlobalObject*& globalObject)
 {
     if (RegExpObject* regExpObject = node->dynamicCastConstant<RegExpObject*>()) {
@@ -1656,6 +1669,15 @@ std::optional<unsigned> Graph::tryGetConstantRegExpTestMinimumSize(Node* node)
 
     watchpoints().addLazily(globalObject->regExpRecompiledWatchpointSet());
     return minimumSize;
+}
+
+RegExpTestFilter Graph::regExpTestFilter(Node* regExpObject)
+{
+    for (auto position : { FirstCharacterFilterPosition::AtStart, FirstCharacterFilterPosition::AtLastIndex }) {
+        if (auto* bitmap = tryGetConstantRegExpFirstCharacterBitmap(regExpObject, position))
+            return { bitmap, position, std::nullopt };
+    }
+    return { nullptr, FirstCharacterFilterPosition::AtStart, tryGetConstantRegExpTestMinimumSize(regExpObject) };
 }
 
 const WTF::BitSet<256>* Graph::regExpFirstCharacterBitmap(RegExp* regExp, FirstCharacterFilterPosition position)
@@ -2281,21 +2303,21 @@ void Graph::freeDFGIRAfterLowering()
     m_controlEquivalenceAnalysis = nullptr;
 }
 
-const BoyerMooreHorspoolTable<uint8_t>* Graph::tryAddStringSearchTable8(const String& string)
+const BoyerMooreHorspoolTable<uint8_t>* Graph::tryAddStringSearchTable8(StringImpl* string)
 {
     constexpr unsigned minPatternLength = 9;
-    if (string.length() > BoyerMooreHorspoolTable<uint8_t>::maxPatternLength)
+    if (length(string) > BoyerMooreHorspoolTable<uint8_t>::maxPatternLength)
         return nullptr;
-    if (string.length() < minPatternLength)
+    if (length(string) < minPatternLength)
         return nullptr;
     return m_stringSearchTable8.ensure(string, [&]() {
         return makeUnique<BoyerMooreHorspoolTable<uint8_t>>(string);
     }).iterator->value.get();
 }
 
-const ConcatKeyAtomStringCache* Graph::tryAddConcatKeyAtomStringCache(const String& s0, const String& s1, ConcatKeyAtomStringCache::Mode mode)
+const ConcatKeyAtomStringCache* Graph::tryAddConcatKeyAtomStringCache(StringImpl* s0, StringImpl* s1, ConcatKeyAtomStringCache::Mode mode)
 {
-    if ((s0.length() + s1.length()) > ConcatKeyAtomStringCache::maxStringLengthForCache)
+    if ((length(s0) + length(s1)) > ConcatKeyAtomStringCache::maxStringLengthForCache)
         return nullptr;
     m_concatKeyAtomStringCaches.append(makeUnique<ConcatKeyAtomStringCache>(m_codeBlock, mode));
     return m_concatKeyAtomStringCaches.last().get();
@@ -2341,7 +2363,7 @@ void Graph::appendIonGraphPass(const String& passName)
         return;
 
     auto pass = JSON::Object::create();
-    pass->setString("name"_s, makeString("DFG: "_s, passName));
+    pass->setString("name"_s, makeString("DFG: "_s, passName).releaseImpl());
     {
         auto ionGraph = JSON::Object::create();
         auto ionBlocks = JSON::Array::create();

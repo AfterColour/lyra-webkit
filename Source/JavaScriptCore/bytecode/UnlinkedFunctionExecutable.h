@@ -30,6 +30,7 @@
 #include <JavaScriptCore/ConstructorKind.h>
 #include <JavaScriptCore/ExecutableInfo.h>
 #include <JavaScriptCore/Identifier.h>
+#include <JavaScriptCore/Identifiers.h>
 #include <JavaScriptCore/ImplementationVisibility.h>
 #include <JavaScriptCore/InlineAttribute.h>
 #include <JavaScriptCore/Intrinsic.h>
@@ -48,6 +49,7 @@ class CachedFunctionExecutable;
 class Decoder;
 class FunctionExecutable;
 class FunctionMetadataNode;
+class JSGlobalObject;
 class ParserError;
 class ScriptExecutable;
 class SourceProvider;
@@ -84,12 +86,19 @@ public:
     ~UnlinkedFunctionExecutable();
 
     const Identifier& name() const;
-    const Identifier& ecmaName() const { return m_ecmaName; }
+    const Identifier& ecmaName() const LIFETIME_BOUND
+    {
+        if (m_isInferredName)
+            return Identifiers::nullIdentifier();
+        return m_ecmaOrInferredName;
+    }
     void setEcmaName(const Identifier& name)
     {
-        ASSERT(!m_hasName || name == m_ecmaName);
-        m_ecmaName = name;
+        ASSERT(!m_hasName || name == m_ecmaOrInferredName);
+        m_ecmaOrInferredName = name;
+        m_isInferredName = false;
     }
+    const Identifier& ecmaOrInferredName() const { return m_ecmaOrInferredName; }
     unsigned parameterCount() const { return m_parameterCount; }; // Excluding 'this'!
     SourceParseMode parseMode() const { return static_cast<SourceParseMode>(m_sourceParseMode); };
 
@@ -127,7 +136,7 @@ public:
         int overrideLineNumber, std::optional<int> functionConstructorParametersEndPosition);
 
     SourceCode linkedSourceCode(const SourceCode&) const;
-    JS_EXPORT_PRIVATE FunctionExecutable* link(VM&, ScriptExecutable* topLevelExecutable, const SourceCode& parentSource, std::optional<int> overrideLineNumber = std::nullopt, Intrinsic = NoIntrinsic, bool isInsideOrdinaryFunction = false);
+    JS_EXPORT_PRIVATE FunctionExecutable* link(VM&, ScriptExecutable* topLevelExecutable, const SourceCode& parentSource, JSGlobalObject*, std::optional<int> overrideLineNumber = std::nullopt, Intrinsic = NoIntrinsic, bool isInsideOrdinaryFunction = false);
 
     void clearCode(VM& vm)
     {
@@ -311,6 +320,7 @@ private:
     uint8_t m_inlineAttribute : 1;
     uint8_t m_evalContextType : 2;
     uint8_t m_hasName : 1;
+    uint8_t m_isInferredName : 1;
 
     union {
         WriteBarrier<UnlinkedFunctionCodeBlock> m_unlinkedCodeBlockForCall;
@@ -325,7 +335,7 @@ private:
         };
     };
 
-    Identifier m_ecmaName;
+    Identifier m_ecmaOrInferredName;
     const RefPtr<TDZEnvironmentLink> m_parentScopeTDZVariables;
 
     RareData& ensureRareData()

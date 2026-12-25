@@ -30,17 +30,72 @@
 namespace WebCore {
 
 class Element;
+class HTMLImageElement;
 class RenderElement;
+class HTMLSelectElement;
+class RenderImage;
+class RenderListBox;
+class RenderMenuList;
+class RenderMathMLFraction;
+class RenderMathMLMenclose;
+class RenderMathMLPadded;
+class RenderMathMLScripts;
+class RenderMathMLOperator;
+class RenderMathMLSpace;
+class RenderMathMLUnderOver;
+class RenderMeter;
 class RenderProgress;
 class RenderTableCell;
 class RenderTableCol;
+class RenderSlider;
+class RenderTextControl;
+class RenderTextControlMultiLine;
+class RenderTextControlInnerBlock;
+class RenderTextControlSingleLine;
+class RenderWidget;
+class ImageMap;
+struct ImageMapFocusRing;
 
 // Transfers element state that renderers depend on from the DOM to the render tree. Renderers don't read the DOM.
 class RenderTreeUpdater::ElementState {
 public:
     static void update(const Element&, RenderElement&);
+    // Returns whether the change needs a repaint.
+    static bool updateControl(const Element&, RenderElement&);
+    static void linkShadowPartRenderer(const Element&, RenderElement&);
+    static std::optional<ImageMapFocusRing> imageMapFocusRing(const HTMLImageElement&, const ImageMap*);
+    // An element, usually earlier in the tree, whose renderer state is built from the style of the given element.
+    static RefPtr<Element> elementWithRendererStateDependingOnStyle(const Element&);
+#if ASSERT_ENABLED
+    // Whether the list box state matches the <select>, unless an update is pending.
+    static bool listBoxSelectStateIsCurrent(const RenderListBox&);
+    static bool menuListSelectStateIsCurrent(const RenderMenuList&);
+    static bool hasCurrentShadowPartRenderers(const RenderTextControl&);
+    static bool hasCurrentShadowPartRenderers(const RenderSlider&);
+#endif
 
 private:
+    static bool updateControlStates(const Element&, RenderElement&);
+    static bool updateFormControlValues(const Element&, RenderElement&);
+    static void repaintControl(RenderElement&);
+    static void updateTextField(const Element&, RenderTextControlSingleLine&);
+    static void updateTextControlInnerText(const Element&, RenderTextControlInnerBlock&);
+    static void updateSlider(const Element&, RenderSlider&);
+    static void updateTextArea(const Element&, RenderTextControlMultiLine&);
+    static void updateListBox(const Element&, RenderListBox&);
+    static void updateMenuList(const Element&, RenderMenuList&);
+    static void updateWidget(RenderWidget&);
+#if ENABLE(MATHML)
+    static void updateMathMLOperator(RenderMathMLOperator&);
+    static void updateMathMLSpace(const Element&, RenderMathMLSpace&);
+    static void updateMathMLPadded(const Element&, RenderMathMLPadded&);
+    static void updateMathMLFraction(const Element&, RenderMathMLFraction&);
+    static void updateMathMLScripts(const Element&, RenderMathMLScripts&);
+    static void updateMathMLUnderOver(const Element&, RenderMathMLUnderOver&);
+    static void updateMathMLMenclose(const Element&, RenderMathMLMenclose&);
+#endif
+    static void updateImage(const Element&, RenderImage&);
+    static void updateMeter(const Element&, RenderMeter&);
     static void updateProgress(const Element&, RenderProgress&);
     static void updateTableCell(const Element&, RenderTableCell&);
     static void updateTableCol(const Element&, RenderTableCol&);

@@ -13,6 +13,7 @@
 #include "libANGLE/renderer/FramebufferImpl.h"
 #include "libANGLE/renderer/RenderTargetCache.h"
 #include "libANGLE/renderer/wgpu/RenderTargetWgpu.h"
+#include "libANGLE/renderer/wgpu/UtilsWgpu.h"
 #include "libANGLE/renderer/wgpu/wgpu_utils.h"
 
 namespace rx
@@ -67,6 +68,7 @@ class FramebufferWgpu : public FramebufferImpl
                        const gl::Rectangle &destArea,
                        GLbitfield mask,
                        GLenum filter) override;
+    angle::Result blitRanges(const gl::Context *context, const gl::BlitRanges &ranges) override;
 
     gl::FramebufferStatus checkStatus(const gl::Context *context) const override;
 
@@ -80,6 +82,11 @@ class FramebufferWgpu : public FramebufferImpl
                                     GLfloat *xy) const override;
 
     RenderTargetWgpu *getReadPixelsRenderTarget() const;
+    // Replaces the read render target `renderTarget`, whose staged updates are recorded, with the
+    // render target that a read reads: the color buffer that the multisampled color buffer of a
+    // default framebuffer is resolved into, after the resolve, else `renderTarget` itself.
+    angle::Result getResolvedReadRenderTarget(ContextWgpu *contextWgpu,
+                                              RenderTargetWgpu **renderTarget);
 
     angle::Result flushOneColorAttachmentUpdate(const gl::Context *context, uint32_t colorIndexGL);
 
@@ -106,12 +113,22 @@ class FramebufferWgpu : public FramebufferImpl
         return mCurrentDepthStencilFormat;
     }
 
+    // The color attachments whose format has no alpha, but which are stored in a format with alpha.
+    // Their alpha is 1 (OpenGL ES 3.0 section 4.1), so draws must not write it.
+    gl::DrawBufferMask getEmulatedAlphaAttachmentMask() const
+    {
+        return mEmulatedAlphaAttachmentMask;
+    }
+
+    // The WebGPU sample count of the attachments, which the render pipelines must have.
+    uint32_t getCurrentSampleCount() const { return mCurrentSampleCount; }
+
     // Whether the framebuffer is rendered to with a negated y coordinate, so that the bottom row
     // in GL window coordinates is the last row of its images in the y-down WebGPU coordinates. A
     // window surface is flipped, and GL_FRAMEBUFFER_FLIP_Y_MESA (GL_MESA_framebuffer_flip_y)
     // inverts the flip of a framebuffer, as in FramebufferMtl::getFlipY().
     void setBackbufferFlipY(bool flipY) { mBackbufferFlipY = flipY; }
-    bool flipY() const { return mBackbufferFlipY != mState.getFlipY(); }
+    bool getFlipY() const override { return mBackbufferFlipY != mState.getFlipY(); }
 
   private:
     // The descriptor of a render pass of the framebuffer with all its attachments, which loads and
@@ -143,32 +160,29 @@ class FramebufferWgpu : public FramebufferImpl
                             float clearDepthValue,
                             uint32_t clearStencilValue);
 
-    bool formatsAndSizesMatchForDirectCopy(const gl::Context *context,
-                                           const FramebufferWgpu *readFramebuffer,
-                                           RenderTargetWgpu *readRenderTarget,
-                                           RenderTargetWgpu *drawRenderTarget,
-                                           const gl::Rectangle &sourceArea,
-                                           const gl::Rectangle &destArea) const;
+    void updateCurrentSampleCount();
 
+    angle::Result blitColorAttachment(const gl::Context *context,
+                                      const BlitGeometry &geometry,
+                                      RenderTargetWgpu *readRenderTarget,
+                                      RenderTargetWgpu *drawRenderTarget,
+                                      GLenum filter);
+
+    angle::Result blitDepthStencilAttachment(const gl::Context *context,
+                                             const BlitGeometry &geometry,
+                                             RenderTargetWgpu *readRenderTarget,
+                                             RenderTargetWgpu *drawRenderTarget,
+                                             bool blitDepth,
+                                             bool blitStencil);
+
+    // Copies the destination texels that the blit writes from the source texels of the same size
+    // at srcOrigin.
     angle::Result blitWithDirectCopy(ContextWgpu *contextWgpu,
                                      RenderTargetWgpu *readRenderTarget,
                                      RenderTargetWgpu *drawRenderTarget,
-                                     const gl::Rectangle &sourceArea,
-                                     const gl::Rectangle &destArea,
-                                     bool srcFlipY,
-                                     bool dstFlipY,
+                                     const BlitGeometry &geometry,
+                                     const gl::Offset &srcOrigin,
                                      WGPUTextureAspect aspect);
-
-    angle::Result blitWithShader(const gl::Context *context,
-                                 RenderTargetWgpu *readRenderTarget,
-                                 RenderTargetWgpu *drawRenderTarget,
-                                 const gl::Rectangle &sourceArea,
-                                 const gl::Rectangle &destArea,
-                                 GLenum filter,
-                                 bool srcFlipY,
-                                 bool dstFlipY,
-                                 WGPUTextureAspect aspect,
-                                 const gl::Rectangle *scissor);
 
     angle::Result getBlitImageAndSize(ContextWgpu *contextWgpu,
                                       RenderTargetWgpu *renderTarget,
@@ -178,7 +192,9 @@ class FramebufferWgpu : public FramebufferImpl
     RenderTargetCache<RenderTargetWgpu> mRenderTargetCache;
 
     gl::DrawBuffersArray<WGPUTextureFormat> mCurrentColorAttachmentFormats;
+    gl::DrawBufferMask mEmulatedAlphaAttachmentMask;
     WGPUTextureFormat mCurrentDepthStencilFormat = WGPUTextureFormat_Undefined;
+    uint32_t mCurrentSampleCount                 = 1;
 
     // Whether this framebuffer is a window surface, which is rendered to with a negated y
     // coordinate.

@@ -30,13 +30,16 @@
 #include "Document.h"
 #include "FrameDOMAgent.h"
 #include "FrameDestructionObserverInlines.h"
-#include "GPUDevice.h"
 #include "HTMLCanvasElement.h"
 #include "InspectorCanvas.h"
 #include "InstrumentingAgents.h"
 #include "LocalFrame.h"
 #include "NodeDocument.h"
 #include <wtf/TZoneMallocInlines.h>
+
+#if ENABLE(WEBGPU)
+#include "GPUDevice.h"
+#endif
 
 namespace WebCore {
 
@@ -84,11 +87,11 @@ Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::DOM::N
         return makeUnexpected(errorString);
 
     auto nodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
-    for (RefPtr canvasElement : inspectorCanvas->canvasElements()) {
+    for (Ref canvasElement : inspectorCanvas->canvasElements()) {
         if (!domAgent->boundNodeId(protect(canvasElement->document()).ptr()))
             return makeUnexpected("Document must have been requested"_s);
 
-        auto currentNodeId = domAgent->pushNodePathToFrontend(canvasElement.get());
+        auto currentNodeId = domAgent->pushNodePathToFrontend(canvasElement.ptr());
         if (!currentNodeId)
             return makeUnexpected("Unable to push node to frontend"_s);
 
@@ -140,6 +143,7 @@ void FrameCanvasAgent::frameNavigated(LocalFrame& frame)
         unbindCanvas(inspectorCanvas);
 }
 
+#if ENABLE(WEBGPU)
 void FrameCanvasAgent::didChangeGPUDeviceClientNodes(GPUDevice& device)
 {
     InspectorCanvasAgent::didChangeGPUDeviceClientNodes(device);
@@ -152,6 +156,7 @@ void FrameCanvasAgent::didChangeGPUDeviceClientNodes(GPUDevice& device)
     dispatchCSSCanvasClientNodesChanged(*inspectorCanvas);
     dispatchNodesChanged(*inspectorCanvas);
 }
+#endif // ENABLE(WEBGPU)
 
 bool FrameCanvasAgent::matchesCurrentContext(ScriptExecutionContext* scriptExecutionContext) const
 {

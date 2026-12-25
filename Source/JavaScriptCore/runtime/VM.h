@@ -106,7 +106,7 @@ class BuiltinExecutables;
 class BytecodeIntrinsicRegistry;
 class CallFrame;
 enum class CallMode;
-enum class CommonJITThunkID : uint8_t;
+enum class CommonJITThunkID : uint16_t;
 struct CheckpointOSRExitSideState;
 class CodeBlock;
 class CodeCache;
@@ -242,10 +242,6 @@ using VMIdentifier = AtomicObjectIdentifier<VMIdentifierType>;
 class VM : public ThreadSafeRefCountedWithSuppressingSaferCPPChecking<VM> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(VM, VM);
 public:
-    // WebCore has a one-to-one mapping of threads to VMs;
-    // create() should only be called once
-    // on a thread, this is the 'default' VM (it uses the
-    // thread's default string uniquing table from Thread::currentSingleton()).
     enum class VMType { Default, APIContextGroup };
 
     struct ClientData {
@@ -276,16 +272,16 @@ public:
 
     WTF::AdaptiveStringSearcherTables& adaptiveStringSearcherTables() { return m_stringSearcherTables.get(*this); }
 
-    uint64_t& recentLatin1JSONStringifyLengths() { return m_recentLatin1JSONStringifyLengths; }
-    uint64_t& recentUTF16JSONStringifyLengths() { return m_recentUTF16JSONStringifyLengths; }
+    uint64_t& recentLatin1JSONStringifyLengths() LIFETIME_BOUND { return m_recentLatin1JSONStringifyLengths; }
+    uint64_t& recentUTF16JSONStringifyLengths() LIFETIME_BOUND { return m_recentUTF16JSONStringifyLengths; }
 
     bool isAnalyzingHeap() const { return m_activeHeapAnalyzer; }
     HeapAnalyzer* activeHeapAnalyzer() const { return m_activeHeapAnalyzer; }
     void setActiveHeapAnalyzer(HeapAnalyzer* analyzer) { m_activeHeapAnalyzer = analyzer; }
 
 #if ENABLE(SAMPLING_PROFILER)
-    SamplingProfiler* samplingProfiler() { return m_samplingProfiler.get(); }
-    JS_EXPORT_PRIVATE SamplingProfiler& ensureSamplingProfiler(Ref<WTF::Stopwatch>&&);
+    SamplingProfiler* samplingProfiler() LIFETIME_BOUND { return m_samplingProfiler.get(); }
+    JS_EXPORT_PRIVATE SamplingProfiler& ensureSamplingProfiler(Ref<WTF::Stopwatch>&&) LIFETIME_BOUND;
 
     JS_EXPORT_PRIVATE void enableSamplingProfiler();
     JS_EXPORT_PRIVATE void disableSamplingProfiler();
@@ -471,7 +467,7 @@ private:
         concurrentEntryScopeServices().remove(service);
     }
 
-    WriteBarrier<Structure>& rawImmutableButterflyStructure(IndexingType indexingType) { return cellButterflyStructures[arrayIndexFromIndexingType(indexingType) - NumberOfIndexingShapes]; }
+    WriteBarrier<Structure>& rawImmutableButterflyStructure(IndexingType indexingType) LIFETIME_BOUND { return cellButterflyStructures[arrayIndexFromIndexingType(indexingType) - NumberOfIndexingShapes]; }
 
 public:
     Heap heap;
@@ -486,10 +482,10 @@ public:
     std::unique_ptr<JITSizeStatistics> jitSizeStatistics;
 #endif
     
-    ALWAYS_INLINE CompleteSubspace& primitiveGigacageAuxiliarySpace() { return heap.primitiveGigacageAuxiliarySpace; }
-    ALWAYS_INLINE CompleteSubspace& auxiliarySpace() { return heap.auxiliarySpace; }
+    ALWAYS_INLINE CompleteSubspace& primitiveGigacageAuxiliarySpace() LIFETIME_BOUND { return heap.primitiveGigacageAuxiliarySpace; }
+    ALWAYS_INLINE CompleteSubspace& auxiliarySpace() LIFETIME_BOUND { return heap.auxiliarySpace; }
     ALWAYS_INLINE CompleteSubspace& immutableButterflyAuxiliarySpace() { return heap.immutableButterflyAuxiliarySpace; }
-    ALWAYS_INLINE CompleteSubspace& gigacageAuxiliarySpace(Gigacage::Kind kind) { return heap.gigacageAuxiliarySpace(kind); }
+    ALWAYS_INLINE CompleteSubspace& gigacageAuxiliarySpace(Gigacage::Kind kind) LIFETIME_BOUND { return heap.gigacageAuxiliarySpace(kind); }
     ALWAYS_INLINE CompleteSubspace& cellSpace() { return heap.cellSpace; }
     ALWAYS_INLINE CompleteSubspace& destructibleObjectSpace() { return heap.destructibleObjectSpace; }
 #if ENABLE(WEBASSEMBLY)
@@ -629,8 +625,6 @@ public:
     JSCell* currentlyDestructingCallbackObject { nullptr };
     const ClassInfo* currentlyDestructingCallbackObjectClassInfo { nullptr };
 
-    const UniqueRef<WTF::SymbolRegistry> m_symbolRegistry;
-    const UniqueRef<WTF::SymbolRegistry> m_privateSymbolRegistry;
     // The set must outlive this VM.
     void setExternalPrivateNameSet(const MemoryCompactLookupOnlyRobinHoodHashSet<String>& set)
     {
@@ -659,9 +653,6 @@ public:
 
     bool mightHaveThirdPartyTaintedCode() const { return m_mightHaveThirdPartyTaintedCode; }
     void setMightHaveThirdPartyTaintedCode() { m_mightHaveThirdPartyTaintedCode = true; }
-
-    WTF::SymbolRegistry& symbolRegistry() { return m_symbolRegistry.get(); }
-    WTF::SymbolRegistry& privateSymbolRegistry() { return m_privateSymbolRegistry.get(); }
 
     WriteBarrier<JSBigInt> heapBigIntConstantOne;
     WriteBarrier<JSBigInt> heapBigIntConstantZero;
@@ -849,7 +840,7 @@ public:
 
     void clearLastException() { m_lastException = nullptr; }
 
-    CallFrame** addressOfCallFrameForCatch() { return &callFrameForCatch; }
+    CallFrame** addressOfCallFrameForCatch() LIFETIME_BOUND { return &callFrameForCatch; }
 
     JSCell** addressOfException() { return reinterpret_cast<JSCell**>(&m_exception); }
 
@@ -965,10 +956,10 @@ public:
     StringSplitCache& ensureStringSplitCache() { return m_stringSplitCache.get(*this); }
 
     const UniqueRef<JSONCache> m_jsonCache;
-    JSONCache& jsonCache() { return m_jsonCache.get(); }
+    JSONCache& jsonCache() LIFETIME_BOUND { return m_jsonCache.get(); }
 
     const UniqueRef<MicrotaskCallCache> m_syncResumeCallCache;
-    MicrotaskCallCache& syncResumeCallCache() { return m_syncResumeCallCache.get(); }
+    MicrotaskCallCache& syncResumeCallCache() LIFETIME_BOUND { return m_syncResumeCallCache.get(); }
     void clearMicrotaskCallCaches();
 
     enum class StructureChainIntegrityEvent : uint8_t {
@@ -1013,7 +1004,6 @@ public:
 
     WatchpointSet* ensureWatchpointSetForImpureProperty(UniquedStringImpl*);
     
-    // FIXME: Use AtomString once it got merged with Identifier.
     JS_EXPORT_PRIVATE void addImpureProperty(UniquedStringImpl*);
     
     InlineWatchpointSet& primitiveGigacageEnabled() LIFETIME_BOUND { return m_primitiveGigacageEnabled; }
@@ -1091,8 +1081,8 @@ public:
     inline std::optional<RefPtr<Thread>> ownerThread() const; // Defined in VMInlines.h
     inline std::optional<uint64_t> ownerThreadUID() const; // Defined in VMInlines.h
 
-    ALWAYS_INLINE VMTraps& traps() { return m_threadContext.traps(); }
-    ALWAYS_INLINE const VMTraps& traps() const { return m_threadContext.traps(); }
+    ALWAYS_INLINE VMTraps& traps() LIFETIME_BOUND { return m_threadContext.traps(); }
+    ALWAYS_INLINE const VMTraps& traps() const LIFETIME_BOUND { return m_threadContext.traps(); }
 
     JS_EXPORT_PRIVATE bool hasExceptionsAfterHandlingTraps();
 
@@ -1120,7 +1110,7 @@ public:
     bool needExceptionCheck() const { return m_needExceptionCheck; }
 #endif
 
-    WTF::RunLoop& runLoop() const { return m_runLoop; }
+    WTF::RunLoop& runLoop() const LIFETIME_BOUND { return m_runLoop; }
 
     NODELETE static void setCrashOnVMCreation(bool);
 
@@ -1162,6 +1152,14 @@ public:
     }
 
     int64_t numberOfActiveJITPlans() const { return m_numberOfActiveJITPlans.load(std::memory_order_relaxed); }
+
+    void changeNumberOfReadyJITPlans(int64_t value)
+    {
+        int64_t previous = m_numberOfReadyJITPlans.fetch_add(value, std::memory_order_relaxed);
+        ASSERT_UNUSED(previous, previous + value >= 0);
+    }
+
+    int64_t numberOfReadyJITPlans() const { return m_numberOfReadyJITPlans.load(std::memory_order_relaxed); }
 
     NODELETE Ref<Waiter> syncWaiter();
 
@@ -1324,6 +1322,7 @@ private:
     const Ref<Waiter> m_syncWaiter;
 
     std::atomic<int64_t> m_numberOfActiveJITPlans { 0 };
+    std::atomic<int64_t> m_numberOfReadyJITPlans { 0 };
 
     Vector<Function<void()>> m_didPopListeners;
 

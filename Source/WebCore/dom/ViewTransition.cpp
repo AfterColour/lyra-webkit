@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ViewTransition.h"
 
+#include "AnimationTimelinesController.h"
 #include "CSSCustomIdentValue.h"
 #include "CSSFunctionValue.h"
 #include "CSSKeyframeRule.h"
@@ -37,7 +38,6 @@
 #include "ContainerNodeInlines.h"
 #include "ContextDestructionObserverInlines.h"
 #include "DocumentEventLoop.h"
-#include "DocumentTimeline.h"
 #include "DocumentView.h"
 #include "ElementInlines.h"
 #include "FrameSnapshotting.h"
@@ -66,6 +66,7 @@
 #include "StyleTransformFunction.h"
 #include "StyleZoomPrimitivesInlines.h"
 #include "Styleable.h"
+#include "TaskSource.h"
 #include "TransformState.h"
 #include "ViewTransitionTypeSet.h"
 #include "WebAnimation.h"
@@ -102,8 +103,8 @@ ViewTransition::ViewTransition(Document& document, Vector<AtomString>&& initialA
     , m_finished(createPromiseAndWrapper(document))
     , m_types(ViewTransitionTypeSet::create(document, WTF::move(initialActiveTypes)))
 {
+    document.registerForVisibilityStateChangedCallbacks(*this);
 }
-
 
 ViewTransition::~ViewTransition() = default;
 
@@ -321,11 +322,11 @@ void ViewTransition::callUpdateCallback()
         protectedThis->skipViewTransition(WTF::move(result));
     });
 
-    m_updateCallbackTimeout = protect(document->eventLoop())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    m_updateCallbackTimeout = document->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !protectedThis->document())
             return;
-        protect(protect(protectedThis->document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis] {
+        protect(protectedThis->document())->queueTask(TaskSource::DOMManipulation, [weakThis] {
             RefPtr protectedThis = weakThis;
             LOG_WITH_STREAM(ViewTransitions, stream << "ViewTransition " << protectedThis.get() << " update callback timed out");
             if (!protectedThis)
@@ -345,7 +346,7 @@ void ViewTransition::scheduleUpdateCallback()
 {
     Ref document = *this->document();
     document->viewTransitionUpdateCallbackQueue().append(*this);
-    protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakDocument = WeakPtr<Document, WeakPtrImplWithEventTargetData> { document.get() }] {
+    document->queueTask(TaskSource::DOMManipulation, [weakDocument = WeakPtr<Document, WeakPtrImplWithEventTargetData> { document.get() }] {
         if (RefPtr document = weakDocument.get())
             flushUpdateCallbackQueue(*document);
     });
@@ -399,7 +400,7 @@ void ViewTransition::setupViewTransition()
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !protectedThis->document())
             return;
-        protect(protect(protectedThis->document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis] {
+        protect(protectedThis->document())->queueTask(TaskSource::DOMManipulation, [weakThis] {
             RefPtr protectedThis = weakThis;
             if (!protectedThis)
                 return;
@@ -928,11 +929,11 @@ void ViewTransition::whenPendingCapturesComplete(Function<void()>&& then)
     m_whenPendingCapturesComplete = WTF::move(then);
     // Queues a task, as the spec's timeouts do, since a timer runs no microtask checkpoint: the
     // rejection would otherwise reach script only after the navigation it lets proceed.
-    m_pendingCapturesTimeout = protect(protect(document())->eventLoop())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    m_pendingCapturesTimeout = protect(document())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !protectedThis->document())
             return;
-        protect(protect(protectedThis->document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis] {
+        protect(protectedThis->document())->queueTask(TaskSource::DOMManipulation, [weakThis] {
             RefPtr protectedThis = weakThis;
             if (!protectedThis || !protectedThis->hasPendingCaptures())
                 return;
@@ -1035,12 +1036,12 @@ void ViewTransition::handleTransitionFrame()
         if (!documentElement->animations(pseudoElementIdentifier))
             return false;
 
-        Ref timeline = protect(document())->timeline();
-        for (auto& animation : *documentElement->animations(pseudoElementIdentifier)) {
+        CheckedPtr timelinesController = document()->timelinesController();
+        for (Ref animation : *documentElement->animations(pseudoElementIdentifier)) {
             auto playState = animation->playState();
             if (playState == WebAnimation::PlayState::Paused || playState == WebAnimation::PlayState::Running)
                 return true;
-            if (timeline->hasPendingAnimationEventForAnimation(animation))
+            if (timelinesController && timelinesController->hasPendingAnimationEventForAnimation(animation))
                 return true;
         }
         return false;
@@ -1057,10 +1058,16 @@ void ViewTransition::handleTransitionFrame()
             || checkForActiveAnimations({ PseudoElementType::ViewTransitionOld, name });
     }
 
-    if (!hasActiveAnimations) {
-        m_phase = ViewTransitionPhase::Done;
-        clearViewTransition();
-        protect(m_finished.second)->resolve();
+    if (!hasActiveAnimations && m_phase == ViewTransitionPhase::Animating) {
+        m_phase = ViewTransitionPhase::PendingDone;
+        protect(document())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+            RefPtr protectedThis = weakThis;
+            if (!protectedThis || protectedThis->m_phase != ViewTransitionPhase::PendingDone)
+                return;
+            protectedThis->m_phase = ViewTransitionPhase::Done;
+            protectedThis->clearViewTransition();
+            protect(protectedThis->m_finished.second)->resolve();
+        });
         return;
     }
 
@@ -1101,6 +1108,10 @@ void ViewTransition::clearViewTransition()
 
     if (RefPtr documentElement = document->documentElement())
         documentElement->invalidateStyle();
+
+    // Not in the spec: nothing reads the named elements once the transition is no longer active, so release
+    // their snapshots now rather than when this object is garbage collected, which may be much later.
+    m_namedElements = { };
 }
 
 // https://drafts.csswg.org/css-view-transitions-1/#snapshot-containing-block
@@ -1386,6 +1397,7 @@ TextStream& operator<<(TextStream& ts, ViewTransitionPhase phase)
     case ViewTransitionPhase::CapturingOldState: ts << "CapturingOldState"_s; break;
     case ViewTransitionPhase::UpdateCallbackCalled: ts << "UpdateCallbackCalled"_s; break;
     case ViewTransitionPhase::Animating: ts << "Animating"_s; break;
+    case ViewTransitionPhase::PendingDone: ts << "PendingDone"_s; break;
     case ViewTransitionPhase::Done: ts << "Done"_s; break;
     }
     return ts;

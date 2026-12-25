@@ -155,6 +155,16 @@ FontPlatformData FontPlatformData::create(const Attributes& data, FontCustomPlat
     return WebCore::FontPlatformData(ctFont.get(), data.m_metadata, custom);
 }
 
+bool FontPlatformData::hasBoldTrait() const
+{
+    return CTFontGetSymbolicTraits(protect(ctFont()).get()) & kCTFontTraitBold;
+}
+
+bool FontPlatformData::hasItalicTrait() const
+{
+    return CTFontGetSymbolicTraits(protect(ctFont()).get()) & kCTFontTraitItalic;
+}
+
 bool isSystemFont(CTFontRef font)
 {
     return CTFontIsSystemUIFont(font);
@@ -520,7 +530,7 @@ RetainPtr<CTFontRef> InstalledFont::PostScriptFont::toCTFont(float pointSize) co
     auto fontName = String(adoptCF(CTFontCopyPostScriptName(font.get())).get());
     if (fontName != postScriptName) {
         RELEASE_LOG_ERROR(Fonts, "Serialized font %{public}s reconstructed to %{public}s. Subbing system-ui; may result in garbled text.",
-            makeUTF8CString(postScriptName), makeUTF8CString(fontName));
+            postScriptName, fontName);
         font = adoptCF(CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pointSize, nullptr));
     }
 

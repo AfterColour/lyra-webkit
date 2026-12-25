@@ -29,6 +29,9 @@
 
 #if USE(CURL)
 
+#include <openssl/x509_vfy.h>
+#include <wtf/StdLibExtras.h>
+
 #if NEED_OPENSSL_THREAD_SUPPORT && OS(WINDOWS)
 #include <wtf/Threading.h>
 #endif
@@ -53,11 +56,60 @@ void CurlSSLHandle::setCACertPath(String&& caCertPath)
 void CurlSSLHandle::setCACertData(CertificateInfo::Certificate&& caCertData)
 {
     RELEASE_ASSERT(!caCertData.isEmpty());
+    {
+        Locker locker { m_caCertDataLock };
+        m_caCertData.append(makeUnique<CertificateInfo::Certificate>(caCertData));
+    }
     m_caCertInfo = WTF::move(caCertData);
+}
+
+void CurlSSLHandle::addCACertData(const Vector<CertificateInfo::Certificate>& certificates)
+{
+    Locker locker { m_caCertDataLock };
+    if (m_caCertData.isEmpty())
+        return;
+
+    auto data = makeUnique<CertificateInfo::Certificate>(*m_caCertData.last());
+    auto oldSize = data->size();
+    for (auto& certificate : certificates) {
+        if (certificate.isEmpty() || WTF::find(data->span(), certificate.span()) != notFound)
+            continue;
+        data->append('\n');
+        data->appendVector(certificate);
+    }
+    if (data->size() != oldSize)
+        m_caCertData.append(WTF::move(data));
+}
+
+std::span<const uint8_t> CurlSSLHandle::caCertData() const
+{
+    Locker locker { m_caCertDataLock };
+    if (m_caCertData.isEmpty())
+        return { };
+    return m_caCertData.last()->span();
+}
+
+bool CurlSSLHandle::isUnknownIssuerError(int verificationError)
+{
+    switch (verificationError) {
+    case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT:
+    case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+    case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+    case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
+    case X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT:
+        return true;
+    default:
+        return false;
+    }
 }
 
 void CurlSSLHandle::clearCACertInfo()
 {
+    {
+        Locker locker { m_caCertDataLock };
+        if (!m_caCertData.isEmpty())
+            m_caCertData.append(makeUnique<CertificateInfo::Certificate>());
+    }
     m_caCertInfo = std::monostate { };
 }
 

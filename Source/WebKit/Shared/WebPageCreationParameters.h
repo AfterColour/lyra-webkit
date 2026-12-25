@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "BidiPreloadScripts.h"
 #include "ContentInversion.h"
 #include "DrawingAreaInfo.h"
 #include "FrameTreeCreationParameters.h"
@@ -75,7 +76,7 @@
 #endif
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
-#include <WebCore/LinkComponentHidingData.h>
+#include <WebCore/DocumentURLMutationData.h>
 #include <WebCore/LinkDecorationFilteringData.h>
 #endif
 
@@ -117,6 +118,7 @@ struct RemotePageParameters {
     std::optional<WebsitePoliciesData> websitePoliciesData;
     Ref<WebCore::DocumentSyncData> topDocumentSyncData;
     double pageScaleFactor { 1 };
+    bool textSearchOperationIsActive { false };
 };
 
 struct WebPageCreationParameters {
@@ -203,6 +205,9 @@ struct WebPageCreationParameters {
     Vector<String> mimeTypesWithCustomContentProviders { };
 
     bool controlledByAutomation { false };
+#if ENABLE(WEBDRIVER_BIDI)
+    BidiPreloadScripts bidiPreloadScripts { };
+#endif
     Inspector::NetworkInterception networkInterception { };
     bool resourceCachingDisabledByAutomation { false };
     bool isProcessSwap { false };
@@ -216,6 +221,7 @@ struct WebPageCreationParameters {
 #if PLATFORM(MAC)
     std::optional<WebCore::ColorSpace> colorSpace { };
     bool useFormSemanticContext { false };
+    bool wantsSelectionGeometryUpdates { false };
     int headerBannerHeight { 0 };
     int footerBannerHeight { 0 };
     std::optional<ViewWindowCoordinates> viewWindowCoordinates { };
@@ -360,7 +366,7 @@ struct WebPageCreationParameters {
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     Vector<WebCore::LinkDecorationFilteringData> linkDecorationFilteringData { };
     Vector<WebCore::LinkDecorationFilteringData> allowedQueryParametersForAdvancedPrivacyProtections { };
-    Vector<WebCore::LinkComponentHidingData> linkComponentHidingData { };
+    Vector<WebCore::DocumentURLMutationData> documentURLMutationData { };
 #endif
 
 #if HAVE(MACH_BOOTSTRAP_EXTENSION)

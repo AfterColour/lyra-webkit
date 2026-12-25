@@ -36,6 +36,7 @@ class GridFormattingContext;
 class IntegrationUtils;
 class PlacedGridItem;
 struct AxisConstraint;
+struct GridItemBaselineMeasurement;
 struct UsedMargins;
 
 // When resolving intrinsic track sizes, the track sizing algorithm queries each
@@ -52,6 +53,7 @@ struct GridItemSizingFunctions {
 
         const PlacedGridItem& gridItem;
         const std::optional<LayoutUnit> oppositeAxisConstraint;
+        const size_t gridItemIndex;
     };
 
     struct UsedMinimumSizeItem {
@@ -62,25 +64,38 @@ struct GridItemSizingFunctions {
         const UsedMargins& usedMargins;
         const std::optional<LayoutUnit> oppositeAxisConstraint;
         const std::optional<LayoutUnit> oppositeAxisGridAreaMaximumSize;
+        const size_t gridItemIndex;
+    };
+
+    struct BaselinesItem {
+        BaselinesItem(const TrackSizingItem&);
+
+        const PlacedGridItem& gridItem;
+        const std::optional<LayoutUnit> oppositeAxisGridAreaSize;
+        const size_t gridItemIndex;
     };
 
     // Shared by the min-content and max-content contributions.
     using ContentContributionFunction = Function<MarginBoxSize(const ContentContributionItem&)>;
     using UsedMinimumSizeFunction = Function<MarginBoxSize(const UsedMinimumSizeItem&, const TrackSizingFunctionsList&, LayoutUnit gapSize, const AxisConstraint&)>;
+    using BaselinesFunction = Function<GridItemBaselineMeasurement(const BaselinesItem&)>;
 
-    GridItemSizingFunctions(ContentContributionFunction minContentContributionFunction, ContentContributionFunction maxContentContributionFunction, UsedMinimumSizeFunction usedMinimumSizeFunction)
+    GridItemSizingFunctions(ContentContributionFunction minContentContributionFunction, ContentContributionFunction maxContentContributionFunction, UsedMinimumSizeFunction usedMinimumSizeFunction,
+        BaselinesFunction baselinesFunction)
         : minContentContribution(WTF::move(minContentContributionFunction))
         , maxContentContribution(WTF::move(maxContentContributionFunction))
         , usedMinimumSize(WTF::move(usedMinimumSizeFunction))
+        , baselines(WTF::move(baselinesFunction))
     {
     }
 
     static GridItemSizingFunctions inlineAxis(const IntegrationUtils&);
-    static GridItemSizingFunctions blockAxis(const GridFormattingContext&);
+    static GridItemSizingFunctions blockAxis(const GridFormattingContext&, GridItemMeasurements&);
 
     ContentContributionFunction minContentContribution;
     ContentContributionFunction maxContentContribution;
     UsedMinimumSizeFunction usedMinimumSize;
+    BaselinesFunction baselines;
 };
 
 } // namespace WebCore::Layout

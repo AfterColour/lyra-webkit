@@ -30,6 +30,7 @@
 #include "MessageReceiverMap.h"
 #include "MessageSender.h"
 #include "SandboxExtension.h"
+#include "WebKitSharedExportMacros.h"
 #include <JavaScriptCore/LLVMProfiling.h>
 #include <WebCore/LLVMProfiling.h>
 #include <WebCore/ProcessIdentifier.h>
@@ -55,6 +56,7 @@ OBJC_CLASS NSDictionary;
 
 namespace IPC {
 class SharedBufferReference;
+struct MessageTable;
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
 class Semaphore;
 struct StreamServerConnectionHandle;
@@ -67,11 +69,14 @@ class SandboxInitializationParameters;
 struct AuxiliaryProcessInitializationParameters;
 struct AuxiliaryProcessCreationParameters;
 
-class AuxiliaryProcess : public IPC::Connection::Client, public IPC::MessageSender {
+class WEBKIT_SHARED_EXPORT AuxiliaryProcess : public IPC::Connection::Client, public IPC::MessageSender {
     WTF_MAKE_NONCOPYABLE(AuxiliaryProcess);
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(AuxiliaryProcess);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(AuxiliaryProcess);
 public:
+    // The process's WebProcess, NetworkProcess, GPUProcess or ModelProcess; the UI process has none.
+    static AuxiliaryProcess& singleton();
+
     void initialize(AuxiliaryProcessInitializationParameters&&);
 
     // disable and enable termination of the process. when disableTermination is called, the
@@ -117,6 +122,9 @@ public:
     
 #if PLATFORM(COCOA)
     bool parentProcessHasEntitlement(ASCIILiteral entitlement);
+
+    // Called on the main thread. Takes id, not xpc_object_t, which is a different type in C++ and Objective-C++.
+    virtual void handleXPCEndpointMessage(id, const String& messageName) { }
 #endif
 
 #if ENABLE(CFPREFS_DIRECT_MODE)
@@ -136,6 +144,9 @@ protected:
     // Should match the QoS this process gives its main thread, so that the IPC receive queue is
     // not demoted below the thread it delivers messages to.
     virtual Thread::QOS connectionReceiveQueueQOS() const { return Thread::QOS::UserInitiated; }
+
+    // The IPC messages that this process sends or receives.
+    virtual const IPC::MessageTable& messageTable() const = 0;
 
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
     void initializeLogForwarding(bool isDebugLoggingEnabled);
@@ -169,6 +180,7 @@ protected:
 #if OS(LINUX) && !OS(ANDROID)
     void didReceiveMemoryPressureEvent(bool isCritical);
 #endif
+    void setSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure);
 
 #if ENABLE(CFPREFS_DIRECT_MODE)
     static RetainPtr<id> decodePreferenceValue(const std::optional<String>& encodedValue);

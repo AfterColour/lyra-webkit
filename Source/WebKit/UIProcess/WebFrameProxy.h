@@ -27,10 +27,13 @@
 
 #include "APIObject.h"
 #include "FrameLoadState.h"
+#include "FrameStateSnapshot.h"
 #include "LoadedWebArchive.h"
 #include "MessageReceiver.h"
 #include "ProvisionalFrameCreationParameters.h"
 #include "Untrusted.h"
+#include <WebCore/BackForwardItemIdentifier.h>
+#include <WebCore/CachePolicy.h>
 #include <WebCore/CertificateInfo.h>
 #include <WebCore/DocumentSecurityPolicy.h>
 #include <WebCore/FrameGeometrySyncData.h>
@@ -54,13 +57,14 @@
 #include <WebCore/ContentFilterUnblockHandler.h>
 #endif
 
-#if PLATFORM(MAC)
+#if PLATFORM(COCOA)
 #include <WebCore/FloatRect.h>
 #include <WebCore/PlatformLayerIdentifier.h>
 #include <wtf/MonotonicObjectIdentifier.h>
 #endif
 
 namespace API {
+class ContentWorld;
 class Data;
 class Navigation;
 class URL;
@@ -88,6 +92,7 @@ struct NavigationIdentifierType;
 struct NodeIdentifierType;
 struct ScrollRectToVisibleOptions;
 
+enum class ClearProvisionalItem : bool;
 enum class FocusDirection : uint8_t;
 enum class FoundElementInRemoteFrame : bool;
 enum class MouseEventPolicy : uint8_t;
@@ -145,7 +150,7 @@ struct JSHandleInfo;
 struct SharedPreferencesForWebProcess;
 struct WebsitePoliciesData;
 
-#if PLATFORM(MAC)
+#if PLATFORM(COCOA)
 struct FindOverlayDataGenerationType;
 using FindOverlayDataGeneration = MonotonicObjectIdentifier<FindOverlayDataGenerationType>;
 #endif
@@ -181,7 +186,7 @@ public:
 
     void navigateServiceWorkerClient(WebCore::ScriptExecutionContextIdentifier, const URL&, CompletionHandler<void(std::optional<WebCore::PageIdentifier>, std::optional<WebCore::FrameIdentifier>)>&&);
 
-    void loadURL(const URL&, const String& referrer = String());
+    void loadURL(const URL&, const String& referrer = String(), WebCore::AllowFragmentNavigationToCurrentURL = WebCore::AllowFragmentNavigationToCurrentURL::No);
     // Sub frames only. For main frames, use WebPageProxy::loadData.
     void loadData(NOESCAPE_FOR_SWIFT std::span<const uint8_t>, const String& mimeType, const String& encodingName, const URL& baseURL);
 
@@ -192,6 +197,7 @@ public:
 
     void setUnreachableURL(const URL&);
     const URL& unreachableURL() const LIFETIME_BOUND { return m_frameLoadState.unreachableURL(); }
+    const URL& failedProvisionalURL() const LIFETIME_BOUND { return m_frameLoadState.failedProvisionalURL(); }
 
     const String& mimeType() const LIFETIME_BOUND { return m_MIMEType; }
     bool containsPluginDocument() const { return m_containsPluginDocument; }
@@ -226,7 +232,7 @@ public:
     void getMainResourceData(CompletionHandler<void(API::Data*)>&&);
     void getResourceData(API::URL*, CompletionHandler<void(API::Data*)>&&);
 
-    void didStartProvisionalLoad(URL&&);
+    void didStartProvisionalLoad(URL&&, ProvisionalURLIsRejected = ProvisionalURLIsRejected::No);
     void didExplicitOpen(URL&&, String&& mimeType, ShouldClearProvisionalURL);
     void didReceiveServerRedirectForProvisionalLoad(URL&&);
     void didFailProvisionalLoad();
@@ -239,8 +245,8 @@ public:
     // A frame has at most one navigation check outstanding, so a new one displaces the previous. A check that
     // does not navigate it, for a new window or a download attribute activation, is independent instead.
     enum class NavigatesThisFrame : bool { No, Yes };
-    bool hasActiveNavigationPolicyListener() const { return !!m_activeListener; }
-    WebFramePolicyListenerProxy& setUpPolicyListenerProxy(CompletionHandler<void(WebCore::PolicyAction, API::WebsitePolicies*, ProcessSwapRequestedByClient, std::optional<NavigatingToAppBoundDomain>, WasNavigationIntercepted)>&&, ShouldExpectSafeBrowsingResult, ShouldExpectAppBoundDomainResult, ShouldWaitForInitialLinkDecorationFilteringData, ShouldWaitForSiteHasStorageCheck, ShouldWaitForEnhancedSecurityLinkCheck, NavigatesThisFrame);
+    RefPtr<API::Navigation> activeNavigationPolicyListenerNavigation() const;
+    WebFramePolicyListenerProxy& setUpPolicyListenerProxy(CompletionHandler<void(WebCore::PolicyAction, API::WebsitePolicies*, ProcessSwapRequestedByClient, std::optional<NavigatingToAppBoundDomain>, WasNavigationIntercepted)>&&, ShouldExpectSafeBrowsingResult, ShouldExpectAppBoundDomainResult, ShouldWaitForInitialLinkDecorationFilteringData, ShouldWaitForSiteHasStorageCheck, ShouldWaitForEnhancedSecurityLinkCheck, NavigatesThisFrame, API::Navigation* = nullptr);
 
 #if ENABLE(CONTENT_FILTERING)
     void contentFilterDidBlockLoad(WebCore::ContentFilterUnblockHandler contentFilterUnblockHandler) { m_contentFilterUnblockHandler = WTF::move(contentFilterUnblockHandler); }
@@ -261,6 +267,9 @@ public:
     Vector<Ref<WebFrameProxy>> takeChildFrames();
     void adoptChildFrames(Vector<Ref<WebFrameProxy>>&&);
     NODELETE ProcessID processID() const;
+
+    const FrameStateSnapshot* formerDocumentSnapshot(WebCore::ProcessIdentifier) const;
+    FrameStateSnapshot stateSnapshot() const;
     void prepareForProvisionalLoadInProcess(WebProcessProxy&, API::Navigation&, BrowsingContextGroup&, std::optional<WebCore::Site>, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&&);
 
     void commitProvisionalFrame(IPC::Connection&, WebCore::FrameIdentifier, FrameInfoData&&, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedReportedOrigin, WebCore::ResourceRequest&&, std::optional<WebCore::NavigationIdentifier>, String&& mimeType, bool frameHasCustomContentProvider, WebCore::FrameLoadType, bool hasCertificateInfo, bool usedLegacyTLS, bool privateRelayed, String&& proxyName, WebCore::ResourceResponseSource, bool containsPluginDocument, WebCore::HasInsecureContent, WebCore::MouseEventPolicy, WebCore::DocumentSecurityPolicy&&, HashSet<WebCore::SecurityOriginData>&& cspOriginsThatUpgradeInsecureNavigations, const UserData&, WebCore::RestoredFromBackForwardCache, RefPtr<FrameState>&& redirectReplaceFrameState);
@@ -272,6 +281,7 @@ public:
     WebFrameProxy* parentFrame() const { return m_parentFrame; }
     Ref<WebFrameProxy> rootFrame();
     RefPtr<WebFrameProxy> mainFrame();
+    RefPtr<const WebFrameProxy> mainFrame() const;
     RefPtr<WebFrameProxy> childFrame(uint64_t index) const;
     NODELETE std::optional<uint64_t> indexInFrameTreeSiblings() const;
 
@@ -325,8 +335,11 @@ public:
     void setAppBadge(IPC::Connection&, IPC::Untrusted<WebCore::SecurityOriginData>&&, std::optional<uint64_t> badge);
     void didChangeCSPOriginsThatUpgradeInsecureNavigations(IPC::Connection&, IPC::Untrusted<HashSet<WebCore::SecurityOriginData>>&&);
     void findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirection, const WebCore::FocusEventData&, WebCore::ShouldFocusElement, CompletionHandler<void(WebCore::FoundElementInRemoteFrame)>&&);
-    void findFocusableElementContinuingFromFrame(WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement);
-    void scrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&);
+    void findFocusableElementContinuingFromFrame(IPC::Connection&, WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement);
+    void scrollRectToVisibleContinuingFromFrame(IPC::Connection&, WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&);
+    void scrollRectToVisibleContinuingFromFrameAndNotifyWhenScrolled(IPC::Connection&, WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&, CompletionHandler<void()>&&);
+    void stopAllLoadersFromParentFrame(IPC::Connection&, WebCore::ClearProvisionalItem);
+    void disposeOfForwardNavigationEntriesInParents(IPC::Connection&, WebCore::FrameIdentifier navigatedFrameID, WebCore::BackForwardItemIdentifier);
 
     std::optional<WebCore::DocumentSecurityPolicy> documentSecurityPolicy() const { return m_documentSecurityPolicy; }
 
@@ -347,15 +360,17 @@ public:
     void disownOpener() { m_opener = nullptr; }
     WebFrameProxy* disownedOpener() const { return m_disownedOpener; }
 
-    std::optional<WebCore::IntRect> remoteFrameRect() const { return m_remoteFrameRect; }
-    void setRemoteFrameRect(WebCore::IntRect rect) { m_remoteFrameRect = rect; }
+    std::optional<WebCore::IntRect> remoteFrameRect() const { return m_remoteFrameRectAndZoom ? std::optional { m_remoteFrameRectAndZoom->rect } : std::nullopt; }
+    float frameOwnerZoom() const { return m_remoteFrameRectAndZoom ? m_remoteFrameRectAndZoom->ownerZoom : 1; }
+    void setRemoteFrameRectAndZoom(const WebCore::FrameRectAndZoom& frameRectAndZoom) { m_remoteFrameRectAndZoom = frameRectAndZoom; }
+    void setSubresourceCachePolicy(WebCore::CachePolicy policy) { m_subresourceCachePolicy = policy; }
 
     const WebCore::FrameGeometrySyncData& frameGeometry() const LIFETIME_BOUND { return m_frameGeometry; }
     void setFrameGeometry(const WebCore::FrameGeometrySyncData& geometry) { m_frameGeometry = geometry; }
     const WebCore::FrameViewportInfo& frameViewportInfo() const LIFETIME_BOUND { return m_frameViewportInfo; }
     void setFrameViewportInfo(const WebCore::FrameViewportInfo& viewportInfo) { m_frameViewportInfo = viewportInfo; }
 
-#if PLATFORM(MAC)
+#if PLATFORM(COCOA)
     struct FindOverlayData {
         WebCore::PlatformLayerIdentifier rootContentsLayerID;
         Vector<WebCore::FloatRect> matchRects;
@@ -386,6 +401,7 @@ public:
     void requestContainerJSHandleForExtractedText(WebCore::TextExtraction::ExtractedText&&, CompletionHandler<void(std::optional<JSHandleInfo>&&)>&&);
     void requestContainerJSHandleForSearchTexts(Vector<String>&&, std::optional<WebCore::NodeIdentifier>&&, CompletionHandler<void(std::optional<JSHandleInfo>&&)>&&);
     void requestContentFrameIdentifierForNode(WebCore::NodeIdentifier, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>&&)>&&);
+    void requestJSHandlesForOutOfFlowElements(API::ContentWorld&, CompletionHandler<void(Vector<JSHandleInfo>&&)>&&);
     void findFirstConnectedNode(Vector<WebCore::NodeIdentifier>&&, CompletionHandler<void(std::optional<WebCore::NodeIdentifier>)>&&);
 
     void getSelectorPathsForNode(JSHandleInfo&&, CompletionHandler<void(Vector<HashSet<String>>&&)>&&);
@@ -410,6 +426,7 @@ private:
     NODELETE WebFrameProxy* previousSibling() const;
 
     void propagateActivationToSameOriginDescendants(const WebCore::SecurityOriginData& rootOrigin, MonotonicTime);
+    void scrollRectToVisibleContinuingFromFrameInternal(IPC::Connection&, WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&, CompletionHandlerCallingScope&& didScroll);
 
     WeakPtr<WebPageProxy> m_page;
     Ref<FrameProcess> m_frameProcess;
@@ -440,10 +457,11 @@ private:
     const WebCore::LayerHostingContextIdentifier m_layerHostingContextIdentifier;
     bool m_isPendingInitialHistoryItem { false };
     bool m_isShowingInitialAboutBlank { true };
-    std::optional<WebCore::IntRect> m_remoteFrameRect;
+    std::optional<WebCore::FrameRectAndZoom> m_remoteFrameRectAndZoom;
     WebCore::FrameGeometrySyncData m_frameGeometry;
     WebCore::FrameViewportInfo m_frameViewportInfo;
-#if PLATFORM(MAC)
+    WebCore::CachePolicy m_subresourceCachePolicy { WebCore::CachePolicy::Verify };
+#if PLATFORM(COCOA)
     std::optional<FindOverlayData> m_findOverlayData;
     FindOverlayDataGeneration m_findOverlayDataGeneration;
     unsigned m_receivedFindOverlayDataCount { 0 };
@@ -454,6 +472,7 @@ private:
     WebCore::ScrollbarMode m_scrollingMode;
     std::optional<WebCore::DocumentSecurityPolicy> m_documentSecurityPolicy;
     RefPtr<WebCore::SecurityOrigin> m_documentSecurityOrigin;
+    HashMap<WebCore::ProcessIdentifier, UniqueRef<FrameStateSnapshot>> m_formerDocumentSnapshots;
     HashSet<WebCore::SecurityOriginData> m_cspOriginsThatUpgradeInsecureNavigations;
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refWebFrameProxy, derefWebFrameProxy);
 

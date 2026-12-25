@@ -21,6 +21,7 @@
 
 #include "APIObject.h"
 #include "FrameInfoData.h"
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/DictionaryPopupInfo.h>
 #include <WebCore/FloatPoint.h>
 #include <WebCore/IntRect.h>
@@ -47,8 +48,6 @@ class Encoder;
 }
 
 namespace WebCore {
-class HitTestResult;
-class LocalFrame;
 class NavigationAction;
 }
 
@@ -111,27 +110,19 @@ struct WebHitTestResultData {
 
     RefPtr<WebCore::TextIndicator> linkTextIndicator;
 
-    WebHitTestResultData();
+    WEBKIT_SHARED_EXPORT WebHitTestResultData();
     WebHitTestResultData(WebHitTestResultData&&) = default;
     WebHitTestResultData(const WebHitTestResultData&) = default;
     WebHitTestResultData& operator=(WebHitTestResultData&&) = default;
     WebHitTestResultData& operator=(const WebHitTestResultData&) = default;
-    WebHitTestResultData(const WebCore::HitTestResult&, const String& tooltipText);
-    WebHitTestResultData(const WebCore::HitTestResult&, bool includeImage);
     WebHitTestResultData(const String& absoluteImageURL, const String& absolutePDFURL, const String& absoluteLinkURL, const String& absoluteMediaURL, const String& absoluteModelURL, const String& linkLabel, const String& linkTitle, const String& linkSuggestedFilename, const String& imageSuggestedFilename, bool isContentEditable, const WebCore::IntRect& elementBoundingBox, const WebKit::WebHitTestResultData::IsScrollbar&, bool isSelected, bool isTextNode, bool isOverTextInsideFormControlElement, bool isDownloadableMedia, bool mediaIsInFullscreen, bool isActivePDFAnnotation, const WebKit::WebHitTestResultData::ElementType&, std::optional<FrameInfoData>&&, std::optional<WebCore::FrameIdentifier>, const String& lookupText, const String& tooltipText, const String& imageText, std::optional<WebCore::SharedMemory::Handle>&& imageHandle, const RefPtr<WebCore::ShareableBitmap>& imageBitmap, const String& sourceImageMIMEType, bool hasEntireImage, bool allowsFollowingLink, bool allowsFollowingImageURL, std::optional<WebCore::ResourceResponse>&&,
 #if PLATFORM(MAC)
         const WebHitTestResultPlatformData&,
 #endif
         const WebCore::DictionaryPopupInfo&, const RefPtr<WebCore::TextIndicator>&);
-    ~WebHitTestResultData();
-
-    WebCore::IntRect elementBoundingBoxInMainFrameViewCoordinates(const WebCore::HitTestResult&);
-
-    static std::optional<FrameInfoData> frameInfoDataFromHitTestResult(const WebCore::HitTestResult&);
+    WEBKIT_SHARED_EXPORT ~WebHitTestResultData();
 
     std::optional<WebCore::SharedMemory::Handle> getImageSharedMemoryHandle() const;
-private:
-    WebHitTestResultData(const WebCore::HitTestResult&, const String& tooltipText, bool includeImage);
 };
 
 } // namespace WebKit

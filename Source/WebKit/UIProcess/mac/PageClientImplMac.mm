@@ -328,7 +328,7 @@ void PageClientImpl::setDocumentPictureInPictureWindowFrame(const WebCore::Float
 
 void PageClientImpl::scrollingCoordinatorWasCreated()
 {
-    m_impl->scrollingCoordinatorWasCreated();
+    protect(m_impl)->scrollingCoordinatorWasCreated();
 }
 
 void PageClientImpl::didRelaunchProcess()
@@ -356,6 +356,7 @@ void PageClientImpl::didCommitLoadForMainFrame(const String&, bool)
 #if HAVE(APPKIT_GESTURES_SUPPORT)
     impl->invalidateCachedPositionInformation();
 #endif
+    impl->mainFrameDidCommitLoad();
 #if ENABLE(WRITING_TOOLS)
     impl->hideTextAnimationView();
 #endif
@@ -766,10 +767,18 @@ void PageClientImpl::didPerformDictionaryLookup(const DictionaryPopupInfo& dicti
     protect(m_impl)->prepareForDictionaryLookup();
 }
 
+bool PageClientImpl::boundingBoxIntersectsView(const FloatRect& boundingBox) const
+{
+    RetainPtr view = m_view.get();
+    return view && FloatRect { [view bounds] }.inclusivelyIntersects(boundingBox);
+}
+
 void PageClientImpl::showCorrectionPanel(AlternativeTextType type, const FloatRect& boundingBoxOfReplacedString, const String& replacedString, const String& replacementString, const Vector<String>& alternativeReplacementStrings)
 {
 #if USE(AUTOCORRECTION_PANEL)
     if (!isActiveViewVisible() || !isViewInWindow())
+        return;
+    if (!boundingBoxIntersectsView(boundingBoxOfReplacedString))
         return;
     m_correctionPanel.show(m_view.get().get(), *protect(m_impl), type, boundingBoxOfReplacedString, replacedString, replacementString, alternativeReplacementStrings);
 #endif
@@ -837,6 +846,8 @@ bool PageClientImpl::executeSavedCommandBySelector(const String& selectorString)
 void PageClientImpl::showDictationAlternativeUI(const WebCore::FloatRect& boundingBoxOfDictatedText, WebCore::DictationContext dictationContext)
 {
     if (!isActiveViewVisible() || !isViewInWindow())
+        return;
+    if (!boundingBoxIntersectsView(boundingBoxOfDictatedText))
         return;
     m_alternativeTextUIController->showAlternatives(m_view.get().get(), boundingBoxOfDictatedText, dictationContext, ^(NSString *acceptedAlternative) {
         protect(m_impl)->handleAcceptedAlternativeText(acceptedAlternative);
@@ -915,6 +926,18 @@ bool PageClientImpl::everMagnifiedDuringCurrentGesture() const
 #else
     return false;
 #endif
+}
+
+void PageClientImpl::frameInspectorHighlightsDidChange()
+{
+    if (CheckedPtr impl { m_impl })
+        impl->frameInspectorHighlightsDidChange();
+}
+
+void PageClientImpl::frameInspectorHighlightPageGeometryMayHaveChanged()
+{
+    if (CheckedPtr impl { m_impl })
+        impl->frameInspectorHighlightPageGeometryMayHaveChanged();
 }
 
 #if ENABLE(FULLSCREEN_API)

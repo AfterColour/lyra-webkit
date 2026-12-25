@@ -526,7 +526,7 @@
                 "-webkit-legacy"
             ],
             "codegen-properties": {
-                "settings-flag": "cssLineClampEnabled",
+                "settings-flag": "cssLineClampLonghandsEnabled",
                 "computed": {
                     "name-for-methods": "OverflowContinue",
                     "value": {
@@ -2333,13 +2333,17 @@
                     "value": "text-before-edge",
                     "status": "deprecated",
                     "comment": "Legacy SVG alias for 'text-top'."
+                },
+                {
+                    "value": "-webkit-baseline-middle",
+                    "status": "non-standard",
+                    "comment": "Centers the box on the parent's alphabetic baseline. Used by the 'align' attribute of <img> and friends."
                 }
             ],
             "codegen-properties": {
                 "computed": {
                     "value": {
-                        "path": ["m_svgData", "nonInheritedFlags"],
-                        "container": "struct",
+                        "path": ["m_nonInheritedData", "boxData"],
                         "kind": "enum",
                         "type": "AlignmentBaseline"
                     }
@@ -3152,25 +3156,30 @@
         },
         "baseline-shift": {
             "animation-type": "by computed value",
-            "initial": "baseline",
+            "initial": "0px",
             "values": [
                 "baseline",
                 "sub",
-                "super"
+                "super",
+                "top",
+                "bottom"
             ],
             "codegen-properties": {
                 "computed": {
                     "value": {
-                        "path": ["m_svgData", "miscData"],
+                        "path": ["m_nonInheritedData", "boxData"],
                         "kind": "reference",
-                        "type": "Style::SVGBaselineShift"
+                        "type": "Style::BaselineShift"
                     }
                 },
-                "parser": "baseline | sub | super | <length-percentage>"
+                "parser": {
+                    "grammar": "baseline | sub | super | top | bottom | <length-percentage>",
+                    "grammar-comment": "The spec's 'center' keyword is not yet supported, and the legacy SVG 'baseline' keyword computes to 0."
+                }
             },
             "specification": {
-                "category": "svg",
-                "url": "https://www.w3.org/TR/SVG11/text.html#BaselineShiftProperty"
+                "category": "css-inline",
+                "url": "https://drafts.csswg.org/css-inline-3/#baseline-shift-property"
             }
         },
         "baseline-source": {
@@ -3207,7 +3216,7 @@
                 "ellipsis"
             ],
             "codegen-properties": {
-                "settings-flag": "cssLineClampEnabled",
+                "settings-flag": "cssLineClampLonghandsEnabled",
                 "computed": {
                     "value": {
                         "path": ["m_inheritedRareData"],
@@ -6551,6 +6560,7 @@
         },
         "dominant-baseline": {
             "animation-type": "discrete",
+            "inherited": true,
             "initial": "auto",
             "values": [
                 "auto",
@@ -6576,7 +6586,7 @@
             "codegen-properties": {
                 "computed": {
                     "value": {
-                        "path": ["m_svgData", "nonInheritedFlags"],
+                        "path": ["m_svgData", "inheritedFlags"],
                         "container": "struct",
                         "kind": "enum",
                         "type": "DominantBaseline"
@@ -6585,8 +6595,8 @@
                 "parser": "<<values>>"
             },
             "specification": {
-                "category": "svg",
-                "url": "https://w3c.github.io/svgwg/svg2-draft/text.html#DominantBaselineProperty"
+                "category": "css-inline",
+                "url": "https://drafts.csswg.org/css-inline-3/#propdef-dominant-baseline"
             }
         },
         "dynamic-range-limit": {
@@ -8894,7 +8904,7 @@
                 "auto"
             ],
             "codegen-properties": {
-                "settings-flag": "cssLineClampEnabled",
+                "settings-flag": "cssLineClampLonghandsEnabled",
                 "computed": {
                     "initial": {
                         "constexpr": true
@@ -10423,6 +10433,34 @@
             },
             "status": "in development"
         },
+        "portal-stage": {
+            "animation-type": "by computed value",
+            "initial": "auto",
+            "values": [
+                "auto"
+            ],
+            "codegen-properties": {
+                "comment": "The containing volume of a spatial portal's back spatial context: how far it reaches from the stage origin toward each side.",
+                "enable-if": "ENABLE_SPATIAL_PORTAL",
+                "settings-flag": "spatialPortalEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "reference",
+                        "type": "Style::PortalStage"
+                    }
+                },
+                "parser": {
+                    "function": "consumePortalStage",
+                    "grammar-unused": "[ auto | <length> ]{1,4} [ / [ auto | <length> ]{1,2} ]?",
+                    "grammar-unused-reason": "Needs support for slash-separated groups with repeated values."
+                }
+            },
+            "specification": {
+                "url": "https://drafts.csswg.org/css-spatial-1/#propdef-portal-stage"
+            },
+            "status": "in development"
+        },
         "portal-transform": {
             "animation-type": "by computed value",
             "initial": "auto",
@@ -10459,6 +10497,12 @@
                 {
                     "value": "-webkit-sticky",
                     "status": "deprecated"
+                },
+                {
+                    "value": "spatial-absolute",
+                    "status": "in development",
+                    "settings-flag": "propertySettings.spatialPortalEnabled",
+                    "enable-if": "ENABLE_SPATIAL_PORTAL"
                 }
             ],
             "codegen-properties": {
@@ -10467,7 +10511,7 @@
                         "path": ["m_nonInheritedFlags"],
                         "container": "struct",
                         "kind": "enum",
-                        "type": "PositionType"
+                        "type": "Style::PositionType"
                     }
                 },
                 "parser": "<<values>>"
@@ -11770,34 +11814,17 @@
             }
         },
         "vertical-align": {
-            "animation-type": "by computed value",
-            "initial": "baseline",
-            "values": [
-                "baseline",
-                "sub",
-                "super",
-                "top",
-                "text-top",
-                "middle",
-                "bottom",
-                "text-bottom",
-                {
-                    "value": "-webkit-baseline-middle",
-                    "status": "non-standard" 
-                }
+            "longhands": [
+                "baseline-source",
+                "alignment-baseline",
+                "baseline-shift"
             ],
             "codegen-properties": {
-                "computed": {
-                    "value": {
-                        "path": ["m_nonInheritedData", "boxData"],
-                        "kind": "reference",
-                        "type": "Style::VerticalAlign"
-                    }
-                },
                 "parser": {
+                    "function": "consumeVerticalAlignShorthand",
                     "accepts-quirky-length": true,
-                    "grammar": "<<values>> | <length-percentage>",
-                    "grammar-comment": "Current spec has 'vertical-align' specified as a shorthand with grammar '[ first | last] || <<'alignment-baseline'>> || <<'baseline-shift'>>'"
+                    "grammar-unused": "[ first | last ] || <'alignment-baseline'> || <'baseline-shift'>",
+                    "grammar-unused-reason": "Needs support for shorthand grammars."
                 }
             },
             "specification": {
@@ -13500,9 +13527,6 @@
                 "space-around",
                 "space-evenly",
                 "stretch",
-                "first",
-                "last",
-                "baseline",
                 "unsafe",
                 "safe",
                 "start",
@@ -13522,12 +13546,15 @@
                         "type": "Style::AlignContent"
                     }
                 },
+                "used": {
+                    "custom": true
+                },
                 "parser": {
                     "function": "consumeAlignContent",
-                    "grammar-unused": "normal | <baseline-position> | <content-distribution> | [ <overflow-position>? <content-position> ]",
+                    "grammar-unused": "normal | <content-distribution> | [ <overflow-position>? <content-position> ]",
                     "grammar-unused-reason": "Needs support for default values on optionals."
                 },
-                "comment": "Alternate definition in css-flexbox - flex-start | flex-end | center | space-between | space-around | stretch"
+                "comment": "Baseline alignment is not yet supported, so it must not parse."
             },
             "specification": {
                 "category": "css-align",
@@ -13884,6 +13911,9 @@
                         "kind": "value",
                         "type": "Style::JustifyContent"
                     }
+                },
+                "used": {
+                    "custom": true
                 },
                 "parser": {
                     "function": "consumeJustifyContent",
@@ -15404,7 +15434,7 @@
                     }
                 },
                 "parser": {
-                    "grammar": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error@(settings-flag=cssTextDecorationLineErrorValues) | grammar-error@(settings-flag=cssTextDecorationLineErrorValues)",
+                    "grammar": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error | grammar-error",
                     "exported": true
                 },
                 "applies-to-highlight-pseudo-elements": "yes"
@@ -15636,7 +15666,7 @@
                         "type": "Style::TextDecorationLine"
                     }
                 },
-                "parser": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error@(settings-flag=cssTextDecorationLineErrorValues) | grammar-error@(settings-flag=cssTextDecorationLineErrorValues)",
+                "parser": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error | grammar-error",
                 "comment": "FIXME: Should this be an alias of text-decoration-line?"
             },
             "status": "non-standard"
@@ -17239,6 +17269,28 @@
                 "url": "https://drafts.csswg.org/animation-triggers-1/#trigger-scope"
             }
         },
+        "timeline-trigger": {
+            "longhands": [
+                "timeline-trigger-name",
+                "timeline-trigger-source",
+                "timeline-trigger-activation-range-start",
+                "timeline-trigger-activation-range-end",
+                "timeline-trigger-active-range-start",
+                "timeline-trigger-active-range-end"
+            ],
+            "codegen-properties": {
+                "parser": {
+                    "function": "consumeTimelineTriggerShorthand",
+                    "grammar-unused": "none | [ <'timeline-trigger-name'> <'timeline-trigger-source'> [ <'timeline-trigger-activation-range'> [ / <'timeline-trigger-active-range'> ]? ]? ]#",
+                    "grammar-unused-reason": "Needs support for shorthand grammars."
+                },
+                "settings-flag": "animationTriggersEnabled"
+            },
+            "specification": {
+                "category": "animation-triggers",
+                "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger"
+            }
+        },
         "timeline-trigger-name": {
             "animation-type": "not animatable",
             "initial": "none",
@@ -17475,6 +17527,29 @@
             "specification": {
                 "category": "css-view-transitions",
                 "url": "https://drafts.csswg.org/css-view-transitions/#view-transition-name-prop"
+            }
+        },
+        "view-transition-scope": {
+            "animation-type": "discrete",
+            "initial": "none",
+            "values": [
+                "none",
+                "all"
+            ],
+            "codegen-properties": {
+                "settings-flag": "scopedViewTransitionsEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "enum",
+                        "type": "ViewTransitionScope"
+                    }
+                },
+                "parser": "<<values>>"
+            },
+            "specification": {
+                "category": "css-view-transitions",
+                "url": "https://drafts.csswg.org/css-view-transitions-2/#view-transition-scope-prop"
             }
         },
         "anchor-name": {
@@ -19903,6 +19978,7 @@
         },
         "<single-animation-timeline>": {
             "grammar": "auto | none | <dashed-ident> | <scroll()> | <view()>",
+            "exported": true,
             "specification": {
                 "category": "css-animations",
                 "url": "https://drafts.csswg.org/css-animations-2/#typedef-single-animation-timeline"
@@ -19916,7 +19992,7 @@
             }
         },
         "<single-animation-trigger>": {
-            "grammar": "none | [ <dashed-ident> <animation-action>+ ]+@(no-single-item-opt)",
+            "grammar": "none | [ <dashed-ident> <animation-action>+ ]{1,1}@(no-single-item-opt)",
             "specification": {
                 "category": "animation-triggers",
                 "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-animation-trigger"

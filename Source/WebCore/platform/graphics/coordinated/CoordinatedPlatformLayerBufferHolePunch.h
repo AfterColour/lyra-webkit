@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if USE(COORDINATED_GRAPHICS) && ENABLE(VIDEO)
+#if USE(COORDINATED_GRAPHICS) && (USE(GSTREAMER) || USE(EXTERNAL_HOLEPUNCH))
 #include "CoordinatedPlatformLayerBuffer.h"
 
 #if USE(GSTREAMER)
@@ -39,11 +39,9 @@ class IntRect;
 
 class CoordinatedPlatformLayerBufferHolePunch final : public CoordinatedPlatformLayerBuffer {
 public:
-    static std::unique_ptr<CoordinatedPlatformLayerBufferHolePunch> create(const IntSize&);
-    explicit CoordinatedPlatformLayerBufferHolePunch(const IntSize&);
+    static Ref<CoordinatedPlatformLayerBufferHolePunch> create(const IntSize&);
 #if USE(GSTREAMER)
-    static std::unique_ptr<CoordinatedPlatformLayerBufferHolePunch> create(const IntSize&, GstElement*, RefPtr<GStreamerQuirksManager>&&);
-    CoordinatedPlatformLayerBufferHolePunch(const IntSize&, GstElement*, RefPtr<GStreamerQuirksManager>&&);
+    static Ref<CoordinatedPlatformLayerBufferHolePunch> create(const IntSize&, GstElement*, RefPtr<GStreamerQuirksManager>&&);
 #endif
     virtual ~CoordinatedPlatformLayerBufferHolePunch();
 
@@ -52,11 +50,10 @@ public:
 #endif
 
 private:
-#if USE(TEXTURE_MAPPER)
-    void paintToTextureMapper(TextureMapper&, const FloatRect&, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0) override;
-#endif
-
+    explicit CoordinatedPlatformLayerBufferHolePunch(const IntSize&);
 #if USE(GSTREAMER)
+    CoordinatedPlatformLayerBufferHolePunch(const IntSize&, GstElement*, RefPtr<GStreamerQuirksManager>&&);
+
     GRefPtr<GstElement> m_videoSink;
     const RefPtr<GStreamerQuirksManager> m_quirksManager;
 #endif
@@ -66,4 +63,4 @@ private:
 
 SPECIALIZE_TYPE_TRAITS_COORDINATED_PLATFORM_LAYER_BUFFER_TYPE(CoordinatedPlatformLayerBufferHolePunch, Type::HolePunch)
 
-#endif // USE(COORDINATED_GRAPHICS) && ENABLE(VIDEO)
+#endif // USE(COORDINATED_GRAPHICS) && (USE(GSTREAMER) || USE(EXTERNAL_HOLEPUNCH))

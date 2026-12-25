@@ -526,6 +526,9 @@ fast/repaint/align-content-center-in-composited-layer.html [ Skip ]
 fast/repaint/layer-repaint-with-layout-delta-1.html [ Skip ]
 fast/repaint/layer-repaint-with-layout-delta-2.html [ Skip ]
 
+# DumpRenderTree ignores the second argument of setGeolocationPermission, so the grant stays precise and the position is not coarsened.
+webkit.org/b/335529 http/tests/geolocation/approximate-grant-ui-process-coarsens.html [ Skip ]
+
 # rdar://182904432 ([macOS 27 wk1] 2 loader/navigation-policy/should-open-external-urls/user-gesture tests are constant TEXT failures)
 [ GoldenGate ] loader/navigation-policy/should-open-external-urls/user-gesture-target-blank-without-flag.html [ Skip ]
 [ GoldenGate ] loader/navigation-policy/should-open-external-urls/user-gesture-window-open-with-flag.html [ Skip ]
@@ -563,4 +566,10 @@ fast/repaint/layer-repaint-with-layout-delta-2.html [ Skip ]
 # Requires the GPU process to host the video layer.
 media/media-source/media-source-real-video-layer-size-after-leaving-viewport.html [ Skip ]
 
+# MSE doesn't support VP9 profile 1 in MP4 without the GPU process.
+media/media-source/media-source-vp9-mp4-profile1-colors.html [ Skip ]
+
 webkit.org/b/158420 http/tests/navigation/redirect-to-fragment2.html [ Failure ]
+
+# The network process document record only exists in WebKit2.
+http/tests/network-document-record [ Skip ]

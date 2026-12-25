@@ -16,19 +16,30 @@
 #include "libANGLE/renderer/metal/DisplayMtl.h"
 #include "libANGLE/renderer/metal/RenderBufferMtl.h"
 #include "libANGLE/renderer/metal/TextureMtl.h"
+#include "libANGLE/renderer/metal/mtl_utils.h"
 
 namespace rx
 {
 
 namespace
 {
-angle::FormatID intendedFormatForMTLTexture(id<MTLTexture> texture,
-                                            const egl::AttributeMap &attribs)
+struct MetalTextureImageFormat
+{
+    // The GL format of the image and of its targets.
+    GLenum sizedInternalFormat = GL_NONE;
+    // The intended format of the Metal texture.
+    angle::FormatID intendedFormatId = angle::FormatID::NONE;
+    // Whether the image keeps the B, G, R order of the Metal texture, which no GL format gives.
+    bool isBGRX = false;
+};
+
+MetalTextureImageFormat GetMetalTextureImageFormat(id<MTLTexture> texture,
+                                                   const egl::AttributeMap &attribs)
 {
     angle::FormatID angleFormatId = mtl::Format::MetalToAngleFormatID(texture.pixelFormat);
     if (angleFormatId == angle::FormatID::NONE)
     {
-        return angle::FormatID::NONE;
+        return {};
     }
 
     const angle::Format *textureAngleFormat = &angle::Format::Get(angleFormatId);
@@ -44,13 +55,30 @@ angle::FormatID intendedFormatForMTLTexture(id<MTLTexture> texture,
         const auto format = gl::Format(internalFormat, type);
         if (!format.valid())
         {
-            return angle::FormatID::NONE;
+            return {};
         }
 
         sizedInternalFormat = format.info->sizedInternalFormat;
     }
 
-    return angle::Format::InternalFormatToID(sizedInternalFormat);
+    // EGL_ANGLE_metal_texture_client_buffer: the 8-bit RGB internal formats don't define the order
+    // of the components in memory, so an image with one of them keeps the B, G, R order of a
+    // texture that stores B, G, R, A, and doesn't use the fourth byte. This is the layout of RGB
+    // IOSurface pbuffers of 'BGRA' IOSurfaces (EGL_ANGLE_iosurface_client_buffer). The other
+    // internal formats reinterpret the texture in the order of their components.
+    const bool isBGRATexture = texture.pixelFormat == MTLPixelFormatBGRA8Unorm ||
+                               texture.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB;
+    if (isBGRATexture && sizedInternalFormat == GL_RGB8)
+    {
+        return {sizedInternalFormat, angle::FormatID::B8G8R8X8_UNORM, true};
+    }
+    if (isBGRATexture && sizedInternalFormat == GL_SRGB8)
+    {
+        return {sizedInternalFormat, angle::FormatID::B8G8R8X8_UNORM_SRGB, true};
+    }
+
+    const angle::FormatID intendedFormatId = angle::Format::InternalFormatToID(sizedInternalFormat);
+    return {angle::Format::Get(intendedFormatId).glInternalFormat, intendedFormatId, false};
 }
 }  // anonymous namespace
 
@@ -79,8 +107,17 @@ egl::Error TextureImageSiblingMtl::ValidateClientBuffer(const DisplayMtl *displa
         return egl::Error(EGL_BAD_ATTRIBUTE);
     }
 
-    angle::FormatID angleFormatId = intendedFormatForMTLTexture(texture, attribs);
-    const mtl::Format &format     = display->getPixelFormat(angleFormatId);
+    // The implementation renders to the texture, such as to initialize the alpha of an image whose
+    // format has no alpha (EGL_ANGLE_metal_texture_client_buffer). The usage is a property of
+    // <buffer>, not of an attribute.
+    if ((texture.usage & MTLTextureUsageRenderTarget) == 0)
+    {
+        return egl::Error(EGL_BAD_PARAMETER,
+                          "Metal texture usage lacks MTLTextureUsageRenderTarget");
+    }
+
+    const MetalTextureImageFormat imageFormat = GetMetalTextureImageFormat(texture, attribs);
+    const mtl::Format &format = display->getPixelFormat(imageFormat.intendedFormatId);
     if (!format.valid())
     {
         return egl::Error(EGL_BAD_ATTRIBUTE, "Unrecognized format");
@@ -125,8 +162,9 @@ angle::Result TextureImageSiblingMtl::initImpl(DisplayMtl *displayMtl)
 {
     mNativeTexture = mtl::Texture::MakeFromMetal((__bridge id<MTLTexture>)(mBuffer));
 
-    angle::FormatID angleFormatId = intendedFormatForMTLTexture(mNativeTexture->get(), mAttribs);
-    mFormat                       = displayMtl->getPixelFormat(angleFormatId);
+    const MetalTextureImageFormat imageFormat =
+        GetMetalTextureImageFormat(mNativeTexture->get(), mAttribs);
+    mFormat = displayMtl->getPixelFormat(imageFormat.intendedFormatId);
 
     if (mNativeTexture->textureType() == MTLTextureType2DArray ||
         mNativeTexture->pixelFormat() != mFormat.metalFormat)
@@ -137,6 +175,14 @@ angle::Result TextureImageSiblingMtl::initImpl(DisplayMtl *displayMtl)
         mNativeTexture = baseTexture->createSliceMipViewWithCompatibleFormat(
             textureArraySlice, mtl::kZeroNativeMipLevel, mFormat.metalFormat);
     }
+    else if (mNativeTexture->mipmapLevels() > 1)
+    {
+        // The image is level 0 of the texture. Its targets use a view of only that level, so that
+        // glGenerateMipmap on a target, which makes the target stop using the image
+        // (EGL_KHR_image_base), generates the levels in storage of its own and doesn't write the
+        // other levels of the texture.
+        mNativeTexture = mNativeTexture->createMipView(mtl::kZeroNativeMipLevel);
+    }
 
     if (mNativeTexture)
     {
@@ -146,7 +192,12 @@ angle::Result TextureImageSiblingMtl::initImpl(DisplayMtl *displayMtl)
         mNativeTexture->setEstimatedByteSize(resourceSize);
     }
 
-    mGLFormat = gl::Format(mFormat.intendedAngleFormat().glInternalFormat);
+    mGLFormat = gl::Format(imageFormat.sizedInternalFormat);
+    // The targets store the image in the format of its GL format, except in the B, G, R, X layout.
+    mTargetFormat = imageFormat.isBGRX
+                        ? mFormat
+                        : displayMtl->getPixelFormat(angle::Format::InternalFormatToID(
+                              mGLFormat.info->sizedInternalFormat));
 
     mRenderable = mFormat.getCaps().depthRenderable || mFormat.getCaps().colorRenderable;
 
@@ -154,10 +205,50 @@ angle::Result TextureImageSiblingMtl::initImpl(DisplayMtl *displayMtl)
     // them as texturable as well.
     mTextureable = mFormat.getCaps().filterable || mRenderable;
 
+    if (mNativeTexture && !mFormat.hasDepthOrStencilBits())
+    {
+        // Rendering to the image doesn't write the channels that its format doesn't have. The
+        // views of the texture share the mask.
+        mNativeTexture->setColorWritableMask(mtl::GetEmulatedColorWriteMask(mFormat));
+
+        // OpenGL ES 3.0 sections 3.9.2.1 (table 3.24) and 4.3.2: sampling and reading an image
+        // whose format has no alpha return an alpha of 1, so the alpha of the Metal texture is
+        // initialized to 1, with a draw or with the load action of a clear. The Metal texture can
+        // be rendered to (ValidateClientBuffer()).
+        mEmulatedAlphaNeedsInit =
+            mtl::HasEmulatedAlpha(mFormat) && mFormat.getCaps().colorRenderable;
+    }
+
     return angle::Result::Continue;
 }
 
-void TextureImageSiblingMtl::onDestroy(const egl::Display *display)
+gl::InitState TextureImageSiblingMtl::getInitState() const
+{
+    return mEmulatedAlphaNeedsInit ? gl::InitState::MayNeedInit : gl::InitState::Initialized;
+}
+
+angle::Result TextureImageSiblingMtl::initializeEmulatedAlpha(const gl::Context *context)
+{
+    ASSERT(mEmulatedAlphaNeedsInit);
+    // A cube texture has a level 0 image for each face. Other textures are 2D, an array slice is
+    // a 2D view.
+    const bool isCube      = mNativeTexture->textureType() == MTLTextureTypeCube;
+    const size_t faceCount = isCube ? gl::kCubeFaceCount : 1;
+    for (size_t face = 0; face < faceCount; ++face)
+    {
+        const gl::ImageIndex index =
+            isCube ? gl::ImageIndex::MakeCubeMapFace(gl::CubeFaceIndexToTextureTarget(face), 0)
+                   : gl::ImageIndex::Make2D(0);
+        // Initialize only the alpha channel, with a draw that keeps the other channels.
+        ANGLE_TRY(mtl::InitializeTextureContentsGPU(
+            context, mNativeTexture, mFormat, mtl::ImageNativeIndex::FromBaseZeroGLIndex(index),
+            MTLColorWriteMaskAlpha));
+    }
+    mEmulatedAlphaNeedsInit = false;
+    return angle::Result::Continue;
+}
+
+void TextureImageSiblingMtl::onDestroy(const egl::ThreadSafeDisplay *display)
 {
     mNativeTexture = nullptr;
 }
@@ -204,7 +295,7 @@ ImageMtl::ImageMtl(const egl::ImageState &state, const gl::Context *context) : I
 
 ImageMtl::~ImageMtl() {}
 
-void ImageMtl::onDestroy(const egl::Display *display)
+void ImageMtl::onDestroy(const egl::ThreadSafeDisplay *display)
 {
     mNativeTexture = nullptr;
 }
@@ -217,6 +308,7 @@ egl::Error ImageMtl::initialize(const egl::Display *display)
             GetImplAs<TextureImageSiblingMtl>(GetAs<egl::ExternalImageSibling>(mState.source));
 
         mNativeTexture = externalImageSibling->getTexture();
+        mFormat        = externalImageSibling->getTargetFormatMtl();
 
         switch (mNativeTexture->textureType())
         {
@@ -246,8 +338,41 @@ angle::Result ImageMtl::orphan(const gl::Context *context, egl::ImageSibling *si
     {
         mNativeTexture = nullptr;
     }
+    else if (mState.target == EGL_METAL_TEXTURE_ANGLE && mState.source && context &&
+             context->isRobustResourceInitEnabled() && !context->isContextLost())
+    {
+        // A target that leaves the image has initialized all of it first
+        // (ImageSibling::resolveDeferredInitForRelease()), which wrote the emulated alpha: with the
+        // initialization of the alpha, of all channels, or with a clear of all of the target with
+        // the load action. Later targets don't initialize the alpha again.
+        GetImplAs<TextureImageSiblingMtl>(GetAs<egl::ExternalImageSibling>(mState.source))
+            ->onEmulatedAlphaInitialized();
+    }
 
     return angle::Result::Continue;
+}
+
+angle::Result ImageMtl::onBindAsTarget(const gl::Context *context,
+                                       TextureImageSiblingMtl **deferredInitOut)
+{
+    *deferredInitOut = nullptr;
+    // The source of an image of a Metal texture is never orphaned, it lives as long as the image.
+    if (mState.target != EGL_METAL_TEXTURE_ANGLE || !mState.source)
+    {
+        return angle::Result::Continue;
+    }
+    TextureImageSiblingMtl *externalImageSibling =
+        GetImplAs<TextureImageSiblingMtl>(GetAs<egl::ExternalImageSibling>(mState.source));
+    if (!externalImageSibling->emulatedAlphaNeedsInit())
+    {
+        return angle::Result::Continue;
+    }
+    if (context->isRobustResourceInitEnabled())
+    {
+        *deferredInitOut = externalImageSibling;
+        return angle::Result::Continue;
+    }
+    return externalImageSibling->initializeEmulatedAlpha(context);
 }
 
 }  // namespace rx

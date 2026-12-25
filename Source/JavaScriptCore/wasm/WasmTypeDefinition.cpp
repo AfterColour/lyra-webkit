@@ -131,7 +131,7 @@ bool RTT::isStrictSubRTT(const RTT& parent) const
     return &parent == displayEntry(parent.displaySizeExcludingThis());
 }
 
-String RTT::toString() const
+RefPtr<StringImpl> RTT::toString() const
 {
     return WTF::toString(*this);
 }
@@ -146,7 +146,7 @@ RTTGroup::~RTTGroup()
     // were later reused). With today's tryCleanup this destructor fires
     // only for the duplicate-on-insert path where the members are about to
     // be destroyed too -- the null-out is defensive for future reclamation.
-    for (auto& rtt : m_rtts)
+    for (Ref rtt : m_rtts)
         rtt->setCanonicalGroup(nullptr, 0);
 }
 
@@ -631,12 +631,6 @@ bool TypeInformation::isRefWithRecursiveReference(StorageType storageType)
     return isRefWithRecursiveReference(storageType.as<Type>());
 }
 
-Ref<const RTT> TypeInformation::getCanonicalRTT(TypeIndex type)
-{
-    // External TypeIndex form: a direct RTT pointer. No lookup needed.
-    return *std::bit_cast<const RTT*>(type);
-}
-
 // =====================================================================
 // Isorecursive recursion-group canonicalization.
 //
@@ -669,7 +663,7 @@ unsigned CanonicalRecursionGroupEntryHash::hash(const CanonicalRecursionGroupEnt
     const auto& rtts = entry.group->rtts();
     GroupLookup lookup { entry.group };
     unsigned h = rtts.size();
-    for (const auto& rtt : rtts)
+    for (Ref rtt : rtts)
         h = WTF::pairIntHash(h, hashRTTForRecGroup(rtt, lookup));
 
     entry.group->setHash(h);
@@ -698,7 +692,7 @@ bool CanonicalRecursionGroupEntry::operator==(const CanonicalRecursionGroupEntry
 
 unsigned CanonicalSingletonEntryHash::hash(const CanonicalSingletonEntry& entry)
 {
-    return hashRTTForRecGroup(entry.rtt.get(), SingletonSelfRef { entry.rtt.get() });
+    return hashRTTForRecGroup(protect(entry.rtt).get(), SingletonSelfRef { entry.rtt.get() });
 }
 
 bool CanonicalSingletonEntryHash::equal(const CanonicalSingletonEntry& a, const CanonicalSingletonEntry& b)
@@ -763,14 +757,15 @@ Vector<Ref<const RTT>> TypeInformation::canonicalizeRecursionGroupImpl(TypeSecti
     CanonicalRecursionGroupEntry candidate { candidateGroup.copyRef() };
     auto addResult = m_canonicalRecursionGroups.add(WTF::move(candidate));
     if (!addResult.isNewEntry) {
-        for (const Ref<const RTT>& member : candidateGroup->rtts())
+        for (Ref member : candidateGroup->rtts())
             breakCyclesForReclamation(member.get());
     }
     return addResult.iterator->group->rtts();
 }
 
-Ref<const RTT> TypeInformation::canonicalizeSingletonImpl(TypeSectionState* state, const RecursionGroup* recursionGroup, Ref<const RTT>&& candidate)
+Ref<const RTT> TypeInformation::canonicalizeSingletonImpl(TypeSectionState* state, const RecursionGroup* recursionGroup, Ref<const RTT>&& candidateMoveIn)
 {
+    const Ref candidate = WTF::move(candidateMoveIn);
     // Rewrite self-ref placeholders to the candidate RTT so hash/equal can
     // detect self-refs by pointer identity.
     if (candidate->hasRecursiveReference()) {
@@ -838,20 +833,20 @@ bool TypeInformation::isReferenceValueAssignable(JSValue refValue, bool allowNul
         return false;
     }
 
-    RefPtr rtt = TypeInformation::getCanonicalRTT(typeIndex);
-    switch (rtt->kind()) {
+    const RTT& rtt = TypeInformation::canonicalRTT(typeIndex);
+    switch (rtt.kind()) {
     case RTTKind::Function: {
         WebAssemblyFunctionBase* funcRef = dynamicDowncast<WebAssemblyFunctionBase>(refValue);
         if (!funcRef)
             return false;
-        return funcRef->rtt()->isSubRTT(*rtt);
+        return funcRef->rtt()->isSubRTT(rtt);
     }
     case RTTKind::Array:
     case RTTKind::Struct: {
         auto* object = dynamicDowncast<WebAssemblyGCObjectBase>(refValue);
         if (!object)
             return false;
-        return object->rtt().isSubRTT(*rtt);
+        return object->rtt().isSubRTT(rtt);
     }
     }
 
@@ -881,26 +876,15 @@ void TypeInformation::tryCleanup()
     // Bacon-Rajan synchronous cycle collection. Snapshot -> trial-decrement
     // internal edges -> restore via BFS from roots -> sweep zeros.
 
-    auto forEachCandidateGroup = [&](auto&& cb) {
-        for (const auto& entry : info.m_canonicalRecursionGroups)
-            cb(entry.group.get());
-    };
-    auto forEachCandidateRTT = [&](auto&& cb) {
-        forEachCandidateGroup([&](auto& group) {
-            for (const auto& rtt : group.rtts())
-                cb(rtt.get());
-        });
-        for (const auto& entry : info.m_canonicalSingletonGroups)
-            cb(entry.rtt.get());
-    };
-
-    // Phase 1: snapshot refCount() into scratch.
-    forEachCandidateGroup([](const RTTGroup& group) {
-        group.setVirtualRefCount(group.refCount());
-    });
-    forEachCandidateRTT([](const RTT& rtt) {
-        rtt.setVirtualRefCount(rtt.refCount());
-    });
+    // Phase 1: snapshot refCount() into scratch. Nothing in this phase may take a reference, since the snapshot would
+    // count it. Later phases only use the scratch counts.
+    for (const auto& entry : info.m_canonicalRecursionGroups) {
+        entry.group->setVirtualRefCount(entry.group->refCount());
+        for (const auto& rtt : entry.group->rtts())
+            rtt->setVirtualRefCount(rtt->refCount());
+    }
+    for (const auto& entry : info.m_canonicalSingletonGroups)
+        entry.rtt->setVirtualRefCount(entry.rtt->refCount());
 
     auto decRTT = [](const RTT* tgt) {
         if (!tgt)
@@ -933,12 +917,12 @@ void TypeInformation::tryCleanup()
         decGroup(&group);
         for (const auto& rtt : group.rtts()) {
             decRTT(rtt.ptr());
-            decEdgesFromRTT(rtt.get());
+            decEdgesFromRTT(protect(rtt));
         }
     }
     for (const auto& entry : info.m_canonicalSingletonGroups) {
         decRTT(entry.rtt.ptr());
-        decEdgesFromRTT(entry.rtt.get());
+        decEdgesFromRTT(protect(entry.rtt));
     }
 
     // Phase 3: transitive-closure restore from any object still > 0.
@@ -947,14 +931,20 @@ void TypeInformation::tryCleanup()
 
     // After trial-decrement, if group / RTT are still non-zero count,
     // this indicates that they are actually referenced outside of this registry.
-    forEachCandidateRTT([&](const RTT& rtt) {
-        if (rtt.virtualRefCount() > 0)
-            rttWorklist.append(&rtt);
-    });
-    forEachCandidateGroup([&](const RTTGroup& group) {
-        if (group.virtualRefCount() > 0)
-            groupWorklist.append(&group);
-    });
+    for (const auto& entry : info.m_canonicalRecursionGroups) {
+        for (const auto& rtt : entry.group->rtts()) {
+            if (rtt->virtualRefCount() > 0)
+                rttWorklist.append(rtt.ptr());
+        }
+    }
+    for (const auto& entry : info.m_canonicalSingletonGroups) {
+        if (entry.rtt->virtualRefCount() > 0)
+            rttWorklist.append(entry.rtt.ptr());
+    }
+    for (const auto& entry : info.m_canonicalRecursionGroups) {
+        if (entry.group->virtualRefCount() > 0)
+            groupWorklist.append(entry.group.ptr());
+    }
 
     // Then restore virtualRefCount non-zero which are reachable from the above really live RTTs and groups.
     auto incRTT = [&](const RTT* tgt) {
@@ -977,7 +967,7 @@ void TypeInformation::tryCleanup()
     while (!rttWorklist.isEmpty() || !groupWorklist.isEmpty()) {
         while (!groupWorklist.isEmpty()) {
             const RTTGroup* group = groupWorklist.takeLast();
-            for (const auto& rtt : group->rtts())
+            for (Ref rtt : group->rtts())
                 incRTT(rtt.ptr());
         }
         while (!rttWorklist.isEmpty()) {
@@ -1000,14 +990,14 @@ void TypeInformation::tryCleanup()
         // destructor cascade can drive each member's refcount to 0 once the
         // table entry drops.
         for (const auto& member : group.rtts())
-            breakCyclesForReclamation(member.get());
+            breakCyclesForReclamation(protect(member).get());
         return true;
     });
 
     info.m_canonicalSingletonGroups.removeIf([&](const CanonicalSingletonEntry& entry) {
         if (entry.rtt->virtualRefCount() > 0)
             return false;
-        breakCyclesForReclamation(entry.rtt.get());
+        breakCyclesForReclamation(protect(entry.rtt).get());
         return true;
     });
 
@@ -1094,15 +1084,40 @@ void Type::dump(PrintStream& out) const
     }
 }
 
-void RTT::ensureArgumINTBytecode(const CallInformation& callCC) const
+uint32_t RTT::headerAndArgumentStackSizeInBytes(CallRole role) const
+{
+    ASSERT(kind() == RTTKind::Function);
+    static_assert(!(sizeof(CallerFrameAndPC) % stackAlignmentBytes()));
+
+    uint32_t calleeSize = m_calleeHeaderAndArgumentStackSizeInBytes.loadRelaxed();
+    if (!calleeSize) {
+        size_t computed = wasmCallingConvention().headerAndArgumentStackSizeInBytes(*this, CallRole::Callee);
+        ASSERT(computed >= WasmCallingConvention::headerIncludingThisSizeInBytes(CallRole::Callee));
+        calleeSize = static_cast<uint32_t>(computed);
+        m_calleeHeaderAndArgumentStackSizeInBytes.storeRelaxed(calleeSize);
+    }
+    if (role == CallRole::Caller) {
+        ASSERT(calleeSize > sizeof(CallerFrameAndPC));
+        return calleeSize - sizeof(CallerFrameAndPC);
+    }
+    return calleeSize;
+}
+
+void RTT::ensureIPIntCalleeBytecode() const
 {
     ASSERT(kind() == RTTKind::Function);
 
+    if (m_argumINTBytecode.get() && m_uINTBytecode.get())
+        return;
+
     constexpr static int NUM_ARGUMINT_GPRS = 8;
     constexpr static int NUM_ARGUMINT_FPRS = 8;
-
     ASSERT_UNUSED(NUM_ARGUMINT_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_ARGUMINT_GPRS);
     ASSERT_UNUSED(NUM_ARGUMINT_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_ARGUMINT_FPRS);
+
+    CallInformation callCC = wasmCallingConvention().callInformationFor(*this, CallRole::Callee);
+    ASSERT(callCC.headerAndArgumentStackSizeInBytes >= callCC.headerIncludingThisSizeInBytes);
+    m_calleeHeaderAndArgumentStackSizeInBytes.storeRelaxed(static_cast<uint32_t>(callCC.headerAndArgumentStackSizeInBytes));
 
     m_argumINTBytecode.ensure([&] {
         auto numArgs = argumentCount();
@@ -1139,37 +1154,25 @@ void RTT::ensureArgumINTBytecode(const CallInformation& callCC) const
         ASSERT(candidate->last() == static_cast<uint8_t>(IPInt::ArgumINTBytecode::End));
         return candidate;
     });
-}
-
-void RTT::ensureUINTBytecode(const CallInformation& returnCC) const
-{
-    ASSERT(kind() == RTTKind::Function);
-
-    // uINT: the interpreter smaller than mINT
-    constexpr static int NUM_UINT_GPRS = 8;
-    constexpr static int NUM_UINT_FPRS = 8;
-    ASSERT_UNUSED(NUM_UINT_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_UINT_GPRS);
-    ASSERT_UNUSED(NUM_UINT_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_UINT_FPRS);
 
     m_uINTBytecode.ensure([&] {
-        // Offset past the last stack-typed return, in signature order.
         uint32_t topOfReturnStackFPOffset = 0;
-        for (const auto& argLoc : returnCC.results) {
+        for (const auto& argLoc : callCC.results) {
             if (argLoc.location.isStack())
                 topOfReturnStackFPOffset = argLoc.location.offsetFromFP() + bytesForWidth(argLoc.width);
         }
 
         auto encode = [&](unsigned index) -> uint8_t {
-            const ArgumentLocation& argLoc = returnCC.results[index];
+            const ArgumentLocation& argLoc = callCC.results[index];
             const ValueLocation& loc = argLoc.location;
 
             if (loc.isGPR()) {
-                ASSERT_UNUSED(NUM_UINT_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_UINT_GPRS);
+                ASSERT_UNUSED(NUM_ARGUMINT_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_ARGUMINT_GPRS);
                 return static_cast<uint8_t>(IPInt::UINTBytecode::RetGPR) + GPRInfo::toArgumentIndex(loc.gpr());
             }
 
             if (loc.isFPR()) {
-                ASSERT_UNUSED(NUM_UINT_FPRS, FPRInfo::toArgumentIndex(loc.fpr()) < NUM_UINT_FPRS);
+                ASSERT_UNUSED(NUM_ARGUMINT_FPRS, FPRInfo::toArgumentIndex(loc.fpr()) < NUM_ARGUMINT_FPRS);
                 return static_cast<uint8_t>(IPInt::UINTBytecode::RetFPR) + FPRInfo::toArgumentIndex(loc.fpr());
             }
 
@@ -1186,7 +1189,7 @@ void RTT::ensureUINTBytecode(const CallInformation& returnCC) const
 
         // Layout: [topOfReturnStackFPOffset : u32][encode(last)..encode(first)][End].
         // Results are consumed in reverse by the uINT dispatcher, so emit in reverse.
-        unsigned size = returnCC.results.size();
+        unsigned size = callCC.results.size();
         auto headerBytes = std::bit_cast<std::array<uint8_t, sizeof(uint32_t)>>(topOfReturnStackFPOffset);
         auto candidate = IPIntSharedBytecode::createWithSizeFromGenerator(sizeof(uint32_t) + size + 1,
             [&](size_t index) -> uint8_t {

@@ -221,9 +221,9 @@ static inline LayoutSize scrollbarLogicalSize(const RenderBox& renderer)
 static LayoutUnit fontMetricsBasedBaseline(const RenderBox& renderBox)
 {
     CheckedRef firstLineStyle = renderBox.firstLineStyle();
-    auto& fontMetrics = firstLineStyle->metricsOfPrimaryFont();
-    auto fontHeight = LayoutUnit { fontMetrics.ascent() } + LayoutUnit { fontMetrics.descent() };
-    return LayoutUnit { fontMetrics.ascent() + (renderBox.lineHeight() - fontHeight) / 2 };
+    CheckedRef fontMetrics = firstLineStyle->metricsOfPrimaryFont();
+    auto fontHeight = LayoutUnit { fontMetrics->ascent() } + LayoutUnit { fontMetrics->descent() };
+    return LayoutUnit { fontMetrics->ascent() + (renderBox.lineHeight() - fontHeight) / 2 };
 }
 
 static bool usesLegacyScrollContainerBaseline(const RenderBlockFlow& blockFlow)
@@ -231,6 +231,8 @@ static bool usesLegacyScrollContainerBaseline(const RenderBlockFlow& blockFlow)
     // "However, for legacy reasons if its baseline-source is auto (the initial value) a block-level or inline-level block container
     // that is a block-axis scroll container always has a last baseline set, whose baselines all correspond to its block-end margin edge."
     // https://drafts.csswg.org/css-align-3/#baseline-export
+    if (!isScrollableOverflow(blockFlow.effectiveOverflowBlockDirection()))
+        return false;
     return blockFlow.style().baselineSource() == BaselineSource::Auto;
 }
 
@@ -306,7 +308,7 @@ static std::optional<LayoutUnit> lastInflowBoxBaseline(const RenderBlock& blockC
             continue;
         }
 
-        if (isAnyOf<RenderFlexibleBox, RenderGrid, RenderBlockFlow, RenderTextControlInnerContainer, RenderMenuList>(*inflowBox)) {
+        if (isAnyOf<RenderFlexibleBox, RenderGrid, RenderBlockFlow, RenderTextControlInnerContainer>(*inflowBox)) {
             if (auto baseline = baselineForBox(*inflowBox)) {
                 auto baselineValue = inflowBox->logicalTop() + *baseline;
                 return baselineValue;
@@ -376,10 +378,15 @@ static std::optional<LayoutUnit> baselineForBox(const RenderBox& renderBox)
     }
 #endif
 
-    if (is<RenderButton>(renderBox)) {
-        // We cannot rely on RenderFlexibleBox::baselinePosition() because of flexboxes have some special behavior
-        // regarding baselines that shouldn't apply to buttons.
-        return renderBox.lastLineBaseline();
+    if (CheckedPtr button = dynamicDowncast<RenderButton>(renderBox)) {
+        // The empty line of an empty <input type=button> doesn't give it a baseline.
+        if (!button->firstChild())
+            return { };
+        // Unlike other scroll containers, a scrollable button keeps the baseline of its content (clamped like below).
+        auto baseline = button->lastLineBaseline();
+        if (baseline && (button->isScrollContainerX() || button->isScrollContainerY()))
+            baseline = std::clamp(*baseline, LayoutUnit { }, button->logicalHeight());
+        return baseline;
     }
 
     if (CheckedPtr textControl = dynamicDowncast<RenderTextControlSingleLine>(renderBox)) {
@@ -420,8 +427,11 @@ static std::optional<LayoutUnit> baselineForBox(const RenderBox& renderBox)
     if (is<RenderMultiColumnSet>(renderBox))
         return renderBox.lastLineBaseline();
 
-    if (isAnyOf<RenderMenuList, RenderTextControlInnerContainer>(renderBox)) {
-        // Both menu list and inner container are types of flex box but they behave slightly differently so always check them before checking for flex.
+    if (is<RenderMenuList>(renderBox))
+        return lastInflowBoxBaseline(downcast<RenderBlock>(renderBox));
+
+    if (is<RenderTextControlInnerContainer>(renderBox)) {
+        // The inner container is a flex box that behaves slightly differently, so check it before checking for flex.
         return lastInflowBoxBaseline(downcast<RenderBlock>(renderBox));
     }
 
@@ -439,7 +449,7 @@ static std::optional<LayoutUnit> baselineForBox(const RenderBox& renderBox)
         return { };
     }
 
-    if (renderBox.element() && renderBox.element()->isFormControlElement()) {
+    if (renderBox.isFormControlElementRenderer()) {
         // For "leaf" theme objects like checkbox, let the theme decide what the baseline position is.
         if (renderBox.style().hasUsedAppearance() && !renderBox.theme().isControlContainer(renderBox.style().usedAppearance()))
             return renderBox.theme().baselinePosition(renderBox);

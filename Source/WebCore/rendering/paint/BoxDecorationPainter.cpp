@@ -42,6 +42,7 @@
 #include "LocalFrameViewInlines.h"
 #include "Page.h"
 #include "PaintInfo.h"
+#include "PaintSelectionFillTracker.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderElementInlines.h"
@@ -60,8 +61,9 @@
 
 namespace WebCore {
 namespace Paint {
-BoxDecorationPainter::BoxDecorationPainter(RenderBox& renderer, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-    : m_renderer(renderer)
+BoxDecorationPainter::BoxDecorationPainter(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+    : m_box(box)
+    , m_renderer(box.renderer())
     , m_paintInfo(paintInfo)
     , m_paintOffset(paintOffset)
 {
@@ -85,7 +87,7 @@ void BoxDecorationPainter::paintBoxDecorations()
         return;
     }
 
-    LayoutRect paintRect = m_renderer->borderBoxRect();
+    LayoutRect paintRect = m_box.borderBoxRect();
     paintRect.moveBy(m_paintOffset);
     m_renderer->adjustBorderBoxRectForPainting(paintRect);
 
@@ -121,7 +123,7 @@ void BoxDecorationPainter::paintBoxDecorations()
         if (compositeOuterShadowAndShapeAsGroup)
             m_paintInfo.context().setCompositeOperation(CompositeOperator::PlusLighter);
         auto borderShape = BorderShapePainter::shapeForBorderRect(m_renderer->usedStyle(), paintRect);
-        borderShape.clipToOuterShape(m_paintInfo.context(), m_renderer->document().pixelSnappingScaleFactor());
+        borderShape.clipToOuterShape(m_paintInfo.context(), m_renderer->documentState().pixelSnappingScaleFactor);
         m_paintInfo.context().beginTransparencyLayer(1);
     }
 
@@ -135,13 +137,15 @@ void BoxDecorationPainter::paintBoxDecorations()
             borderOrBackgroundPaintingIsNeeded = theme.paint(m_renderer, m_paintInfo, paintRect);
     }
 
-    BorderPainter borderPainter { m_renderer, m_paintInfo };
+    BorderPainter borderPainter { m_box, m_paintInfo };
 
     if (borderOrBackgroundPaintingIsNeeded) {
         if (bleedAvoidance == BleedAvoidance::BackgroundOverBorder)
             borderPainter.paintBorder(paintRect, m_renderer->usedStyle(), bleedAvoidance);
 
         backgroundPainter.paintBackground(paintRect, bleedAvoidance);
+        if (m_renderer->hasBackground())
+            didPaintOverSelection(m_paintInfo, paintRect);
 
         if (style->hasUsedAppearance()) {
             if (RefPtr control = m_renderer->controlPartForDecorations())
@@ -207,9 +211,9 @@ void BoxDecorationPainter::paintBoxDecorations()
         m_paintInfo.context().endTransparencyLayer();
 }
 
-void BoxDecorationPainter::paintTableDecorations(RenderTable& table)
+void BoxDecorationPainter::paintTableDecorations(const RenderTable& table)
 {
-    LayoutRect rect(m_paintOffset, table.borderBoxSize());
+    LayoutRect rect(m_paintOffset, m_box.borderBoxSize());
     m_renderer->adjustBorderBoxRectForPainting(rect);
 
     BackgroundPainter backgroundPainter { table, m_paintInfo };
@@ -225,7 +229,7 @@ void BoxDecorationPainter::paintTableDecorations(RenderTable& table)
         // beginning the layer).
         stateSaver.save();
         auto borderShape = BorderShapePainter::shapeForBorderRect(table.usedStyle(), rect);
-        borderShape.clipToOuterShape(m_paintInfo.context(), table.document().deviceScaleFactor());
+        borderShape.clipToOuterShape(m_paintInfo.context(), table.documentState().deviceScaleFactor);
         m_paintInfo.context().beginTransparencyLayer(1);
     }
 
@@ -233,39 +237,39 @@ void BoxDecorationPainter::paintTableDecorations(RenderTable& table)
     backgroundPainter.paintBoxShadow(rect, table.usedStyle(), Style::ShadowStyle::Inset);
 
     if (table.style().border().hasVisibleBorderDecoration() && !table.collapseBorders())
-        BorderPainter { table, m_paintInfo }.paintBorder(rect, table.usedStyle());
+        BorderPainter { m_box, m_paintInfo }.paintBorder(rect, table.usedStyle());
 
     if (bleedAvoidance == BleedAvoidance::UseTransparencyLayer)
         m_paintInfo.context().endTransparencyLayer();
 }
 
-void BoxDecorationPainter::paintTableCellDecorations(RenderTableCell& cell)
+void BoxDecorationPainter::paintTableCellDecorations(const RenderTableCell& cell)
 {
     if (cell.isHiddenEmptyCell())
         return;
 
     CheckedPtr table = cell.table();
 
-    LayoutRect paintRect = LayoutRect(m_paintOffset, cell.borderBoxSize());
+    LayoutRect paintRect = LayoutRect(m_paintOffset, m_box.borderBoxSize());
     m_renderer->adjustBorderBoxRectForPainting(paintRect);
 
     BackgroundPainter backgroundPainter { cell, m_paintInfo };
     backgroundPainter.paintBoxShadow(paintRect, cell.usedStyle(), Style::ShadowStyle::Normal);
 
     // Paint our cell background.
-    TablePainter::paintBackgroundsBehindCell(cell, m_paintInfo, m_paintOffset, cell, m_paintOffset);
+    TablePainter::paintBackgroundsBehindCell(downcast<DisplayIterator::TableCellBox>(m_box), m_paintInfo, m_paintOffset, cell, m_paintOffset);
 
     // For collapsed borders, we expand from inner edge to outer edge for inset shadow painting.
     LayoutRect insetShadowRect = paintRect;
     if (table->collapseBorders())
-        insetShadowRect.expand(RectEdges<LayoutUnit> { cell.borderTop(), cell.borderRight(), cell.borderBottom(), cell.borderLeft() });
+        insetShadowRect.expand(m_box.borderWidths());
 
     backgroundPainter.paintBoxShadow(insetShadowRect, cell.usedStyle(), Style::ShadowStyle::Inset);
 
     if (!cell.style().border().hasBorder() || table->collapseBorders())
         return;
 
-    BorderPainter borderPainter { cell, m_paintInfo };
+    BorderPainter borderPainter { m_box, m_paintInfo };
     borderPainter.paintBorder(paintRect, cell.usedStyle());
 }
 
@@ -295,7 +299,7 @@ static inline bool rendererObscuresBackground(const RenderElement& rootElement)
     return true;
 }
 
-void BoxDecorationPainter::paintViewBackground(RenderView& view)
+void BoxDecorationPainter::paintViewBackground(const RenderView& view)
 {
     // Check to see if we are enclosed by a layer that requires complex painting rules. If so, we cannot blit
     // when scrolling, and we need to use slow repaints. Examples of layers that require this are transparent layers,
@@ -354,7 +358,7 @@ void BoxDecorationPainter::paintViewBackground(RenderView& view)
         frameView->setCannotBlitToWindow(); // The parent must show behind the child.
     else {
         const Color& documentBackgroundColor = frameView->documentBackgroundColor();
-        const Color& backgroundColor = (shouldPropagateBackgroundPaintingToInitialContainingBlock && view.settings().backgroundShouldExtendBeyondPage() && documentBackgroundColor.isValid()) ? documentBackgroundColor : frameView->baseBackgroundColor();
+        const Color& backgroundColor = (shouldPropagateBackgroundPaintingToInitialContainingBlock && view.pageSettings().backgroundShouldExtendBeyondPage && documentBackgroundColor.isValid()) ? documentBackgroundColor : frameView->baseBackgroundColor();
         if (backgroundColor.isVisible()) {
             CompositeOperator previousOperator = m_paintInfo.context().compositeOperation();
             m_paintInfo.context().setCompositeOperation(CompositeOperator::Copy);

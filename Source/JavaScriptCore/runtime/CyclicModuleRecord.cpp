@@ -103,11 +103,11 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
         // 1.c. If resolution is either null or AMBIGUOUS, throw a SyntaxError exception.
         switch (resolution.type) {
         case Resolution::Type::NotFound:
-            throwSyntaxError(globalObject, scope, makeString("Indirectly exported binding name '"_s, StringView(e.exportName.impl()), "' is not found."_s));
+            throwSyntaxError(globalObject, scope, makeString("Indirectly exported binding name '"_s, StringView(e.exportName.impl()), "' is not found."_s).impl());
             return;
 
         case Resolution::Type::Ambiguous:
-            throwSyntaxError(globalObject, scope, makeString("Indirectly exported binding name '"_s, StringView(e.exportName.impl()), "' cannot be resolved due to ambiguous multiple bindings."_s));
+            throwSyntaxError(globalObject, scope, makeString("Indirectly exported binding name '"_s, StringView(e.exportName.impl()), "' cannot be resolved due to ambiguous multiple bindings."_s).impl());
             return;
 
         case Resolution::Type::Error:
@@ -160,7 +160,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 RELEASE_ASSERT(vm.exceptionForInspection(), vm.traps().maybeNeedHandling(), vm.exceptionForInspection(), importedModule);
                 RELEASE_ASSERT(vm.traps().maybeNeedHandling(), vm.traps().maybeNeedHandling(), vm.exceptionForInspection(), importedModule);
                 if (!vm.exceptionForInspection() || !vm.traps().maybeNeedHandling()) {
-                    throwSyntaxError(globalObject, scope, makeString("Importing module '"_s, String(in.moduleRequest.impl()), "' is not found."_s));
+                    throwSyntaxError(globalObject, scope, makeString("Importing module '"_s, String(in.moduleRequest.impl()), "' is not found."_s).impl());
                     return;
                 }
             }
@@ -184,11 +184,11 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 switch (resolution.type) {
                 // 7.c.ii. If resolution is either null or AMBIGUOUS, throw a SyntaxError exception.
                 case Resolution::Type::NotFound:
-                    throwSyntaxError(globalObject, scope, makeString("Importing binding name '"_s, StringView(in.importName.impl()), "' is not found."_s));
+                    throwSyntaxError(globalObject, scope, makeString("Importing binding name '"_s, StringView(in.importName.impl()), "' is not found."_s).impl());
                     return;
 
                 case Resolution::Type::Ambiguous:
-                    throwSyntaxError(globalObject, scope, makeString("Importing binding name '"_s, StringView(in.importName.impl()), "' cannot be resolved due to ambiguous multiple bindings."_s));
+                    throwSyntaxError(globalObject, scope, makeString("Importing binding name '"_s, StringView(in.importName.impl()), "' cannot be resolved due to ambiguous multiple bindings."_s).impl());
                     return;
 
                 case Resolution::Type::Error:
@@ -262,7 +262,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
         // Module environment contains the heap allocated "var", "function", "let", "const", and "class".
         // When creating the environment, we initialized all the slots with empty, it's ok for lexical values.
         // But for "var" and "function", we should initialize it with undefined. They are contained in the declared variables.
-        SymbolTableEntry::Fast entry = symbolTable->get(variable.key.get());
+        SymbolTableEntry::Fast entry = symbolTable->get(protect(variable.key.get()).get());
         VarOffset offset = entry.varOffset();
         if (!offset.isStack()) {
             bool putResult = false;
@@ -292,7 +292,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             }
             // 24.a.iii. If d is either a FunctionDeclaration, a GeneratorDeclaration, an AsyncFunctionDeclaration, or an AsyncGeneratorDeclaration, then
             // 24.a.iii.1. Let fo be InstantiateFunctionObject of d with arguments env and privateEnv.
-            auto* executable = unlinkedFunctionExecutable->link(vm, moduleProgramExecutable, moduleProgramExecutable->source());
+            auto* executable = unlinkedFunctionExecutable->link(vm, moduleProgramExecutable, moduleProgramExecutable->source(), globalObject);
             RETURN_IF_EXCEPTION(scope, void());
             SourceParseMode parseMode = executable->parseMode();
             JSFunction* function = nullptr;

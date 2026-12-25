@@ -26,7 +26,9 @@
 #pragma once
 
 #include "PlatformCAAnimationRemote.h"
+#include "RemoteLayerBackingStoreBase.h"
 #include "RemoteSnapshotIdentifier.h"
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/EventRegion.h>
 #include <WebCore/GraphicsLayerEnums.h>
 #include <WebCore/MediaPlayerEnums.h>
@@ -40,9 +42,12 @@
 #include <WebCore/AcceleratedEffectValues.h>
 #endif
 
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+#include <WebCore/PortalTransform.h>
+#endif
+
 namespace WebKit {
 
-class RemoteLayerBackingStore;
 class RemoteLayerBackingStoreProperties;
 
 enum class LayerChangeIndex : size_t {
@@ -68,6 +73,10 @@ enum class LayerChangeIndex : size_t {
     HidesFromScreenCaptureChanged,
 #if ENABLE(THREADED_ANIMATIONS)
     AnimationExtentChanged,
+#endif
+    PortalLayerSourceChanged,
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    PortalInteractionLayersChanged,
 #endif
 };
 
@@ -135,20 +144,33 @@ enum class LayerChange : uint64_t {
 #if ENABLE(THREADED_ANIMATIONS)
     AnimationExtentChanged              = 1LLU << static_cast<size_t>(LayerChangeIndex::AnimationExtentChanged),
 #endif
+    PortalLayerSourceChanged            = 1LLU << static_cast<size_t>(LayerChangeIndex::PortalLayerSourceChanged),
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    PortalInteractionLayersChanged      = 1LLU << static_cast<size_t>(LayerChangeIndex::PortalInteractionLayersChanged),
+#endif
 };
 
 struct RemoteLayerBackingStoreOrProperties {
     RemoteLayerBackingStoreOrProperties() = default;
-    ~RemoteLayerBackingStoreOrProperties();
+    WEBKIT_SHARED_EXPORT ~RemoteLayerBackingStoreOrProperties();
     RemoteLayerBackingStoreOrProperties(RemoteLayerBackingStoreOrProperties&&) = default;
     RemoteLayerBackingStoreOrProperties& operator=(RemoteLayerBackingStoreOrProperties&&) = default;
     RemoteLayerBackingStoreOrProperties(std::unique_ptr<RemoteLayerBackingStoreProperties>&&);
 
     // Used in the WebContent process.
-    std::unique_ptr<RemoteLayerBackingStore> store;
+    std::unique_ptr<RemoteLayerBackingStoreBase> store;
     // Used in the UI process.
     std::unique_ptr<RemoteLayerBackingStoreProperties> properties;
 };
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+struct PortalInteractionLayers {
+    WebCore::PortalInteractionLayersHost host;
+    Vector<WebCore::PortalInteractionLayer> layers;
+
+    bool operator==(const PortalInteractionLayers&) const = default;
+};
+#endif
 
 struct LayerProperties {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LayerProperties);
@@ -243,6 +265,10 @@ struct LayerProperties {
     bool hidesFromScreenCapture { false };
 #if ENABLE(THREADED_ANIMATIONS)
     std::optional<WebCore::FloatRect> animationExtent;
+#endif
+    Markable<WebCore::PlatformLayerIdentifier> portalSourceLayerID;
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    std::optional<PortalInteractionLayers> portalInteractionLayers;
 #endif
 };
 

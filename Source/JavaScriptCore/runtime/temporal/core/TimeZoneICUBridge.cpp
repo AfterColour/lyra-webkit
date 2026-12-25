@@ -60,11 +60,7 @@ struct TimeZoneLRUCachePolicy {
 static RefPtr<TimeZoneCacheEntry> timeZoneCacheEntry(const TimeZone& timeZone)
 {
     static Lock cacheLock;
-    static LazyNeverDestroyed<TinyLRUCache<TimeZone, RefPtr<TimeZoneCacheEntry>, 16, TimeZoneLRUCachePolicy>> cache;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        cache.construct();
-    });
+    static NeverDestroyed<TinyLRUCache<TimeZone, RefPtr<TimeZoneCacheEntry>, 16, TimeZoneLRUCachePolicy>> cache;
     Locker locker { cacheLock };
     return cache.get().get(timeZone);
 }
@@ -77,7 +73,7 @@ static auto withTimeZone(const TimeZone& timeZone, NOESCAPE const F& fn) -> decl
     ASSERT(entry);
     Locker locker { entry->useLock };
     if (!entry->cal) {
-        String tzStr = timeZone.toICUString();
+        RefPtr<StringImpl> tzStr = timeZone.toICUString();
         StringView view(tzStr);
         auto upconverted = view.upconvertedCharacters();
         UErrorCode status = U_ZERO_ERROR;

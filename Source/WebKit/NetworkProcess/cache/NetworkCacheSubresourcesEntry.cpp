@@ -43,7 +43,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(SubresourcesEntry);
 bool SubresourceInfo::isFirstParty() const
 {
     WebCore::RegistrableDomain firstPartyDomain { m_firstPartyForCookies };
-    return firstPartyDomain.matches(URL(URL(), key().identifier()));
+    return firstPartyDomain.matches(URL(URL(), key().identifier().impl()));
 }
 
 Storage::Record SubresourcesEntry::encodeAsStorageRecord() const
@@ -114,9 +114,8 @@ static Vector<SubresourceInfo> makeSubresourceInfoVector(const Vector<std::uniqu
         
         SubresourceInfo* previousInfo = nullptr;
         if (previousSubresources) {
-            auto it = previousMap.find(load->key);
-            if (it != previousMap.end())
-                previousInfo = &(*previousSubresources)[it->value];
+            if (auto index = previousMap.getOptional(load->key))
+                previousInfo = &(*previousSubresources)[*index];
         }
         
         result.append({ load->key, load->request, load->storedCredentialsPolicy, previousInfo });

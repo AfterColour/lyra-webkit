@@ -39,7 +39,9 @@ OBJC_CLASS BERenderingProcess;
 OBJC_CLASS BEProcessCapability;
 OBJC_CLASS _SEExtensionProcess;
 OBJC_PROTOCOL(BEProcessCapabilityGrant);
+#if HAVE(VISIBILITY_PROPAGATION_VIEW)
 OBJC_PROTOCOL(UIInteraction);
+#endif
 
 namespace WebKit {
 
@@ -56,9 +58,9 @@ public:
 
     OSObjectPtr<xpc_connection_t> makeLibXPCConnection() const;
     PlatformGrant grantCapability(const PlatformCapability&, BlockPtr<void()>&& invalidationHandler = ^{ }) const;
+#if HAVE(VISIBILITY_PROPAGATION_VIEW)
     RetainPtr<UIInteraction> createVisibilityPropagationInteraction() const;
-
-    ExtensionProcess isolatedCopy() &&;
+#endif
 
 private:
     explicit ExtensionProcess(ExtensionProcessVariant&&);
@@ -67,5 +69,7 @@ private:
 };
 
 } // namespace WebKit
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::ExtensionProcess> = true;
 
 #endif // USE(EXTENSIONKIT)

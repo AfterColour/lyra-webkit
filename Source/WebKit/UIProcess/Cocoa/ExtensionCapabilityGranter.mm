@@ -26,7 +26,7 @@
 #import "config.h"
 #import "ExtensionCapabilityGranter.h"
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 
 #import "BrowsingContextGroup.h"
 #import "ExtensionCapability.h"
@@ -46,8 +46,8 @@
 #import <wtf/NeverDestroyed.h>
 #import <wtf/TZoneMallocInlines.h>
 
-#define GRANTER_RELEASE_LOG(envID, fmt, ...) RELEASE_LOG(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, makeUTF8CString(envID), ##__VA_ARGS__)
-#define GRANTER_RELEASE_LOG_ERROR(envID, fmt, ...) RELEASE_LOG_ERROR(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, makeUTF8CString(envID), ##__VA_ARGS__)
+#define GRANTER_RELEASE_LOG(envID, fmt, ...) RELEASE_LOG(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, envID, ##__VA_ARGS__)
+#define GRANTER_RELEASE_LOG_ERROR(envID, fmt, ...) RELEASE_LOG_ERROR(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, envID, ##__VA_ARGS__)
 
 namespace WebKit {
 
@@ -71,16 +71,13 @@ struct CapabilityGrantForAuxiliaryProcess {
     Ref<AuxiliaryProcessProxy> auxiliaryProcess;
     ExtensionProcess extensionProcess;
     ExtensionCapabilityGrant grant;
-
-    CapabilityGrantForAuxiliaryProcess isolatedCopy() &&
-    {
-        return {
-            crossThreadCopy(WTF::move(auxiliaryProcess)),
-            crossThreadCopy(WTF::move(extensionProcess)),
-            crossThreadCopy(WTF::move(grant))
-        };
-    }
 };
+
+} // namespace WebKit
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::CapabilityGrantForAuxiliaryProcess> = true;
+
+namespace WebKit {
 
 using PlatformExtensionCapabilityGrants = Vector<CapabilityGrantForAuxiliaryProcess>;
 
@@ -99,7 +96,7 @@ static Ref<ExtensionCapabilityGrantsPromise> grantCapabilityInternal(const Exten
     });
 
 #if USE(EXTENSIONKIT)
-    return invokeAsync(protect(granterQueue()), [capability = capability.platformCapability(), capabilityGrants = crossThreadCopy(WTF::move(capabilityGrants))] mutable {
+    return invokeAsync(protect(granterQueue()), [capability = capability.platformCapability(), capabilityGrants = WTF::move(capabilityGrants)] mutable {
         for (auto& capabilityGrant : borrow(capabilityGrants))
             capabilityGrant.grant.setPlatformGrant(grantCapability(capability, capabilityGrant.extensionProcess));
         return ExtensionCapabilityGrantsPromise::createAndResolve(WTF::move(capabilityGrants));
@@ -332,7 +329,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 void ExtensionCapabilityGranter::invalidateGrants(Vector<ExtensionCapabilityGrant>&& grants)
 {
-    protect(granterQueue())->dispatch([grants = crossThreadCopy(WTF::move(grants))]() mutable {
+    protect(granterQueue())->dispatch([grants = WTF::move(grants)] mutable {
         for (auto& grant : borrow(grants))
             grant.setPlatformGrant({ });
     });
@@ -343,4 +340,4 @@ void ExtensionCapabilityGranter::invalidateGrants(Vector<ExtensionCapabilityGran
 #undef GRANTER_RELEASE_LOG
 #undef GRANTER_RELEASE_LOG_ERROR
 
-#endif // ENABLE(EXTENSION_CAPABILITIES)
+#endif // ENABLE(EXTENSION_MEDIA_CAPABILITIES)

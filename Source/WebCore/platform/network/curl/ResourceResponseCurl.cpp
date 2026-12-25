@@ -133,11 +133,7 @@ void ResourceResponse::appendHTTPHeaderField(const String& header)
 
 String ResourceResponse::platformSuggestedFilename() const
 {
-    auto value = httpHeaderField(HTTPHeaderName::ContentDisposition);
-    StringView contentDisposition = filenameFromHTTPContentDisposition(value);
-    if (contentDisposition.is8Bit())
-        return String::fromUTF8WithLatin1Fallback(contentDisposition.span8());
-    return contentDisposition.toString();
+    return decodedFilenameFromHTTPContentDisposition(httpHeaderField(HTTPHeaderName::ContentDisposition));
 }
 
 }

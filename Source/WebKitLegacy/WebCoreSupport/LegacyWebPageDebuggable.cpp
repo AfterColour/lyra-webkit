@@ -43,19 +43,19 @@ Ref<LegacyWebPageDebuggable> LegacyWebPageDebuggable::create(LegacyWebPageInspec
     return adoptRef(*new LegacyWebPageDebuggable(controller, page));
 }
 
-String LegacyWebPageDebuggable::name() const
+RefPtr<StringImpl> LegacyWebPageDebuggable::name() const
 {
     String result;
     callOnMainThreadAndWait([this, protectedThis = Ref { *this }, &result] {
         if (RefPtr page = m_page) {
             if (RefPtr document = page->localTopDocument())
-                result = document->title().isolatedCopy();
+                result = document->title();
         }
     });
-    return result;
+    return result.releaseImpl();
 }
 
-String LegacyWebPageDebuggable::url() const
+RefPtr<StringImpl> LegacyWebPageDebuggable::url() const
 {
     String result;
     callOnMainThreadAndWait([this, protectedThis = Ref { *this }, &result] {
@@ -63,11 +63,11 @@ String LegacyWebPageDebuggable::url() const
         if (!page)
             return;
 
-        result = page->mainFrameURL().string().isolatedCopy();
+        result = page->mainFrameURL().string();
         if (result.isEmpty())
             result = "about:blank"_s;
     });
-    return result;
+    return result.releaseImpl();
 }
 
 bool LegacyWebPageDebuggable::hasLocalDebugger() const
@@ -99,9 +99,9 @@ void LegacyWebPageDebuggable::disconnect(Inspector::FrontendChannel& frontendCha
     });
 }
 
-void LegacyWebPageDebuggable::dispatchMessageFromRemote(String&& message)
+void LegacyWebPageDebuggable::dispatchMessageFromRemote(RefPtr<StringImpl>&& message)
 {
-    callOnMainThreadAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message).isolatedCopy()] mutable {
+    callOnMainThreadAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message)] mutable {
         if (RefPtr controller = m_inspectorController)
             controller->dispatchMessageFromFrontend(WTF::move(message));
     });

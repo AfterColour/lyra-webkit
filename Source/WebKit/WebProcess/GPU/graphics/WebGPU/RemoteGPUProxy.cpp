@@ -26,11 +26,10 @@
 #include "config.h"
 #include "RemoteGPUProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "GPUConnectionToWebProcessMessages.h"
 #include "GPUProcessConnection.h"
-#include "ModelConvertToBackingContext.h"
 #include "RemoteCompositorIntegrationProxy.h"
 #include "RemoteDeviceProxy.h"
 #include "RemoteGPU.h"
@@ -55,22 +54,26 @@ namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteGPUProxy);
 
-RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(ModelConvertToBackingContext& modelConvertToBackingContext, WebPage& page)
+RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(WebPage& page)
 {
-    return RemoteGPUProxy::create(modelConvertToBackingContext, protect(page.ensureRemoteRenderingBackendProxy()), RunLoop::mainSingleton());
+    return RemoteGPUProxy::create(protect(page.ensureRemoteRenderingBackendProxy()), RunLoop::mainSingleton());
 }
 
-RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(ModelConvertToBackingContext& modelConvertToBackingContext, RemoteRenderingBackendProxy& renderingBackend, SerialFunctionDispatcher& dispatcher)
+RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(RemoteRenderingBackendProxy& renderingBackend, SerialFunctionDispatcher& dispatcher)
 {
     constexpr size_t connectionBufferSizeLog2 = 21;
     auto connectionPair = IPC::StreamClientConnection::create(connectionBufferSizeLog2, WebProcess::singleton().gpuProcessTimeoutDuration());
     if (!connectionPair)
         return nullptr;
+    // Make sure the rendering backend is on the current GPU process connection, as the previous
+    // RemoteGPUProxy may have seen its GPU process exit before the rendering backend did. That
+    // RemoteGPUProxy closed the GPU process connection, so the rendering backend reconnects.
+    renderingBackend.ensureBackendCreated();
     RefPtr renderingBackendIPCConnection = renderingBackend.gpuProcessIPCConnection();
     if (!renderingBackendIPCConnection)
         return nullptr;
     auto [clientConnection, serverConnectionHandle] = WTF::move(*connectionPair);
-    Ref instance = adoptRef(*new RemoteGPUProxy(modelConvertToBackingContext, renderingBackend, dispatcher));
+    Ref instance = adoptRef(*new RemoteGPUProxy(renderingBackend, dispatcher));
     instance->initializeIPC(WTF::move(clientConnection), *renderingBackendIPCConnection, WTF::move(serverConnectionHandle));
     // TODO: We must wait until initialized, because at the moment we cannot receive IPC messages
     // during wait while in synchronous stream send. Should be fixed as part of https://bugs.webkit.org/show_bug.cgi?id=217211.
@@ -79,9 +82,8 @@ RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(ModelConvertToBackingContext& mode
 }
 
 
-RemoteGPUProxy::RemoteGPUProxy(ModelConvertToBackingContext& modelConvertToBackingContext, RemoteRenderingBackendProxy& renderingBackend, SerialFunctionDispatcher& dispatcher)
-    : m_modelConvertToBackingContext(modelConvertToBackingContext)
-    , m_dispatcher(dispatcher)
+RemoteGPUProxy::RemoteGPUProxy(RemoteRenderingBackendProxy& renderingBackend, SerialFunctionDispatcher& dispatcher)
+    : m_dispatcher(dispatcher)
     , m_renderingBackend(renderingBackend)
 {
 }
@@ -101,7 +103,7 @@ void RemoteGPUProxy::initializeIPC(Ref<IPC::StreamClientConnection>&& streamConn
         if (&gpuProcessConnection->connection() != &renderingBackendIPCConnection)
             return;
         gpuProcessConnection->createGPU(m_backing, m_renderingBackend->renderingBackendIdentifier(), WTF::move(serverHandle));
-        m_gpuProcessConnection = gpuProcessConnection.get();
+        m_gpuProcessConnection = gpuProcessConnection;
         lazyInitialize(m_gpuProcessIPCConnection, Ref { gpuProcessConnection->connection() });
         lazyInitialize(m_sharedResourceCache, gpuProcessConnection->sharedResourceCache());
         didCreateGPU = true;
@@ -142,14 +144,11 @@ void RemoteGPUProxy::gpuProcessConnectionDidClose()
     abandonGPUProcess();
     // Each stream has its own Mach port and receive queue, so this connection can observe the GPU
     // process exiting before GPUProcessConnection or RemoteRenderingBackendProxy has dispatched
-    // its own didClose(). Tear those down now so a replacement RemoteGPUProxy connects to a new
-    // GPU process and a rendering backend created on it.
-    if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection) {
-        ensureOnMainRunLoop([gpuProcessIPCConnection] {
-            WebProcess::singleton().gpuProcessConnectionDidClose(*gpuProcessIPCConnection);
-        });
-        m_renderingBackend->gpuProcessConnectionDidClose(*gpuProcessIPCConnection);
-    }
+    // its own didClose(). Close the GPU process connection, so that the users of it on all threads
+    // see at once that it closed: a replacement RemoteGPUProxy then connects to a new GPU process
+    // and a rendering backend created on it.
+    if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection)
+        gpuProcessIPCConnection->close();
 }
 
 void RemoteGPUProxy::dispatch(Function<void()>&& function)
@@ -246,7 +245,7 @@ RefPtr<WebKit::Mesh> RemoteGPUProxy::createModelBacking(unsigned width, unsigned
 
     UNUSED_PARAM(sendResult);
 
-    auto result = RemoteMeshProxy::create(root(), m_modelConvertToBackingContext, identifier, WebCore::IntSize(static_cast<int>(width), static_cast<int>(height)), standardDynamicRange);
+    auto result = RemoteMeshProxy::create(root(), identifier, WebCore::IntSize(static_cast<int>(width), static_cast<int>(height)), standardDynamicRange);
     result->setLabel("Placeholder model label"_s);
     return result;
 #else
@@ -312,4 +311,4 @@ void RemoteGPUProxy::updateExternalTexture(::WebGPU::Device& device, const ::Web
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

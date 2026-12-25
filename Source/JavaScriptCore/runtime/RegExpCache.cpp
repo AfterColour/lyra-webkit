@@ -38,11 +38,6 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RegExpCache);
 
-RegExp* RegExpCache::lookup(VM& vm, const WTF::String& patternString, OptionSet<Yarr::Flags> flags)
-{
-    return lookup(vm, patternString.impl(), flags);
-}
-
 RegExp* RegExpCache::lookup(VM&, StringImpl* patternString, OptionSet<Yarr::Flags> flags)
 {
     Locker locker { m_lock };
@@ -50,7 +45,40 @@ RegExp* RegExpCache::lookup(VM&, StringImpl* patternString, OptionSet<Yarr::Flag
     return m_weakCache.get(key);
 }
 
-RegExp* RegExpCache::lookupOrCreate(VM& vm, const String& patternString, OptionSet<Yarr::Flags> flags)
+template<typename CharacterType>
+struct RegExpPatternCharacters {
+    std::span<const CharacterType> characters;
+    OptionSet<Yarr::Flags> flags;
+    unsigned hash;
+};
+
+struct RegExpPatternCharactersTranslator {
+    template<typename CharacterType>
+    static unsigned hash(const RegExpPatternCharacters<CharacterType>& key) { return key.hash; }
+
+    template<typename CharacterType>
+    static bool equal(const RegExpKey& key, const RegExpPatternCharacters<CharacterType>& characters)
+    {
+        return key.flagsValue == characters.flags && key.pattern && WTF::equal(key.pattern.get(), characters.characters);
+    }
+};
+
+template<typename CharacterType>
+RegExp* RegExpCache::lookupCharacters(std::span<const CharacterType> pattern, OptionSet<Yarr::Flags> flags)
+{
+    RegExpPatternCharacters<CharacterType> key { pattern, flags, StringHasher::computeHashAndMaskTop8Bits(pattern) };
+    Locker locker { m_lock };
+    return m_weakCache.get<RegExpPatternCharactersTranslator>(key);
+}
+
+RegExp* RegExpCache::lookup(StringView pattern, OptionSet<Yarr::Flags> flags)
+{
+    if (pattern.is8Bit())
+        return lookupCharacters(pattern.span8(), flags);
+    return lookupCharacters(pattern.span16(), flags);
+}
+
+RegExp* RegExpCache::lookupOrCreate(VM& vm, StringImpl* patternString, OptionSet<Yarr::Flags> flags)
 {
     RegExpKey key(flags, patternString);
     {
@@ -76,7 +104,7 @@ RegExp* RegExpCache::lookupOrCreate(VM& vm, const String& patternString, OptionS
 
 RegExp* RegExpCache::ensureEmptyRegExpSlow(VM& vm)
 {
-    RegExp* regExp = RegExp::create(vm, emptyString(), { });
+    RegExp* regExp = RegExp::create(vm, protect(StringImpl::empty()), { });
     m_emptyRegExp = regExp;
     return regExp;
 }
@@ -91,8 +119,8 @@ WeakHandleOwner::FinalizeResult RegExpCache::finalize(Handle<Unknown> handle, vo
 
 void RegExpCache::addToStrongCache(RegExp* regExp)
 {
-    String pattern = regExp->pattern();
-    if (pattern.length() > maxStrongCacheablePatternLength)
+    RefPtr<StringImpl> pattern = regExp->pattern();
+    if (length(pattern) > maxStrongCacheablePatternLength)
         return;
 
     m_strongCache[m_nextEntryInStrongCache] = regExp;

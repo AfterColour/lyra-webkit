@@ -66,6 +66,30 @@ ALWAYS_INLINE bool arraySpeciesWatchpointIsValid(VM& vm, JSObject* thisObject)
     return thisObject->getDirectOffset(vm, Identifiers::constructorAtom()) == invalidOffset;
 }
 
+ALWAYS_INLINE int32_t arrayIndexOfAtomString(JSGlobalObject* globalObject, VM& vm, const WriteBarrier<Unknown>* data, uint32_t length, JSString* searchString, uint32_t index)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    ASSERT(!searchString->isRope() && searchString->getValueImpl()->isAtom());
+    RefPtr impl = searchString->getValueImpl();
+    for (; index < length; ++index) {
+        JSValue value = data[index].get();
+        if (!value || !value.isString())
+            continue;
+        JSString* string = asString(value);
+        if (string->isDefinitelyAtom()) {
+            if (isSameImpl(string->getValueImpl(), impl))
+                return index;
+            continue;
+        }
+        bool isEqual = string == searchString || string->equal(globalObject, searchString);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (isEqual)
+            return index;
+    }
+    return -1;
+}
+
 ALWAYS_INLINE bool arrayMissingIsConcatSpreadable(VM& vm, JSObject* thisObject)
 {
     JSGlobalObject* globalObject = thisObject->realmMayBeNull();
@@ -154,8 +178,9 @@ ALWAYS_INLINE void setLength(JSGlobalObject* globalObject, VM& vm, JSObject* obj
             return;
         }
         JSArray* array = uncheckedDowncast<JSArray>(obj);
-        // Only ArrayStorage can hold a read-only length, whose unchanged assignment must still throw.
-        if (!hasAnyArrayStorage(array->indexingType()) && array->length() == value)
+        // Only ArrayStorage and frozen copy-on-write arrays can hold a read-only length, whose unchanged
+        // assignment must still throw.
+        if (!hasAnyArrayStorage(array->indexingType()) && !array->hasFrozenCopyOnWriteButterfly() && array->length() == value)
             return;
         scope.release();
         array->setLength(globalObject, static_cast<uint32_t>(value), throwException);
@@ -347,6 +372,7 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
         if (length > originalLength) [[unlikely]]
             break;
         auto data = butterfly.contiguous().data();
+        IndexingType originalIndexingMode = thisObject->indexingMode();
         bool holesKnownToBeOK = false;
 
         JSExactLengthJoiner exactLengthJoiner(separator);
@@ -361,7 +387,7 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
                 if (!withoutSideEffect) {
                     genericCase = true;
                     holesKnownToBeOK = false;
-                    if (thisObject->butterfly() == &butterfly && originalLength == butterfly.publicLength()) [[likely]]
+                    if (thisObject->indexingMode() == originalIndexingMode && thisObject->butterfly() == &butterfly && originalLength == butterfly.publicLength()) [[likely]]
                         continue;
                     ++i;
                     goto generalCase;

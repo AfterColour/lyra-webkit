@@ -361,6 +361,7 @@ $(PROJECT_DIR)/Modules/applepay/ApplePayCouponCodeUpdate.idl
 $(PROJECT_DIR)/Modules/applepay/ApplePayDateComponents.idl
 $(PROJECT_DIR)/Modules/applepay/ApplePayDateComponentsRange.idl
 $(PROJECT_DIR)/Modules/applepay/ApplePayDeferredPaymentRequest.idl
+$(PROJECT_DIR)/Modules/applepay/ApplePayDelegateSessionUpdate.idl
 $(PROJECT_DIR)/Modules/applepay/ApplePayDetailsUpdateBase.idl
 $(PROJECT_DIR)/Modules/applepay/ApplePayDisbursementRequest.idl
 $(PROJECT_DIR)/Modules/applepay/ApplePayError.idl
@@ -518,6 +519,7 @@ $(PROJECT_DIR)/Modules/gamepad/GamepadHapticActuator.idl
 $(PROJECT_DIR)/Modules/gamepad/GamepadHapticEffectType.idl
 $(PROJECT_DIR)/Modules/gamepad/Navigator+Gamepad.idl
 $(PROJECT_DIR)/Modules/gamepad/WindowEventHandlers+Gamepad.idl
+$(PROJECT_DIR)/Modules/geolocation/AccuracyMode.idl
 $(PROJECT_DIR)/Modules/geolocation/Coordinates.idl
 $(PROJECT_DIR)/Modules/geolocation/Geolocation.idl
 $(PROJECT_DIR)/Modules/geolocation/GeolocationCoordinates.idl
@@ -1253,6 +1255,7 @@ $(PROJECT_DIR)/Scripts/SettingsTemplates/Settings.cpp.erb
 $(PROJECT_DIR)/Scripts/SettingsTemplates/Settings.h.erb
 $(PROJECT_DIR)/Scripts/generate-log-declarations.py
 $(PROJECT_DIR)/Scripts/generate-process-sync-data.py
+$(PROJECT_DIR)/Scripts/generate-quirk-table-jsonl.py
 $(PROJECT_DIR)/accessibility/AccessibilityRole.idl
 $(PROJECT_DIR)/accessibility/AriaAttributes.idl
 $(PROJECT_DIR)/animation/Animatable.idl
@@ -1264,8 +1267,7 @@ $(PROJECT_DIR)/animation/AnimationPlaybackEvent.idl
 $(PROJECT_DIR)/animation/AnimationPlaybackEventInit.idl
 $(PROJECT_DIR)/animation/AnimationTimeline.idl
 $(PROJECT_DIR)/animation/AnimationTrigger.idl
-$(PROJECT_DIR)/animation/AnimationTriggerBehavior.idl
-$(PROJECT_DIR)/animation/AnimationTriggerOptions.idl
+$(PROJECT_DIR)/animation/AnimationTriggerAction.idl
 $(PROJECT_DIR)/animation/CSSAnimation.idl
 $(PROJECT_DIR)/animation/CSSAnimationEvent.idl
 $(PROJECT_DIR)/animation/CSSTransition.idl
@@ -1295,6 +1297,9 @@ $(PROJECT_DIR)/animation/ScrollAxis.idl
 $(PROJECT_DIR)/animation/ScrollTimeline.idl
 $(PROJECT_DIR)/animation/ScrollTimelineOptions.idl
 $(PROJECT_DIR)/animation/TimelineRangeOffset.idl
+$(PROJECT_DIR)/animation/TimelineTrigger.idl
+$(PROJECT_DIR)/animation/TimelineTriggerRange.idl
+$(PROJECT_DIR)/animation/TimelineTriggerRangeInit.idl
 $(PROJECT_DIR)/animation/TransitionEvent.idl
 $(PROJECT_DIR)/animation/ViewTimeline.idl
 $(PROJECT_DIR)/animation/ViewTimelineOptions.idl
@@ -1562,6 +1567,7 @@ $(PROJECT_DIR)/dom/EventListener.idl
 $(PROJECT_DIR)/dom/EventListenerOptions.idl
 $(PROJECT_DIR)/dom/EventModifierInit.idl
 $(PROJECT_DIR)/dom/EventNames.json
+$(PROJECT_DIR)/dom/EventTarget+Observable.idl
 $(PROJECT_DIR)/dom/EventTarget.idl
 $(PROJECT_DIR)/dom/EventTargetFactory.in
 $(PROJECT_DIR)/dom/FocusEvent.idl
@@ -1599,6 +1605,7 @@ $(PROJECT_DIR)/dom/NodeList.idl
 $(PROJECT_DIR)/dom/NonDocumentTypeChildNode.idl
 $(PROJECT_DIR)/dom/NonElementParentNode.idl
 $(PROJECT_DIR)/dom/Observable.idl
+$(PROJECT_DIR)/dom/ObservableEventListenerOptions.idl
 $(PROJECT_DIR)/dom/ObservableInspector.idl
 $(PROJECT_DIR)/dom/ObservableInspectorAbortCallback.idl
 $(PROJECT_DIR)/dom/PageRevealEvent.idl
@@ -1811,6 +1818,7 @@ $(PROJECT_DIR)/html/canvas/CanvasDrawElementImage.idl
 $(PROJECT_DIR)/html/canvas/CanvasDrawElementImageOptions.idl
 $(PROJECT_DIR)/html/canvas/CanvasDrawImage.idl
 $(PROJECT_DIR)/html/canvas/CanvasDrawPath.idl
+$(PROJECT_DIR)/html/canvas/CanvasElementGeometryUpdateEvent.idl
 $(PROJECT_DIR)/html/canvas/CanvasElementImage.idl
 $(PROJECT_DIR)/html/canvas/CanvasFillRule.idl
 $(PROJECT_DIR)/html/canvas/CanvasFillStrokeStyles.idl
@@ -2049,6 +2057,7 @@ $(PROJECT_DIR)/page/PerformanceTiming.idl
 $(PROJECT_DIR)/page/PostMessageOptions.idl
 $(PROJECT_DIR)/page/QuirkBehaviors.yaml
 $(PROJECT_DIR)/page/QuirkBuildConditions.yaml
+$(PROJECT_DIR)/page/QuirkTable.json
 $(PROJECT_DIR)/page/ResizeObserver.idl
 $(PROJECT_DIR)/page/ResizeObserverBoxOptions.idl
 $(PROJECT_DIR)/page/ResizeObserverCallback.idl

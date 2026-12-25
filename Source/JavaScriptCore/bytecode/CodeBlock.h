@@ -350,8 +350,9 @@ public:
     CodeBlock* newReplacement();
     NODELETE CodeBlock* replacement();
 
-    void setJITCode(Ref<JSC::JITCode>&& code)
+    void setJITCode(Ref<JSC::JITCode>&& codeMoveIn)
     {
+        Ref code = WTF::move(codeMoveIn);
         if (!code->isShared())
             heap()->reportExtraMemoryAllocated(this, code->size());
 
@@ -450,8 +451,6 @@ public:
     NODELETE BinaryArithProfile* binaryArithProfileForPC(const JSInstruction*);
     NODELETE UnaryArithProfile* unaryArithProfileForPC(const JSInstruction*);
 
-    NODELETE bool couldTakeSpecialArithFastCase(BytecodeIndex bytecodeOffset);
-
     NODELETE ArrayProfile* getArrayProfile(BytecodeIndex);
 
     // Exception handling support
@@ -482,7 +481,7 @@ public:
         return codeOrigins().get(index.bits());
     }
 
-    CompressedLazyValueProfileHolder& lazyValueProfiles()
+    CompressedLazyValueProfileHolder& lazyValueProfiles() LIFETIME_BOUND
     {
         return m_lazyValueProfiles;
     }
@@ -1055,7 +1054,7 @@ private:
 
     std::unique_ptr<RareData> m_rareData;
     NO_UNIQUE_ADDRESS CrashChecker m_checker;
-    ALWAYS_INLINE CrashChecker& checker() { return m_checker; }
+    ALWAYS_INLINE CrashChecker& checker() LIFETIME_BOUND { return m_checker; }
 
 #if ASSERT_ENABLED
     Lock m_cachedIdentifierUidsLock;

@@ -48,21 +48,6 @@ class AppKitGestureMomentumEventGenerator;
 
 using OptionalTransactionID = std::optional<TransactionID>;
 
-namespace CxxInteropSupport {
-
-// ENABLE(MODEL_ELEMENT_STAGE_MODE) is an expression, which Swift's compilation conditions do not include.
-inline bool isInteractiveModel(const InteractionInformationAtPosition& info)
-{
-#if ENABLE(MODEL_ELEMENT_STAGE_MODE)
-    return info.isInteractiveModel;
-#else
-    UNUSED_PARAM(info);
-    return false;
-#endif
-}
-
-} // namespace CxxInteropSupport
-
 } // namespace WebKit
 
 NS_HEADER_AUDIT_BEGIN(nullability, sendability)
@@ -88,7 +73,7 @@ NS_SWIFT_UI_ACTOR
 // Momentum. -resetMomentum destroys the momentum event generator.
 - (void)resetMomentum;
 
-// The page. doAfterProcessingAllPendingMouseEvents: drops its completion when the controller has no web view.
+// The page. doAfterProcessingAllPendingMouseEvents: calls its completion right away when the controller has no web view.
 - (uint8_t)touchActionsAtPoint:(NSPoint)point;
 @property (nonatomic, readonly) WebKit::OptionalTransactionID lastCommittedMainFrameLayerTreeTransactionID;
 - (void)doAfterProcessingAllPendingMouseEvents:(NS_SWIFT_UI_ACTOR void (^)(void))completion NS_SWIFT_NAME(doAfterProcessingAllPendingMouseEvents(_:));

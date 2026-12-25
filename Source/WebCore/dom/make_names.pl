@@ -48,7 +48,6 @@ sub readAttrs($$);
 my $printFactory = 0;
 my $printEnum = "";
 my $printWrapperFactory = 0;
-my $printSwift = 0;
 my $fontNamesIn = "";
 my @elementsFiles = ();
 my @attrsFiles = ();
@@ -80,7 +79,6 @@ GetOptions(
     'factory' => \$printFactory,
     'outputDir=s' => \$outputDir,
     'wrapperFactory' => \$printWrapperFactory,
-    'swift' => \$printSwift,
     'fonts=s' => \$fontNamesIn,
     'enum=s' => \$printEnum
 );
@@ -123,9 +121,8 @@ END
     print F "        return Vector<T, inlineCapacity>::at(static_cast<size_t>(i));\n";
     print F "    }\n";
     print F "};\n\n";
-    print F "extern LazyNeverDestroyed<FamilyNamesList<const StaticStringImpl*, ", scalar(keys %parameters), ">> familyNamesData;\n";
-    print F "extern MainThreadLazyNeverDestroyed<FamilyNamesList<AtomStringImpl*, ", scalar(keys %parameters), ">> familyNames;\n\n";
-    printMacros($F, "extern MainThreadLazyNeverDestroyed<const AtomString>", "", \%parameters);
+    print F "extern LazyNeverDestroyed<FamilyNamesList<AtomStringImpl*, ", scalar(keys %parameters), ">> familyNames;\n\n";
+    printMacros($F, "extern LazyNeverDestroyed<const AtomString>", "", \%parameters);
     print F "\n";
     print F "\n";
 
@@ -140,22 +137,15 @@ END
 
     print F StaticString::GenerateStrings(\%parameters);
 
-    print F "LazyNeverDestroyed<FamilyNamesList<const StaticStringImpl*, ", scalar(keys %parameters), ">> familyNamesData;\n";
-    print F "MainThreadLazyNeverDestroyed<FamilyNamesList<AtomStringImpl*, ", scalar(keys %parameters), ">> familyNames;\n\n";
+    print F "LazyNeverDestroyed<FamilyNamesList<AtomStringImpl*, ", scalar(keys %parameters), ">> familyNames;\n\n";
 
-    printMacros($F, "MainThreadLazyNeverDestroyed<const AtomString>", "", \%parameters);
+    printMacros($F, "LazyNeverDestroyed<const AtomString>", "", \%parameters);
 
     printInit($F, 0);
 
     print F "\n";
     print F StaticString::GenerateStringAsserts(\%parameters);
 
-    print F "    familyNamesData.construct();\n";
-    for my $name (sort keys %parameters) {
-        print F "    familyNamesData->append(&${name}Data);\n";
-    }
-
-    print F "\n";
     for my $name (sort keys %parameters) {
         print F "    ${name}.construct(${name}Data);\n";
     }
@@ -199,7 +189,6 @@ if ($printEnum eq "") {
 
     printNamesHeaderFile("$namesBasePath.h");
     printNamesCppFile("$namesBasePath.cpp");
-    printNamesSwiftFile("$namesBasePath.swift") if $printSwift;
     printTypeHelpersHeaderFile("$typeHelpersBasePath.h");
 }
 
@@ -836,7 +825,7 @@ END
     my $lowercaseNamespacePrefix = lc($parameters{namespacePrefix});
 
     print F "// Namespace\n";
-    print F "WEBCORE_EXPORT extern MainThreadLazyNeverDestroyed<const AtomString> ${lowercaseNamespacePrefix}NamespaceURI;\n\n";
+    print F "WEBCORE_EXPORT extern LazyNeverDestroyed<const AtomString> ${lowercaseNamespacePrefix}NamespaceURI;\n\n";
 
     if (keys %allElements) {
         print F "// Tags\n";
@@ -1090,6 +1079,9 @@ sub printNodeNameHeaderFile
     print F "};\n";
     print F "\n";
     print F "using ElementName = NodeName;\n";
+    print F "\n";
+    print F "// The number of ElementName values, including Unknown. Element names come first in NodeName.\n";
+    print F "inline constexpr unsigned elementNameCount = " . (scalar(keys %allElements) + 1) . ";\n";
     print F "\n";
     print F "namespace ElementNames {\n";
     for my $namespace (sort keys %allElementsPerNamespace) {
@@ -1517,7 +1509,7 @@ END
 
     my $lowercaseNamespacePrefix = lc($parameters{namespacePrefix});
 
-    print F "MainThreadLazyNeverDestroyed<const AtomString> ${lowercaseNamespacePrefix}NamespaceURI;\n\n";
+    print F "LazyNeverDestroyed<const AtomString> ${lowercaseNamespacePrefix}NamespaceURI;\n\n";
 
     my %allStrings = ();
     for my $elementKey (keys %allElements) {
@@ -1573,63 +1565,6 @@ END
     }
 
     print F "}\n\n} }\n\n";
-    close F;
-}
-
-sub printNamesSwiftFile
-{
-    my $swiftPath = shift;
-    my $F;
-    open F, ">$swiftPath";
-
-    printLicenseHeader($F);
-
-    my $namespace = $parameters{namespace};
-    my $tagsNamespaceURI = $parameters{elementsNullNamespace} ? "" : $parameters{namespaceURI};
-    my $attrsNamespaceURI = $parameters{attrsNullNamespace} ? "" : $parameters{namespaceURI};
-
-    print F <<END;
-import WebCore_Private
-import wtf
-
-/// The names in `${namespace}Names`, for Swift.
-///
-/// Swift can't import the C++ names, which are `LazyNeverDestroyed`, so this adds Swift ones to the C++ namespace.
-/// `QualifiedName` looks names up in a cache, so each is the same name as its C++ counterpart. A `QualifiedName` isn't
-/// `Sendable`, so these are `nonisolated(unsafe)`, and reading one is unsafe: copying a `QualifiedName` changes a
-/// reference count that isn't atomic, so only the main thread may use these.
-extension WebCore.${namespace}Names {
-END
-
-    if (keys %allElements) {
-        print F "    // Tags\n";
-        for my $elementKey (sort keys %allElements) {
-            my $localName = $allElements{$elementKey}{localName};
-            die "Can't write \"$localName\" as a Swift string literal" if $localName =~ /["\\]/;
-            print F "    nonisolated(unsafe) static let $allElements{$elementKey}{identifier}Tag = qualifiedName(\"$localName\", namespaceURI: \"$tagsNamespaceURI\")\n";
-        }
-    }
-
-    if (keys %allAttrs) {
-        print F "\n" if keys %allElements;
-        print F "    // Attributes\n";
-        for my $attrKey (sort keys %allAttrs) {
-            my $localName = $allAttrs{$attrKey}{localName};
-            die "Can't write \"$localName\" as a Swift string literal" if $localName =~ /["\\]/;
-            print F "    nonisolated(unsafe) static let $allAttrs{$attrKey}{identifier}Attr = qualifiedName(\"$localName\", namespaceURI: \"$attrsNamespaceURI\")\n";
-        }
-    }
-
-    print F <<END;
-}
-
-/// Makes a name the way `${namespace}Names::init()` does: with no prefix, and a null namespace for an empty `namespaceURI`.
-private func qualifiedName(_ localName: Swift.String, namespaceURI: Swift.String) -> WebCore.QualifiedName {
-    let namespaceAtom = namespaceURI.isEmpty ? WTF.AtomString() : WTF.AtomString(WTF.String(namespaceURI))
-    return WebCore.QualifiedName(WTF.AtomString(), WTF.AtomString(WTF.String(localName)), namespaceAtom)
-}
-END
-
     close F;
 }
 

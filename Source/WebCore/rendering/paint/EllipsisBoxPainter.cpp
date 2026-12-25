@@ -26,6 +26,7 @@
 #include "EllipsisBoxPainter.h"
 
 #include "CSSPropertyNames.h"
+#include "GlyphPainter.h"
 #include "InlineIteratorBoxInlines.h"
 #include "InlineIteratorTextBox.h"
 #include "LineSelection.h"
@@ -95,15 +96,17 @@ void EllipsisBoxPainter::paint()
     );
 
     auto visualRect = m_lineBox.ellipsisVisualRect();
-    auto deviceScaleFactor = m_lineBox.formattingContextRoot().document().deviceScaleFactor();
+    auto deviceScaleFactor = m_lineBox.formattingContextRoot().documentState().deviceScaleFactor;
     // Use lineStyle to align with possible baseline adjustment by :first-line/:first-letter.
-    auto ascent = LayoutUnit(lineStyle->metricsOfPrimaryFont().ascent());
+    auto ascent = lineStyle->metricsOfPrimaryFont().ascent();
     auto writingMode = rootStyle->writingMode();
     if (writingMode.isHorizontal()) {
         auto textOrigin = visualRect.location();
-        textOrigin.move(m_paintOffset.x(), m_paintOffset.y() + ascent);
+        textOrigin.moveBy(m_paintOffset);
+        // Use the same order as TextBoxPainter, since the order of float additions affects the result.
+        textOrigin.move(0, ascent);
         textOrigin.setY(roundToDevicePixel(LayoutUnit { textOrigin.y() }, deviceScaleFactor));
-        context.drawBidiText(rootStyle->fontCascade(), m_lineBox.ellipsisText(), textOrigin);
+        GlyphPainter::drawBidiText(context, rootStyle->fontCascade(), m_lineBox.ellipsisText(), textOrigin);
     } else {
         // Like vertical text content, paint the ellipsis in its logical coordinates in a rotated context (see TextBoxPainter).
         visualRect.moveBy(m_paintOffset);
@@ -118,7 +121,7 @@ void EllipsisBoxPainter::paint()
         GraphicsContextStateSaver stateSaver { context };
         context.concatCTM(rotation(paintRect, rotationDirection));
         auto textOrigin = FloatPoint { paintRect.x(), paintRect.y() + roundToDevicePixel(ascent, deviceScaleFactor) };
-        context.drawBidiText(rootStyle->fontCascade(), m_lineBox.ellipsisText(), textOrigin);
+        GlyphPainter::drawBidiText(context, rootStyle->fontCascade(), m_lineBox.ellipsisText(), textOrigin);
     }
 
     if (textColor != context.fillColor())
@@ -150,7 +153,7 @@ void EllipsisBoxPainter::paintSelection()
     auto ellipsisText = m_lineBox.ellipsisText();
     constexpr bool canUseSimplifiedTextMeasuring = false;
     rootStyle->fontCascade().adjustSelectionRectForText(canUseSimplifiedTextMeasuring, ellipsisText, visualRect);
-    context.fillRect(snapRectToDevicePixelsWithWritingDirection(visualRect, m_lineBox.formattingContextRoot().document().deviceScaleFactor(), ellipsisText.ltr()), backgroundColor);
+    context.fillRect(snapRectToDevicePixelsWithWritingDirection(visualRect, m_lineBox.formattingContextRoot().documentState().deviceScaleFactor, ellipsisText.ltr()), backgroundColor);
 }
 
 } // namespace Paint

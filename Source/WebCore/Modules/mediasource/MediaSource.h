@@ -229,6 +229,8 @@ private:
     bool m_openDeferred { false };
     bool m_sourceopenPending { false };
     bool m_isAttached { false };
+    bool m_isBeingDestroyed { false };
+
     std::optional<ReadyState> m_readyStateBeforeDetached;
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     const RefPtr<MediaSourceHandle> m_handle;
@@ -255,17 +257,17 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::MediaSource::EndOfStreamError> {
-    static String toString(const WebCore::MediaSource::EndOfStreamError error)
+    static RefPtr<StringImpl> toString(const WebCore::MediaSource::EndOfStreamError error)
     {
-        return convertEnumerationToString(error);
+        return convertEnumerationToString(error).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::MediaSource::ReadyState> {
-    static String toString(const WebCore::MediaSource::ReadyState state)
+    static RefPtr<StringImpl> toString(const WebCore::MediaSource::ReadyState state)
     {
-        return convertEnumerationToString(state);
+        return convertEnumerationToString(state).releaseImpl();
     }
 };
 

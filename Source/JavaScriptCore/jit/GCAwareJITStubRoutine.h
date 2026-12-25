@@ -158,7 +158,7 @@ protected:
 
 private:
     VM& m_vm;
-    FixedVector<Ref<AccessCase>> m_cases;
+    const FixedVector<Ref<AccessCase>> m_cases;
     FixedVector<StructureID> m_weakStructures;
     RefPtr<WatchpointSet> m_watchpointSet;
     HashCountedSet<CodeBlock*> m_owners;
@@ -209,8 +209,6 @@ private:
         m_codeOriginPool = nullptr;
 #endif
     }
-
-    void observeZeroRefCountImpl();
 
     CodeBlock* m_codeBlockWithExceptionHandler;
 #if ENABLE(DFG_JIT)

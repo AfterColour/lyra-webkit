@@ -89,7 +89,7 @@ RemoteRenderingBackendProxy::RemoteRenderingBackendProxy(SerialFunctionDispatche
 
 RemoteRenderingBackendProxy::~RemoteRenderingBackendProxy()
 {
-    for (auto& markAsVolatileHandlers : m_markAsVolatileRequests.values())
+    for (auto& markAsVolatileHandlers : borrow(m_markAsVolatileRequests).values())
         markAsVolatileHandlers(false);
 
     if (!m_connection)
@@ -105,14 +105,39 @@ RemoteRenderingBackendProxy::~RemoteRenderingBackendProxy()
     disconnectGPUProcess();
 }
 
+bool RemoteRenderingBackendProxy::isGPUProcessConnectionOpen() const
+{
+    return m_gpuProcessIPCConnection && m_gpuProcessIPCConnection->isValid();
+}
+
+void RemoteRenderingBackendProxy::ensureCurrentGPUProcessConnection()
+{
+    if (m_connection && !isGPUProcessConnectionOpen())
+        gpuProcessConnectionDidClose();
+    ensureGPUProcessConnection();
+}
+
+void RemoteRenderingBackendProxy::scheduleGPUProcessConnectionDidClose(IPC::Connection& connection)
+{
+    assertIsCurrent(*this);
+    if (m_gpuProcessIPCConnection != &connection || m_hasScheduledGPUProcessConnectionDidClose)
+        return;
+    m_hasScheduledGPUProcessConnectionDidClose = true;
+    dispatch([protectedThis = Ref { *this }, connection = Ref { connection }] {
+        protectedThis->gpuProcessConnectionDidClose(connection);
+    });
+}
+
 void RemoteRenderingBackendProxy::ensureGPUProcessConnection()
 {
-    if (m_connection && m_gpuProcessIPCConnection && m_gpuProcessIPCConnection->isValid())
-        return;
     if (m_connection) {
-        gpuProcessConnectionDidClose();
-        if (m_connection)
-            return;
+        // Disconnecting destroys the contexts of the image buffer sets, and this can be called in the
+        // middle of painting into one of them. Disconnect in a task of its own instead.
+        if (!isGPUProcessConnectionOpen()) [[unlikely]] {
+            if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection)
+                scheduleGPUProcessConnectionDidClose(*gpuProcessIPCConnection);
+        }
+        return;
     }
     constexpr unsigned connectionBufferSizeLog2 = 21u;
     auto connectionPair = IPC::StreamClientConnection::create(connectionBufferSizeLog2, WebProcess::singleton().gpuProcessTimeoutDuration());
@@ -128,7 +153,7 @@ void RemoteRenderingBackendProxy::ensureGPUProcessConnection()
     callOnMainRunLoopAndWait([&, serverHandle = WTF::move(serverHandle)]() mutable {
         Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
         gpuProcessConnection->createRenderingBackend(m_identifier, WTF::move(serverHandle));
-        m_gpuProcessConnection = gpuProcessConnection.get();
+        m_gpuProcessConnection = gpuProcessConnection;
         m_gpuProcessIPCConnection = &gpuProcessConnection->connection();
         m_sharedResourceCache = gpuProcessConnection->sharedResourceCache();
     });
@@ -142,7 +167,7 @@ auto RemoteRenderingBackendProxy::send(T&& message, ObjectIdentifierGeneric<U, V
         return IPC::Error::InvalidConnection;
     auto result = connection->send(std::forward<T>(message), destination);
     if (result != IPC::Error::NoError) [[unlikely]] {
-        RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend=%" PRIu64 "] RemoteRenderingBackendProxy::send - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING, m_identifier.toUInt64(), IPC::description(T::name()).characters(), IPC::errorAsString(result).characters());
+        RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend=%" PRIu64 "] RemoteRenderingBackendProxy::send - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING, m_identifier.toUInt64(), IPC::description(T::name()), IPC::errorAsString(result));
         didBecomeUnresponsive();
     }
     return result;
@@ -156,7 +181,7 @@ auto RemoteRenderingBackendProxy::sendSync(T&& message, ObjectIdentifierGeneric<
         return IPC::StreamClientConnection::SendSyncResult<T> { IPC::Error::InvalidConnection };
     auto result = connection->sendSync(std::forward<T>(message), destination);
     if (!result.succeeded()) [[unlikely]] {
-        RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend=%" PRIu64 "] RemoteRenderingBackendProxy::sendSync - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING,  m_identifier.toUInt64(), IPC::description(T::name()).characters(), IPC::errorAsString(result.error()).characters());
+        RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend=%" PRIu64 "] RemoteRenderingBackendProxy::sendSync - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING,  m_identifier.toUInt64(), IPC::description(T::name()), IPC::errorAsString(result.error()));
         didBecomeUnresponsive();
     }
     return result;
@@ -170,7 +195,7 @@ auto RemoteRenderingBackendProxy::sendWithAsyncReply(T&& message, C&& callback, 
         return IPC::Error::InvalidConnection;
     auto replyID = connection->sendWithAsyncReply(std::forward<T>(message), std::forward<C>(callback), destination);
     if (!replyID) [[unlikely]] {
-        RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend=%" PRIu64 "] RemoteRenderingBackendProxy::sendWithAsyncReply - failed, name:%" PUBLIC_LOG_STRING, m_identifier.toUInt64(), IPC::description(T::name()).characters());
+        RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend=%" PRIu64 "] RemoteRenderingBackendProxy::sendWithAsyncReply - failed, name:%" PUBLIC_LOG_STRING, m_identifier.toUInt64(), IPC::description(T::name()));
         didBecomeUnresponsive();
         return IPC::Error::Unspecified;
     }
@@ -212,33 +237,37 @@ void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose()
     if (!m_connection)
         return;
     Ref protectedThis { *this };
-    if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection) {
-        ensureOnMainRunLoop([gpuProcessIPCConnection = WTF::move(gpuProcessIPCConnection)] {
-            WebProcess::singleton().gpuProcessConnectionDidClose(*gpuProcessIPCConnection);
-        });
-    }
+    // Let the users of the GPU process connection on all threads see at once that it closed.
+    if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection)
+        gpuProcessIPCConnection->close();
     disconnectGPUProcess();
     m_remoteResourceCacheProxy->disconnect();
 
-    for (auto& weakImageBuffer : m_imageBuffers.values()) {
-        RefPtr imageBuffer = weakImageBuffer.get();
-        if (!imageBuffer)
-            continue;
+    // The maps are never iterated directly: dropping the last reference to a buffer removes it from
+    // its map, and so do the clients that drop their buffers when they hear of the closed connection.
+    auto liveObjects = []<typename T>(auto& map, std::type_identity<T>) {
+        Vector<Ref<T>> objects;
+        for (auto& weakObject : borrow(map).values()) {
+            if (RefPtr object = weakObject.get())
+                objects.append(object.releaseNonNull());
+        }
+        return objects;
+    };
+
+    for (Ref imageBuffer : liveObjects(m_imageBuffers, std::type_identity<RemoteImageBufferProxy> { }))
         imageBuffer->disconnect();
-    }
-    for (auto& weakImageBufferSet : m_imageBufferSets.values()) {
-        RefPtr imageBufferSet = weakImageBufferSet.get();
-        if (!imageBufferSet)
-            continue;
+    for (Ref imageBufferSet : liveObjects(m_imageBufferSets, std::type_identity<RemoteImageBufferSetProxy> { }))
         imageBufferSet->disconnect();
-    }
 
-    // Note: sends below will re-enter at ensureGPUProcessConnection.
-    for (auto& [identifier, weakImageBuffer] : m_imageBuffers) {
-        RefPtr imageBuffer  = weakImageBuffer.get();
-        if (!imageBuffer)
-            continue;
+    if (m_imageBuffers.isEmpty() && m_imageBufferSets.isEmpty())
+        return;
 
+    // This can close the GPUProcessConnection and notify its clients, which release and create
+    // buffers. What they create cannot be sent yet, so the objects to recreate are collected after it.
+    ensureGPUProcessConnection();
+
+    for (Ref imageBuffer : liveObjects(m_imageBuffers, std::type_identity<RemoteImageBufferProxy> { })) {
+        auto identifier = imageBuffer->renderingResourceIdentifier();
         auto useLosslessCompression = WebCore::UseLosslessCompression::No;
         // Client-allocated backing store survived the GPU process, so hand the same
         // surface back rather than allocating a replacement.
@@ -247,12 +276,8 @@ void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose()
         else
             send(Messages::RemoteRenderingBackend::CreateImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), useLosslessCompression }, identifier, imageBuffer->contextIdentifier()));
     }
-    for (auto& [identifier, weakImageBufferSet] : m_imageBufferSets) {
-        RefPtr imageBufferSet = weakImageBufferSet.get();
-        if (!imageBufferSet)
-            continue;
-        send(Messages::RemoteRenderingBackend::CreateImageBufferSet(identifier, imageBufferSet->contextIdentifier()));
-    }
+    for (Ref imageBufferSet : liveObjects(m_imageBufferSets, std::type_identity<RemoteImageBufferSetProxy> { }))
+        send(Messages::RemoteRenderingBackend::CreateImageBufferSet(imageBufferSet->identifier(), imageBufferSet->contextIdentifier()));
 }
 
 void RemoteRenderingBackendProxy::didBecomeUnresponsive()
@@ -276,6 +301,7 @@ unsigned RemoteRenderingBackendProxy::nativeImageCountForTesting() const
 
 void RemoteRenderingBackendProxy::disconnectGPUProcess()
 {
+    m_hasScheduledGPUProcessConnectionDidClose = false;
     if (m_destroyGetPixelBufferSharedMemoryTimer.isActive())
         m_destroyGetPixelBufferSharedMemoryTimer.stop();
     m_getPixelBufferSharedMemory = nullptr;
@@ -332,8 +358,8 @@ RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::createImageBuffer(co
             send(Messages::RemoteRenderingBackend::CreateMappableImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), bufferFormat.useLosslessCompression }, WTF::move(*backingStore), identifier, imageBuffer->contextIdentifier()));
         else
             send(Messages::RemoteRenderingBackend::CreateImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), bufferFormat.useLosslessCompression }, identifier, imageBuffer->contextIdentifier()));
-        auto addResult = m_imageBuffers.add(identifier, *imageBuffer);
-        ASSERT_UNUSED(addResult, addResult.isNewEntry);
+        bool isNewEntry = m_imageBuffers.add(identifier, *imageBuffer).isNewEntry;
+        ASSERT_UNUSED(isNewEntry, isNewEntry);
     }
 
     return imageBuffer;
@@ -353,8 +379,8 @@ Ref<RemoteImageBufferSetProxy> RemoteRenderingBackendProxy::createImageBufferSet
 {
     Ref result = RemoteImageBufferSetProxy::create(*this, client);
     send(Messages::RemoteRenderingBackend::CreateImageBufferSet(result->identifier(), result->contextIdentifier()));
-    auto addResult = m_imageBufferSets.add(result->identifier(), result);
-    ASSERT_UNUSED(addResult, addResult.isNewEntry);
+    bool isNewEntry = m_imageBufferSets.add(result->identifier(), result).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
     return result;
 }
 
@@ -426,8 +452,8 @@ RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::moveToImageBuffer(Re
         return nullptr;
     Ref result = RemoteImageBufferProxy::createForSerializedBuffer(serialized.parameters(), WTF::move(backend), *this);
     auto resultIdentifier = result->renderingResourceIdentifier();
-    auto addResult = m_imageBuffers.add(resultIdentifier, result);
-    ASSERT_UNUSED(addResult, addResult.isNewEntry);
+    bool isNewEntry = m_imageBuffers.add(resultIdentifier, result).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
     send(Messages::RemoteRenderingBackend::MoveToImageBuffer(serialized.identifier(), resultIdentifier, result->contextIdentifier()));
     return result;
 }
@@ -452,8 +478,8 @@ RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::takeTransferredBuffe
         return nullptr;
     Ref result = RemoteImageBufferProxy::createForSerializedBuffer(handle.parameters, WTF::move(backend), *this);
     auto resultIdentifier = result->renderingResourceIdentifier();
-    auto addResult = m_imageBuffers.add(resultIdentifier, result);
-    ASSERT_UNUSED(addResult, addResult.isNewEntry);
+    bool isNewEntry = m_imageBuffers.add(resultIdentifier, result).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
     send(Messages::RemoteRenderingBackend::TakeTransferredBuffer(handle, resultIdentifier, result->contextIdentifier()));
     return result;
 }
@@ -812,14 +838,14 @@ RemoteRenderingBackendIdentifier RemoteRenderingBackendProxy::renderingBackendId
 
 RemoteRenderingBackendIdentifier RemoteRenderingBackendProxy::ensureBackendCreated()
 {
-    ensureGPUProcessConnection();
+    ensureCurrentGPUProcessConnection();
     return m_identifier;
 }
 
 RefPtr<IPC::StreamClientConnection> RemoteRenderingBackendProxy::connection()
 {
     ensureGPUProcessConnection();
-    if (!m_isResponsive)
+    if (!m_isResponsive || !isGPUProcessConnectionOpen())
         return nullptr;
 
     return m_connection;
@@ -828,6 +854,8 @@ RefPtr<IPC::StreamClientConnection> RemoteRenderingBackendProxy::connection()
 RefPtr<IPC::Connection> RemoteRenderingBackendProxy::gpuProcessIPCConnection()
 {
     ensureGPUProcessConnection();
+    if (!isGPUProcessConnectionOpen())
+        return nullptr;
     return m_gpuProcessIPCConnection;
 }
 
@@ -847,10 +875,16 @@ Function<bool()> RemoteRenderingBackendProxy::flushImageBuffers()
 {
     // Lyra: one semaphore for all flushes. A new one with every Flush cost a semaphore creation here and,
     // in the GPU process, OpenProcess() plus DuplicateHandle() to decode it, for every frame.
-    if (!m_flushSemaphore || m_flushSemaphore->isOutOfStep) {
+    if (!m_flushSemaphore) {
         // A counting semaphore: the commit queue may wait on a fence after the GPU process already
         // signalled a later one, and IPC::Semaphore's maximum count of 1 would lose that signal.
-        IPC::Semaphore semaphore { Win32Handle::adopt(::CreateSemaphoreW(nullptr, 0, LONG_MAX, nullptr)) };
+        auto handle = Win32Handle::adopt(::CreateSemaphoreW(nullptr, 0, LONG_MAX, nullptr));
+        if (!handle) {
+            return []() {
+                return false;
+            };
+        }
+        IPC::Semaphore semaphore { WTF::move(handle) };
         if (send(Messages::RemoteRenderingBackend::SetFlushSemaphore(semaphore)) != IPC::Error::NoError) {
             return []() {
                 return false;
@@ -865,12 +899,15 @@ Function<bool()> RemoteRenderingBackendProxy::flushImageBuffers()
         };
     }
     return [flushSemaphore = m_flushSemaphore, timeoutDuration = m_connection->defaultTimeoutDuration()] {
-        bool signalled = flushSemaphore->semaphore.waitFor(timeoutDuration);
-        if (flushSemaphore->isLost)
-            return false;
-        if (!signalled)
-            flushSemaphore->isOutOfStep = true;
-        return true;
+        // A graphics card busy with something else (a game) can take longer than the timeout. The frame
+        // must not go on before it is painted: its tiles are in reused buffers, which still show other
+        // parts of the page, and those appeared in the wrong places. When the GPU process dies or its
+        // connection closes, the semaphore is signalled (disconnectGPUProcess()).
+        while (!flushSemaphore->semaphore.waitFor(timeoutDuration)) {
+            if (flushSemaphore->isLost)
+                return false;
+        }
+        return !flushSemaphore->isLost;
     };
 }
 

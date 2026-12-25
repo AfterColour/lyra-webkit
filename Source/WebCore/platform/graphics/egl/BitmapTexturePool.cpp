@@ -134,6 +134,17 @@ void BitmapTexturePool::scheduleReleaseUnusedTextures()
     m_releaseUnusedTexturesTimer.startOneShot(m_releaseUnusedTexturesTimerInterval);
 }
 
+#if USE(GRAPHICS_LAYER_WC)
+void BitmapTexturePool::releaseUnusedFramebuffers()
+{
+    Locker locker { m_lock };
+    for (auto& entry : m_textures) {
+        if (entry.texture->refCount() == 1)
+            entry.texture->releaseFramebuffer();
+    }
+}
+#endif
+
 void BitmapTexturePool::releaseUnusedTexturesTimerFired()
 {
     Locker locker { m_lock };

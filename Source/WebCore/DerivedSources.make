@@ -226,6 +226,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/applepay/ApplePayDateComponents.idl \
     $(WebCore)/Modules/applepay/ApplePayDateComponentsRange.idl \
     $(WebCore)/Modules/applepay/ApplePayDeferredPaymentRequest.idl \
+    $(WebCore)/Modules/applepay/ApplePayDelegateSessionUpdate.idl \
     $(WebCore)/Modules/applepay/ApplePayDisbursementRequest.idl \
     $(WebCore)/Modules/applepay/ApplePayDetailsUpdateBase.idl \
     $(WebCore)/Modules/applepay/ApplePayError.idl \
@@ -382,6 +383,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/gamepad/GamepadHapticEffectType.idl \
     $(WebCore)/Modules/gamepad/Navigator+Gamepad.idl \
     $(WebCore)/Modules/gamepad/WindowEventHandlers+Gamepad.idl \
+    $(WebCore)/Modules/geolocation/AccuracyMode.idl \
     $(WebCore)/Modules/geolocation/Geolocation.idl \
     $(WebCore)/Modules/geolocation/GeolocationCoordinates.idl \
     $(WebCore)/Modules/geolocation/GeolocationPosition.idl \
@@ -980,8 +982,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/animation/AnimationPlaybackEventInit.idl \
     $(WebCore)/animation/AnimationTimeline.idl \
     $(WebCore)/animation/AnimationTrigger.idl \
-    $(WebCore)/animation/AnimationTriggerBehavior.idl \
-    $(WebCore)/animation/AnimationTriggerOptions.idl \
+    $(WebCore)/animation/AnimationTriggerAction.idl \
     $(WebCore)/animation/CSSAnimation.idl \
     $(WebCore)/animation/CSSAnimationEvent.idl \
     $(WebCore)/animation/CSSTransition.idl \
@@ -1011,6 +1012,9 @@ JS_BINDING_IDLS := \
     $(WebCore)/animation/ScrollTimeline.idl \
     $(WebCore)/animation/ScrollTimelineOptions.idl \
     $(WebCore)/animation/TimelineRangeOffset.idl \
+    $(WebCore)/animation/TimelineTrigger.idl \
+    $(WebCore)/animation/TimelineTriggerRange.idl \
+    $(WebCore)/animation/TimelineTriggerRangeInit.idl \
     $(WebCore)/animation/ViewTimeline.idl \
     $(WebCore)/animation/ViewTimelineOptions.idl \
     $(WebCore)/animation/WebAnimation.idl \
@@ -1234,6 +1238,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/dom/EventListenerOptions.idl \
     $(WebCore)/dom/EventModifierInit.idl \
     $(WebCore)/dom/EventTarget.idl \
+    $(WebCore)/dom/EventTarget+Observable.idl \
     $(WebCore)/dom/FocusEvent.idl \
     $(WebCore)/dom/FocusOptions.idl \
     $(WebCore)/dom/FormDataEvent.idl \
@@ -1269,6 +1274,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/dom/NonDocumentTypeChildNode.idl \
     $(WebCore)/dom/NonElementParentNode.idl \
     $(WebCore)/dom/Observable.idl \
+    $(WebCore)/dom/ObservableEventListenerOptions.idl \
     $(WebCore)/dom/ObservableInspector.idl \
     $(WebCore)/dom/ObservableInspectorAbortCallback.idl \
     $(WebCore)/dom/PageRevealEvent.idl \
@@ -1467,6 +1473,7 @@ JS_BINDING_IDLS := \
 	$(WebCore)/html/canvas/CanvasDrawElementImageOptions.idl \
     $(WebCore)/html/canvas/CanvasDrawImage.idl \
     $(WebCore)/html/canvas/CanvasDrawPath.idl \
+    $(WebCore)/html/canvas/CanvasElementGeometryUpdateEvent.idl \
 	$(WebCore)/html/canvas/CanvasElementImage.idl \
     $(WebCore)/html/canvas/CanvasFillRule.idl \
     $(WebCore)/html/canvas/CanvasFillStrokeStyles.idl \
@@ -2024,7 +2031,6 @@ all : \
     HTMLEntityTable.cpp \
     HTMLNames.cpp \
     HTMLNames.h \
-    HTMLNames.swift \
     JSHTMLElementWrapperFactory.cpp \
     JSHTMLElementWrapperFactory.h \
     JSMathMLElementWrapperFactory.cpp \
@@ -2445,14 +2451,13 @@ HTML_TAG_FILES = \
     HTMLElementTypeHelpers.h \
     HTMLNames.cpp \
     HTMLNames.h \
-    HTMLNames.swift \
 #
 HTML_TAG_FILES_PATTERNS = $(call to-pattern, $(HTML_TAG_FILES))
 
 all : $(HTML_TAG_FILES)
 
 $(HTML_TAG_FILES_PATTERNS) : $(WebCore)/dom/make_names.pl $(WebCore)/bindings/scripts/Hasher.pm $(WebCore)/bindings/scripts/StaticString.pm $(WebCore)/html/HTMLTagNames.in $(WebCore)/html/HTMLAttributeNames.in $(FEATURE_AND_PLATFORM_FLAGS_RESPONSE_FILE)
-	$(PERL) $< --elements $(WebCore)/html/HTMLTagNames.in --attrs $(WebCore)/html/HTMLAttributeNames.in --factory --wrapperFactory --swift
+	$(PERL) $< --elements $(WebCore)/html/HTMLTagNames.in --attrs $(WebCore)/html/HTMLAttributeNames.in --factory --wrapperFactory
 
 XML_NS_NAMES_FILES = XMLNSNames.cpp XMLNSNames.h
 XML_NS_NAMES_FILES_PATTERNS = $(call to-pattern, $(XML_NS_NAMES_FILES))
@@ -2654,6 +2659,13 @@ all : $(GENERATE_SETTINGS)
 
 $(GENERATE_SETTINGS) : % : $(WebCore)/Scripts/SettingsTemplates/%.erb $(WEB_PREFERENCES_INPUT_FILES) $(WebCore)/Scripts/GenerateSettings.rb
 	$(RUBY) $(WebCore)/Scripts/GenerateSettings.rb $(WEB_PREFERENCES_INPUT_FILES) --template $<
+
+# --------
+
+all : QuirkTable.jsonl
+
+QuirkTable.jsonl : $(WebCore)/page/QuirkTable.json $(WebCore)/Scripts/generate-quirk-table-jsonl.py
+	$(PYTHON) $(WebCore)/Scripts/generate-quirk-table-jsonl.py $(WebCore)/page/QuirkTable.json -o QuirkTable.jsonl
 
 # --------
 

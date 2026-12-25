@@ -53,6 +53,7 @@ enum class IsComputingIntrinsicSize : bool { No, Yes };
 class RenderBox : public RenderBoxModelObject {
     WTF_MAKE_TZONE_ALLOCATED(RenderBox);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderBox);
+    friend class StyleChangeInvalidation;
 public:
     virtual ~RenderBox();
 
@@ -205,6 +206,7 @@ public:
     // respectively are reversed when compared to their physical counterparts. For example minX is on the left in vertical-lr,
     // but it is on the right in vertical-rl.
     WEBCORE_EXPORT LayoutRect blockStartRelativePaddingBoxRect() const;
+    WEBCORE_EXPORT LayoutRect localInteractionBounds() const;
     inline const LayoutRect scrollableContentAreaOverflowRect() const;
     inline const LayoutRect scrollablePaddingAreaOverflowRect() const;
     LayoutRect layoutOverflowRect() const { return m_overflow ? m_overflow->layoutOverflowRect() : blockStartRelativePaddingBoxRect(); }
@@ -227,6 +229,8 @@ public:
     RenderOverflow& ensureOverflow();
 
     void addVisualEffectOverflow();
+    // The bounds of the outer edge of the border-shape, in block-start-relative coordinates. These can extend beyond the border box.
+    LayoutRect borderShapeOverflowRect(const LayoutRect& borderBox) const;
     LayoutRect applyVisualEffectOverflow(const LayoutRect&, EnumSet<VisualEffectOverflowOption> = { }) const;
     virtual void addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions> = { });
     void addOverflowFromContainedBox(const RenderBox& child, OptionSet<ComputeOverflowOptions> = { });
@@ -273,8 +277,7 @@ public:
     bool canAutoscroll() const;
     IntSize calculateAutoscrollDirection(const IntPoint& windowPoint) const;
     static RenderBox* findAutoscrollable(RenderObject*);
-    virtual void stopAutoscroll() { }
-    virtual void panScroll(const IntPoint&);
+    void panScroll(const IntPoint&);
 
     bool usesCompositedScrolling() const;
 
@@ -321,21 +324,12 @@ public:
     virtual LogicalExtentComputedValues computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit logicalTop) const;
     void computeLogicalWidth(LogicalExtentComputedValues&) const;
 
-    // This function will compute the logical border-box height, without laying
-    // out the box. This means that the result is only "correct" when the height
-    // is explicitly specified. This function exists so that intrinsic width
-    // calculations have a way to deal with children that have orthogonal writing modes.
-    // When there is no explicit height, this function assumes a content height of
-    // zero (and returns just border + padding).
-    LayoutUnit computeLogicalHeightForIntrinsicWidthContribution() const;
-
     // Computes this box's intrinsic block-axis size (its logical height). A container
     // gathering the inline-axis intrinsic contribution of an orthogonal child calls
     // this because, for an orthogonal box, the block-axis size is what maps to the
-    // container's inline axis (CSS Writing Modes 3, orthogonal shrink-to-fit). Unlike
-    // computeLogicalHeightForIntrinsicWidthContribution() this lays the box out when a
-    // content-based height is needed, re-arming its dirty bit so the regular layout
-    // pass runs again afterwards. May lay out the box, hence non-const.
+    // container's inline axis (CSS Writing Modes 3, orthogonal shrink-to-fit). This lays
+    // the box out when a content-based height is needed, re-arming its dirty bit so the
+    // regular layout pass runs again afterwards. May lay out the box, hence non-const.
     LayoutUnit computeIntrinsicLogicalHeight();
 
     LayoutUnit constrainLogicalWidthByMinMax(LayoutUnit, LayoutUnit, const RenderBoxModelObject& containingBlock, AllowIntrinsic = AllowIntrinsic::Yes) const;
@@ -428,6 +422,7 @@ public:
     NODELETE void clearOverridingBorderBoxLogicalHeight();
     NODELETE void clearOverridingBorderBoxLogicalWidth();
     NODELETE void clearOverridingSize();
+    void updateGridPositionAfterStyleChange(const Style::ComputedStyle&, const Style::ComputedStyle& oldStyle);
 
     // Grid item's containing block is not the grid container, but the grid area, for which we don't have a renderer.
     using GridAreaSize = std::optional<LayoutUnit>;
@@ -467,7 +462,7 @@ public:
     virtual std::optional<double> preferredAspectRatio() const;
     virtual FloatSize preferredAspectRatioAsSize() const;
 
-    inline bool stretchesToViewport() const;
+    bool stretchesToViewport() const;
 
     virtual bool shouldInvalidateContentWidths() const;
 
@@ -488,12 +483,12 @@ public:
 
     void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
 
-    virtual void adjustBorderBoxRectForPainting(LayoutRect&) { };
+    virtual void adjustBorderBoxRectForPainting(LayoutRect&) const { };
 
     // Returns true if the background is painted opaque in the given rect.
     // The query rect is given in local coordinate system.
     virtual bool backgroundIsKnownToBeOpaqueInRect(const LayoutRect&) const;
-    inline bool backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset);
+    inline bool backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset) const;
     NODELETE void invalidateAncestorBackgroundObscurationStatus();
 
     PositionWithAffinity positionForPoint(const LayoutPoint&, HitTestSource, const RenderFragmentContainer*) override;
@@ -601,7 +596,7 @@ public:
     inline bool isCanvasDrawable() const; // Defined in RenderBoxInlines.h.
     inline bool isInsideDrawableCanvas() const; // Defined in RenderBoxInlines.h.
     inline bool isCanvasDrawableIntoCanvas(const RenderHTMLCanvas&) const; // Defined in RenderBoxInlines.h.
-    RenderHTMLCanvas* drawableCanvas() const;
+    CheckedPtr<RenderHTMLCanvas> drawableCanvas() const;
 
     void applyTransform(TransformationMatrix&, const Style::ComputedStyle&, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption>) const override;
     NODELETE static bool computeHasTransformRelatedProperty(const RenderBox&, const Style::ComputedStyle&);
@@ -617,8 +612,6 @@ protected:
     RenderBox(Type, Element&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag> = { }, TypeSpecificFlags = { });
     RenderBox(Type, Document&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag> = { }, TypeSpecificFlags = { });
 
-    void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
     void updateFromStyle() override;
 
     void willBeDestroyed() override;
@@ -629,7 +622,7 @@ protected:
     // Returns false if it could not cheaply compute the extent (e.g. fixed background), in which case the returned rect may be incorrect.
     bool getBackgroundPaintedExtent(const LayoutPoint& paintOffset, LayoutRect&) const;
     virtual bool foregroundIsKnownToBeOpaqueInRect(const LayoutRect& localRect, unsigned maxDepthToTest) const;
-    virtual bool computeBackgroundIsKnownToBeObscured(const LayoutPoint& paintOffset);
+    virtual bool computeBackgroundIsKnownToBeObscured(const LayoutPoint& paintOffset) const;
 
     void computeOutOfFlowPositionedLogicalWidth(LogicalExtentComputedValues&) const;
 
@@ -648,7 +641,7 @@ protected:
     bool skipContainingBlockForPercentHeightCalculation(const RenderBox& containingBlock, bool isPerpendicularWritingMode) const;
 
     NODELETE void incrementVisuallyNonEmptyPixelCountIfNeeded(const IntSize&);
-    NODELETE bool shouldIgnoreAspectRatio() const;
+    bool shouldIgnoreAspectRatio() const;
     // -webkit-fill-available always resolves through the containing-block chain (walking up to the
     // viewport if needed), so it is considered resolvable regardless of whether the immediate CB has
     // a definite block size. Only the spec stretch keyword is gated on `isBlockSizeResolvableForStretch`.
@@ -668,8 +661,6 @@ protected:
     // Applies the box's min-width and max-width to its min-content and max-content contributions.
     virtual void constrainIntrinsicLogicalWidthContributionsByMinMax(LayoutUnit& minContentLogicalWidthContribution, LayoutUnit& maxContentLogicalWidthContribution) const;
 
-    bool isAspectRatioDegenerate(double aspectRatio) const { return !aspectRatio || isnan(aspectRatio); }
-
     LayoutUnit fillAvailableMeasure(LayoutUnit availableLogicalWidth) const;
     LayoutUnit fillAvailableMeasure(LayoutUnit availableLogicalWidth, LayoutUnit& marginStart, LayoutUnit& marginEnd) const;
 
@@ -685,13 +676,13 @@ private:
 
     void updateShapeOutsideInfoAfterStyleChange(const Style::ComputedStyle&, const Style::ComputedStyle* oldStyle, Style::Difference);
 
-    void updateGridPositionAfterStyleChange(const Style::ComputedStyle&, const Style::ComputedStyle* oldStyle);
     void updateControlPartAfterStyleChange();
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    bool imageResizerNeedsUpdateAfterStyleChange(const Style::ComputedStyle* oldStyle) const;
+#endif
     ControlPart* controlPart() const;
 
     bool scrollLayer(ScrollDirection, ScrollGranularity, unsigned stepCount, Element** stopElement);
-
-    bool fixedElementLaysOutRelativeToFrame(const LocalFrameView&) const;
 
     bool isScrollableOrRubberbandableBox() const override;
 

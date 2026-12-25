@@ -62,6 +62,8 @@ public:
     void setDumpJSConsoleLogInStdErr(bool value) { m_dumpJSConsoleLogInStdErr = value; }
     bool shouldDumpJSConsoleLogInStdErr() const { return m_dumpJSConsoleLogInStdErr; }
     bool gotFinalMessage() const { return m_gotFinalMessage; }
+    bool gotInitialResponse() const { return m_gotInitialResponse; }
+    void webProcessTerminatedAsExpected();
 
     Seconds shortTimeout() const;
 
@@ -69,7 +71,6 @@ public:
     void didReceiveMessageFromInjectedBundle(WKStringRef messageName, WKTypeRef messageBody);
     WKRetainPtr<WKTypeRef> didReceiveSynchronousMessageFromInjectedBundle(WKStringRef messageName, WKTypeRef messageBody, bool fromMainFrameProcess);
 
-    static void dumpWebProcessUnresponsiveness(ASCIILiteral errorMessage);
     void outputText(const String&);
     void outputResourceLoadCallback(const String&);
 
@@ -116,7 +117,8 @@ private:
     bool resolveForceImmediateCompletion(bool canCompleteSynchronously);
 
     void dumpResults();
-    static void dump(UTF8CStringView textToStdout, UTF8CStringView textToStderr = { }, bool seenError = false);
+    static void dump(UTF8CStringView textToStdout);
+    static void dumpEndOfResults();
     enum class SnapshotResultType { WebView, WebContents };
     void dumpPixelsAndCompareWithExpected(SnapshotResultType, WKArrayRef repaintRects, WKImageRef = nullptr);
     void dumpAudio(WKDataRef);
@@ -150,6 +152,7 @@ private:
     bool m_startedTesting { false };
     bool m_gotInitialResponse { false };
     bool m_gotFinalMessage { false };
+    bool m_didTerminateWebProcess { false };
     bool m_gotRepaint { false };
 #if PLATFORM(GTK) || PLATFORM(WPE)
     bool m_gotPresentationUpdate { false };

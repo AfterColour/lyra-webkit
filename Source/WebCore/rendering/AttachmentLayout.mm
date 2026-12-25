@@ -78,7 +78,7 @@ void AttachmentLayout::layOutTitle(const RenderAttachment& attachment)
             line.rect.setY(yOffset - origins.last().y);
 
             line.backgroundRect.inflateX(attachmentTitleBackgroundPadding);
-            line.backgroundRect = encloseRectToDevicePixels(line.backgroundRect, attachment.document().deviceScaleFactor());
+            line.backgroundRect = encloseRectToDevicePixels(line.backgroundRect, attachment.documentState().deviceScaleFactor);
         
             // If the text rects are close in size, the curved enclosing background won't
             // look right, so make them the same exact size.
@@ -146,21 +146,12 @@ AttachmentLayout::AttachmentLayout(const RenderAttachment& attachment, Attachmen
         attachmentRect.unite(roundedSubtitleTextRect);
     }
     attachmentRect.inflate(attachmentMargin);
-    attachmentRect = encloseRectToDevicePixels(attachmentRect, attachment.document().deviceScaleFactor());
+    attachmentRect = encloseRectToDevicePixels(attachmentRect, attachment.documentState().deviceScaleFactor);
 }
 
 #endif // PLATFORM(MAC)
 
 #if PLATFORM(IOS_FAMILY)
-
-constexpr CGSize attachmentSize [[maybe_unused]] = { 160, 119 };
-
-constexpr CGFloat attachmentBorderRadius = 16;
-constexpr auto attachmentBorderColor = SRGBA<uint8_t> { 204, 204, 204 };
-static CGFloat attachmentBorderThickness = 1;
-
-constexpr auto attachmentProgressColor = SRGBA<uint8_t> { 222, 222, 222 };
-constexpr CGFloat attachmentProgressBorderThickness = 3;
 
 constexpr CGFloat attachmentProgressSize = 36;
 constexpr CGFloat attachmentIconSize = 48;
@@ -217,7 +208,7 @@ static CGFloat shortCaptionPointSizeWithContentSizeCategory(CFStringRef contentS
     return [dynamic_objc_cast<NSNumber>((__bridge id)pointSize.get()) floatValue];
 }
 
-static CGFloat attachmentDynamicTypeScaleFactor()
+CGFloat attachmentDynamicTypeScaleFactor()
 {
     CGFloat fixedPointSize = shortCaptionPointSizeWithContentSizeCategory(PAL::kCTFontContentSizeCategoryL);
     CGFloat dynamicPointSize = shortCaptionPointSizeWithContentSizeCategory(protect(contentSizeCategory()));

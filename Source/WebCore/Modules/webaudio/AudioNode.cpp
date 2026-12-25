@@ -435,7 +435,7 @@ ExceptionOr<void> AudioNode::setChannelInterpretation(ChannelInterpretation inte
 
 void AudioNode::updateChannelsForInputs()
 {
-    for (auto& input : m_inputs)
+    for (Ref input : m_inputs)
         input->markRenderingStateAsDirty();
 }
 
@@ -507,7 +507,7 @@ void AudioNode::pullInputs(size_t framesToProcess)
     ASSERT_WITH_SECURITY_IMPLICATION(context().isAudioThread());
     
     // Process all of the AudioNodes connected to our inputs.
-    for (auto& input : m_inputs)
+    for (Ref input : m_inputs)
         input->pull(0, framesToProcess);
 }
 

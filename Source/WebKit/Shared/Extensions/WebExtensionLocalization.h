@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/PlatformLocale.h>
 #include <wtf/Forward.h>
 #include <wtf/JSONValues.h>
@@ -35,9 +36,8 @@ class RegularExpression;
 } }
 
 namespace WebKit {
-class WebExtension;
 
-class WebExtensionLocalization : public RefCounted<WebExtensionLocalization> {
+class WEBKIT_SHARED_EXPORT WebExtensionLocalization : public RefCounted<WebExtensionLocalization> {
     WTF_MAKE_NONCOPYABLE(WebExtensionLocalization)
 
 public:
@@ -55,13 +55,11 @@ public:
     String localizedStringForString(const String&);
 
 private:
-    explicit WebExtensionLocalization(WebKit::WebExtension&);
     explicit WebExtensionLocalization(RefPtr<JSON::Object> localizedJSON, const String& uniqueIdentifier);
     explicit WebExtensionLocalization(RefPtr<JSON::Object> regionalLocalization, RefPtr<JSON::Object> languageLocalization, RefPtr<JSON::Object> defaultLocalization, const String& withBestLocale, const String& uniqueIdentifier);
 
     void loadRegionalLocalization(RefPtr<JSON::Object> regionalLocalization, RefPtr<JSON::Object> languageLocalization, RefPtr<JSON::Object> defaultLocalization, const String& withBestLocale = { }, const String& uniqueIdentifier = { });
 
-    RefPtr<JSON::Object> localizationJSONForWebExtension(WebKit::WebExtension&, const String& withLocale);
     RefPtr<JSON::Array> localizedArrayForArray(RefPtr<JSON::Array>);
     Ref<JSON::Object> predefinedMessages();
 

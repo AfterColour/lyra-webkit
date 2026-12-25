@@ -30,9 +30,10 @@
 #include <wtf/text/WTFString.h>
 
 #include "WebKitLogDefinitions.h"
+#include "WebKitSharedExportMacros.h"
 
 #define COMMA() ,
-#define OPTIONAL_ARGS(...) __VA_OPT__(COMMA() LOG_PRINTF_TYPE(__VA_ARGS__))
+#define OPTIONAL_ARGS(...) __VA_OPT__(COMMA() PRINTF_TYPE(__VA_ARGS__))
 
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
 #include "LogClient.h"
@@ -188,6 +189,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#undef DECLARE_LOG_CHANNEL
+#define DECLARE_LOG_CHANNEL(name) \
+    WEBKIT_SHARED_EXPORT extern WTFLogChannel LOG_CHANNEL(name);
 
 WEBKIT2_LOG_CHANNELS(DECLARE_LOG_CHANNEL)
 

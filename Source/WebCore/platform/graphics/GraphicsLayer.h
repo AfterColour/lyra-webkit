@@ -39,6 +39,7 @@
 #include <WebCore/HTMLMediaElementIdentifier.h>
 #include <WebCore/LayerHostingContextIdentifier.h>
 #include <WebCore/MediaPlayerEnums.h>
+#include <WebCore/NodeIdentifier.h>
 #include <WebCore/Path.h>
 #include <WebCore/PlatformLayer.h>
 #include <WebCore/PlatformLayerIdentifier.h>
@@ -91,6 +92,10 @@ typedef unsigned TileCoverage;
 
 #if ENABLE(MODEL_CONTEXT)
 class ModelContext;
+#endif
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+struct PortalInteractionLayer;
 #endif
 
 #if ENABLE(THREADED_ANIMATIONS)
@@ -285,6 +290,10 @@ public:
 #endif
 #endif
 
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    virtual void setPortalInteractionLayers(const Vector<PortalInteractionLayer>&, Markable<NodeIdentifier>) { }
+#endif
+
 #if HAVE(CORE_MATERIAL)
     AppleVisualEffectData appleVisualEffectData() const { return m_appleVisualEffectData; }
     virtual void setAppleVisualEffectData(AppleVisualEffectData effectData) { m_appleVisualEffectData = effectData; }
@@ -384,7 +393,6 @@ public:
         String property;
         double speed;
         bool isThreaded;
-        bool hasHighImpact;
     };
     virtual Vector<AcceleratedAnimationForTesting> acceleratedAnimationsForTesting() const { return { }; }
 
@@ -568,6 +576,13 @@ public:
     virtual void setHidesFromScreenCapture(bool hides) { m_hidesFromScreenCapture = hides; }
     bool hidesFromScreenCapture() const { return m_hidesFromScreenCapture; }
 
+    GraphicsLayer* portalSourceLayer() const { return m_portalSourceLayer.get(); }
+    virtual void setPortalSourceLayer(GraphicsLayer* layer) { m_portalSourceLayer = layer; }
+    virtual void portalSourcePlatformLayerDidChange() { }
+
+    bool isPortalSourceLayer() const { return m_isPortalSourceLayer; }
+    virtual void setIsPortalSourceLayer(bool isPortalSourceLayer) { m_isPortalSourceLayer = isPortalSourceLayer; }
+
 #if ENABLE(SPATIAL_PORTAL)
     virtual void setIsHostedInSpatialPortalScene(bool hosted) { m_isHostedInSpatialPortalScene = hosted; }
     bool isHostedInSpatialPortalScene() const { return m_isHostedInSpatialPortalScene; }
@@ -683,6 +698,7 @@ protected:
     bool m_isMaskLayer : 1;
     bool m_isBackdropRoot : 1;
     bool m_hidesFromScreenCapture : 1;
+    bool m_isPortalSourceLayer : 1;
     bool m_isTrackingDisplayListReplay : 1;
     bool m_userInteractionEnabled : 1;
     bool m_canDetachBackingStore : 1;
@@ -711,6 +727,7 @@ protected:
     RefPtr<GraphicsLayer> m_replicaLayer; // A layer that replicates this layer. We only allow one, for now.
                                    // The replica is not parented; this is the primary reference to it.
     WeakPtr<GraphicsLayer> m_replicatedLayer; // For a replica layer, a reference to the original layer.
+    WeakPtr<GraphicsLayer> m_portalSourceLayer; // For a portal layer, the layer it draws.
     FloatPoint m_replicatedLayerPosition; // For a replica layer, the position of the replica.
 
     FloatRect m_contentsRect;

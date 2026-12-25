@@ -2181,6 +2181,7 @@ sub IsPrivateHeader
     'JSEvent.h' => 1,
     'JSEventTarget.h' => 1,
     'JSFile.h' => 1,
+    'JSFileList.h' => 1,
     'JSHTMLCollection.h' => 1,
     'JSHTMLElement.h' => 1,
     'JSHTMLOptionsCollection.h' => 1,
@@ -2682,7 +2683,7 @@ sub GenerateEnumerationImplementationContent
 
     $result .= "template<> JSString* convertEnumerationToJS(VM& vm, $className enumerationValue)\n";
     $result .= "{\n";
-    $result .= "    return jsStringWithCache(vm, convertEnumerationToString(enumerationValue));\n";
+    $result .= "    return jsStringWithCache(vm, convertEnumerationToString(enumerationValue).impl());\n";
     $result .= "}\n\n";
 
     # FIXME: Consider using toStringOrNull to make exception checking faster.
@@ -3637,7 +3638,7 @@ sub GenerateHeader
     if (NeedsImplementationClass($interface)) {
         # JSLegacyParent base classes already return the right type from wrapped().
         if ($hasParent && !$interface->extendedAttributes->{JSLegacyParent}) {
-            push(@headerContent, "    $interfaceName& wrapped() const\n");
+            push(@headerContent, "    $interfaceName& wrapped() const LIFETIME_BOUND\n");
             push(@headerContent, "    {\n");
             push(@headerContent, "        // JS${interfaceName} wrappers always wrap ${interfaceName} objects.\n");
             push(@headerContent, "        SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<$interfaceName&>(Base::wrapped());\n");
@@ -4543,6 +4544,9 @@ sub GenerateRuntimeEnableConditionalString
             foreach my $orflag (@orflags) {
                 if ($interface->type->name eq "DOMWindow") {
                     push(@orconjuncts, "(scriptExecutionContext && scriptExecutionContext->settingsValues()." . ToMethodName($orflag) . ')');
+                } elsif ($interface->type->name eq "EventTarget") {
+                    # Remote windows also have an EventTarget prototype, but no ScriptExecutionContext.
+                    push(@orconjuncts, "(" . $jsDOMGlobalObjectExpr . "->scriptExecutionContext() && " . $jsDOMGlobalObjectExpr . "->scriptExecutionContext()->settingsValues()." . ToMethodName($orflag) . ')');
                 } elsif ($exposedToWindowOnly) {
                     # FIXME: This downcast<Document> doesn't seem necessary.
                     push(@orconjuncts, "downcast<Document>(" . $jsDOMGlobalObjectExpr . "->scriptExecutionContext())->settingsValues()." . ToMethodName($orflag));
@@ -5663,7 +5667,7 @@ sub GenerateImplementation
         push(@implContent, "    auto* thisObject = uncheckedDowncast<${className}>(cell);\n");
         push(@implContent, "    analyzer.setWrappedObjectForCell(cell, &thisObject->wrapped());\n");
         push(@implContent, "    if (RefPtr context = thisObject->scriptExecutionContext())\n");
-        push(@implContent, "        analyzer.setLabelForCell(cell, makeString(\"url \"_s, context->url().string()));\n");
+        push(@implContent, "        analyzer.setLabelForCell(cell, makeString(\"url \"_s, StringView { context->url().string() }));\n");
         push(@implContent, "    Base::analyzeHeap(cell, analyzer);\n");
         push(@implContent, "}\n\n");
     }
@@ -5858,8 +5862,9 @@ static inline void verifyVTable(${implType}* ptr)
 END
 
         AddToImplIncludes("JSDOMWrapperCache.h");
-        push(@implContent, "JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<$implType>&& impl)\n");
+        push(@implContent, "JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<$implType>&& implMoveIn)\n");
         push(@implContent, "{\n");
+        push(@implContent, "    auto impl = WTF::move(implMoveIn);\n");
         if ($implType =~ /Document$/) {
             AddToImplIncludes("JSDocumentCustom.h");
             push(@implContent, "    reportMemoryForDocumentIfFrameless(*lexicalGlobalObject, impl.get());\n");
@@ -9424,7 +9429,7 @@ sub GenerateCallTracer()
     if (scalar(@$arguments)) {
         push(@$outputArray, ", { " . join(", ", map {
             my ($idlType, @processArguments) = @$_;
-            $callTracer . "::processArgument<$idlType>(impl, " . join(", ", @processArguments) . ")";
+            $callTracer . "::processArgument<$idlType>(impl, " . join(", ", map { "auto { $_ }" } @processArguments) . ")";
         } @$arguments) . " }");
     }
     push(@$outputArray, ");\n");

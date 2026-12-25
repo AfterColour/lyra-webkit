@@ -1204,9 +1204,7 @@ inline const std::vector<NumberParsing> numberParsing {
     { 0x1.8p+3, false, static_cast<float>(0x1.8p+3), false },
 };
 
-inline constexpr bool isolatedCopyOfEmptyStringIsSame = true;
-
-// Row a, column b; '1' is true. b is an isolated copy, so only isSameImpl depends on identity.
+// Row a, column b; '1' is true. b is a clone, so only isSameImpl depends on identity.
 struct Equality {
     std::string_view equal;
     std::string_view viewsEqual;

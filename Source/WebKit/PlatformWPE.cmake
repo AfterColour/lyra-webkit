@@ -49,6 +49,7 @@ if (EXISTS "${TOOLS_DIR}/glib/apply-build-revision-to-files.py")
     )
 endif ()
 
+webkit_add_compile_definitions(CONFIG_SUBDIR="wpe-webkit-${WPE_API_VERSION}")
 webkit_add_compile_definitions(LIBDIR="${LIB_INSTALL_DIR}")
 webkit_add_compile_definitions(PKGLIBDIR="${LIB_INSTALL_DIR}/wpe-webkit-${WPE_API_VERSION}")
 webkit_add_compile_definitions(PKGLIBEXECDIR="${LIBEXEC_INSTALL_DIR}")
@@ -352,7 +353,7 @@ list(APPEND WebKitResources "        <file alias='css/wpe-theme.css'>wpe-theme.c
   "        <file alias='images/panIcon'>panIcon.png</file>\n"
   "        <file alias='images/textAreaResizeCorner@2x'>textAreaResizeCorner@2x.png</file>\n"
   "        <file alias='images/textAreaResizeCorner'>textAreaResizeCorner.png</file>\n"
-  "        <file alias='quirks/QuirkTable.json'>QuirkTable.json</file>\n"
+  "        <file alias='quirks/QuirkTable.jsonl'>QuirkTable.jsonl</file>\n"
 )
 
 if (ENABLE_WEB_AUDIO)
@@ -375,8 +376,11 @@ GLIB_COMPILE_RESOURCES(
     SOURCE_XML    ${WebKit_DERIVED_SOURCES_DIR}/WebKitResourcesGResourceBundle.xml
     RESOURCE_DIRS ${CMAKE_SOURCE_DIR}/Source/WebCore/Resources
                   ${CMAKE_SOURCE_DIR}/Source/WebCore/page
+                  ${WebCore_DERIVED_SOURCES_DIR}
                   ${CMAKE_SOURCE_DIR}/Source/WebCore/platform/audio/resources
                   ${CMAKE_SOURCE_DIR}/Source/WebKit/Resources/wpe
+    DEPENDS       WebCore_GenerateQuirkTable
+                  ${WebCore_DERIVED_SOURCES_DIR}/QuirkTable.jsonl
 )
 
 list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES

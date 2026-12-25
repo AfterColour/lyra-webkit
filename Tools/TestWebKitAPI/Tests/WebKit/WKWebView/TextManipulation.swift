@@ -370,6 +370,42 @@ struct TextManipulationTests {
     }
 
     @Test
+    func startTextManipulationFindParagraphDisplayedInSkippedContent() async throws {
+        try await webView.load(
+            html: """
+                <!DOCTYPE html><html><body>\
+                <p>hello</p>\
+                <div id='container' style='content-visibility: hidden'><p id='paragraph' hidden>there</p></div>\
+                </body></html>
+                """
+        )
+
+        await webView._startTextManipulations(with: nil)
+
+        var items = delegate.items
+        try requireEqual(items.count, 1)
+        try requireEqual(items[0].tokens.count, 1)
+        expectEqual(items[0].tokens[0].content, "hello")
+
+        // The paragraph gets a renderer while its container skips its content, which the controller doesn't see.
+        try await webView.callJavaScript {
+            """
+            document.getElementById('paragraph').removeAttribute('hidden');
+            document.body.offsetHeight;
+            await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+            """
+        }
+        expectEqual(delegate.items.count, 1)
+
+        try await webView.callJavaScript { "document.getElementById('container').style.contentVisibility = 'visible';" }
+        items = await delegate.waitForItems(count: 2)
+
+        try requireEqual(items.count, 2)
+        try requireEqual(items[1].tokens.count, 1)
+        expectEqual(items[1].tokens[0].content, "there")
+    }
+
+    @Test
     func startTextManipulationFindSameParagraphWithNewContent() async throws {
         try await webView.load(html: "<!DOCTYPE html><html><body><p>hello</p></body></html>")
 
@@ -1071,6 +1107,93 @@ struct TextManipulationTests {
             let crossSiteRect = try requireNonNil(item(containing: "Text under cross-site frame", in: delegate.items)).webViewBoundingRect
             #expect(abs(crossSiteRect.origin.x - (sameSiteRect.origin.x - 350 * scale)) <= 0.5)
             #expect(abs(crossSiteRect.origin.y - sameSiteRect.origin.y) <= 0.5)
+        }
+    }
+
+    @Test
+    func viewportProximityInCrossSiteIframesWithSiteIsolation() async throws {
+        func iframeMarkup(text: String) -> String {
+            """
+            <!DOCTYPE html>\
+            <body style='margin: 0'>\
+            <p style='margin: 0; font: 20px/20px monospace'>\(text)</p>\
+            <script>\
+            new IntersectionObserver((entries) => {\
+                if (entries.some((entry) => entry.isIntersecting))\
+                    top.postMessage('\(text)', '*');\
+            }).observe(document.querySelector('p'));\
+            </script>\
+            </body>
+            """
+        }
+
+        var server = try HTTPServer(protocol: .http) {
+            Route("/main.html") {
+                """
+                <!DOCTYPE html>\
+                <meta name='viewport' content='width=800, initial-scale=1'>\
+                <body style='margin: 0'>\
+                <iframe id='onscreen' style='position: absolute; left: 0; top: 0; width: 300px; height: 250px; border: none'></iframe>\
+                <iframe id='offscreen' style='position: absolute; left: 0; top: 3000px; width: 300px; height: 250px; border: none'></iframe>\
+                <script>\
+                intersectingTexts = new Set;\
+                addEventListener('message', (event) => intersectingTexts.add(event.data));\
+                for (const id of ['onscreen', 'offscreen'])\
+                    document.getElementById(id).src = `http://localhost:${location.port}/${id}.html`;\
+                </script>\
+                </body>
+                """
+            }
+            Route("/onscreen.html") {
+                iframeMarkup(text: "Text in onscreen frame")
+            }
+            Route("/offscreen.html") {
+                iframeMarkup(text: "Text in offscreen frame")
+            }
+        }
+
+        try await server.run { serverConfiguration in
+            let configuration = WKWebViewConfiguration()
+            for feature in WKPreferences._features() where feature.key == "SiteIsolationEnabled" {
+                configuration.preferences._setEnabled(true, for: feature)
+            }
+            let webView = TestWKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
+            webView._textManipulationDelegate = delegate
+
+            let url = try requireNonNil(URL(string: "http://127.0.0.1:\(serverConfiguration.port)/main.html"))
+            try await webView.loadAndWait(URLRequest(url: url))
+
+            var intersectingTextCount = 0
+            for _ in 0..<250 {
+                intersectingTextCount = try await webView.callJavaScript(returning: Int.self) { "return intersectingTexts.size" }
+                if intersectingTextCount == 1 {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try requireEqual(intersectingTextCount, 1)
+
+            let textManipulationConfiguration = _WKTextManipulationConfiguration()
+            textManipulationConfiguration.includeSubframes = true
+            await webView._startTextManipulations(with: textManipulationConfiguration)
+
+            @MainActor
+            func bothItemsFound() -> Bool {
+                item(containing: "Text in onscreen frame", in: delegate.items) != nil
+                    && item(containing: "Text in offscreen frame", in: delegate.items) != nil
+            }
+            var attempts = 0
+            while !bothItemsFound() && attempts < 100 {
+                try await Task.sleep(for: .milliseconds(20))
+                attempts += 1
+            }
+
+            let onscreen = try requireNonNil(proximity(forItemContaining: "Text in onscreen frame", in: delegate.items))
+            expectEqual(onscreen.relation, .intersecting)
+
+            let offscreen = try requireNonNil(proximity(forItemContaining: "Text in offscreen frame", in: delegate.items))
+            #expect(offscreen.relation != .intersecting)
+            expectEqual(offscreen.viewportCoverage, 0)
         }
     }
 

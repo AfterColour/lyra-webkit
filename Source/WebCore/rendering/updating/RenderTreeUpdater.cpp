@@ -31,6 +31,7 @@
 #include "ComposedTreeIterator.h"
 #include "ContainerNodeInlines.h"
 #include "Document.h"
+#include "DocumentQuirks.h"
 #include "Element.h"
 #include "FrameSelection.h"
 #include "HTMLSlotElement.h"
@@ -54,6 +55,7 @@
 #include "RenderText.h"
 #include "RenderTreeUpdaterElementState.h"
 #include "RenderTreeUpdaterGeneratedContent.h"
+#include "RenderTreeUpdaterObservers.h"
 #include "RenderTreeUpdaterViewTransition.h"
 #include "RenderView.h"
 #include "SVGElement.h"
@@ -142,13 +144,51 @@ void RenderTreeUpdater::commit(std::unique_ptr<Style::Update> styleUpdate)
         updateRenderTree(*renderingRoot);
     }
 
+    updateNonRenderedElementsRequiringStyle();
+
     generatedContent().updateRemainingQuotes();
     generatedContent().updateCounters();
     generatedContent().updateListMarkers();
 
     m_builder.updateAfterDescendants(protect(renderView()));
 
+    updateAnimationsForNewlyRegisteredAnchors();
+
     m_styleUpdate = nullptr;
+}
+
+void RenderTreeUpdater::updateNonRenderedElementsRequiringStyle()
+{
+    ListHashSet<Ref<Element>> dependentElements;
+    for (Ref element : m_styleUpdate->nonRenderedElementsRequiringStyle()) {
+        // Keep the style of an element the walk didn't reach or give a renderer. Only keep it if the parent has
+        // a kept style or a renderer, which the parent got first since the elements are in tree order.
+        auto parentHasStyle = [&] {
+            RefPtr parent = element->parentOrShadowHostElement();
+            return !parent || parent->renderOrDisplayContentsOrNoneStyle();
+        };
+        if (auto* elementUpdate = m_styleUpdate->elementUpdate(element); elementUpdate && elementUpdate->style && !element->renderer() && parentHasStyle())
+            element->storeDisplayContentsOrNoneStyle(WTF::move(elementUpdate->style));
+        if (RefPtr dependentElement = ElementState::elementWithRendererStateDependingOnStyle(element))
+            dependentElements.add(dependentElement.releaseNonNull());
+    }
+    for (auto& element : dependentElements) {
+        if (CheckedPtr renderer = element->renderer())
+            ElementState::update(element, *renderer);
+    }
+}
+
+void RenderTreeUpdater::updateAnimationsForNewlyRegisteredAnchors()
+{
+    // Anchors are registered as their style is set, which for a new renderer happens before it is attached.
+    // Now that the tree is updated and the containers of new anchors are known, let animations targeting
+    // them know they may now affect the geometry of an anchor and thus no longer be suitable for acceleration.
+    for (CheckedRef anchor : protect(renderView())->takeNewlyRegisteredAnchors()) {
+        for (CheckedPtr<const RenderElement> renderer = anchor.ptr(); renderer; renderer = renderer->container()) {
+            if (auto styleable = Styleable::fromRenderer(*renderer))
+                styleable->anchorsDidChange();
+        }
+    }
 }
 
 void RenderTreeUpdater::updateRebuildRoots()
@@ -401,6 +441,11 @@ void RenderTreeUpdater::updateRendererStyle(RenderElement& renderer, UniqueRef<S
 {
     auto oldStyle = renderer.setStyle(WTF::move(newStyle), minimalStyleDifference);
     m_builder.normalizeTreeAfterStyleChange(renderer, oldStyle);
+    // The DOM invalidates control state only while the renderer has an appearance.
+    if (!oldStyle->hasUsedAppearance() && renderer.style().hasUsedAppearance()) {
+        if (RefPtr element = renderer.element())
+            ElementState::updateControl(*element, renderer);
+    }
     // Drop the references to the old style data so the renderer's style data doesn't get shared.
     oldStyle->cloneFrom(Style::ComputedStyle::defaultStyleSingleton());
     m_spareStyle = oldStyle.moveToUniquePtr();
@@ -430,7 +475,7 @@ void RenderTreeUpdater::updateRendererState(Element& element)
         return;
     }
 
-    if (element.document().settings().layerBasedSVGEngineEnabled()) {
+    if (renderer->pageSettings().layerBasedSVGEngineEnabled) {
         renderer->setNeedsLayout();
         return;
     }
@@ -463,7 +508,7 @@ void RenderTreeUpdater::updateElementRenderer(Element& element, const Style::Ele
 
         // display:none cancels animations.
         auto teardownType = [&]() {
-            if (!elementUpdate.style->hasDisplayAffectedByAnimations() && elementUpdate.style->display() == Style::DisplayType::None)
+            if (!Styleable::fromElement(element).hasDisplayAffectedByAnimations() && elementUpdate.style->display() == Style::DisplayType::None)
                 return TeardownType::RendererUpdateCancelingAnimations;
             return TeardownType::RendererUpdate;
         }();
@@ -480,6 +525,7 @@ void RenderTreeUpdater::updateElementRenderer(Element& element, const Style::Ele
         element.storeDisplayContentsOrNoneStyle(elementUpdateStyle.moveToUniquePtr());
     else
         element.clearDisplayContentsOrNoneStyle();
+
 
     if (!hasDisplayContentsOrNone) {
         if (!elementUpdateStyle->logicalContainIntrinsicWidth().hasAuto())
@@ -531,6 +577,11 @@ void RenderTreeUpdater::updateElementRenderer(Element& element, const Style::Ele
         return;
     CheckedRef renderer = *element.renderer();
 
+    if (elementUpdate.relayout) {
+        updateRendererStyle(renderer, WTF::move(elementUpdateStyle), Style::DifferenceResult::Layout);
+        return;
+    }
+
     if (elementUpdate.recompositeLayer) {
         updateRendererStyle(renderer, WTF::move(elementUpdateStyle), Style::DifferenceResult::RecompositeLayer);
         return;
@@ -568,15 +619,11 @@ void RenderTreeUpdater::createRenderer(Element& element, UniqueRef<Style::Comput
 
     newRenderer->initializeStyle();
     ElementState::update(element, *newRenderer);
+    ElementState::linkShadowPartRenderer(element, *newRenderer);
 
     m_builder.attach(insertionPosition.parent(), WTF::move(newRenderer), protect(insertionPosition.nextSibling()));
 
-    CheckedPtr textManipulationController = m_document->textManipulationControllerIfExists();
-    if (textManipulationController) [[unlikely]]
-        textManipulationController->didAddOrCreateRendererForNode(element);
-
-    if (CheckedPtr cache = m_document->axObjectCache())
-        cache->onRendererCreated(element);
+    Observers::didCreateRenderer(element);
 }
 
 bool RenderTreeUpdater::textRendererIsNeeded(const Text& textNode)
@@ -596,7 +643,7 @@ bool RenderTreeUpdater::textRendererIsNeeded(const Text& textNode)
     if (is<RenderText>(renderingParent.previousChildRenderer))
         return true;
     // This text node has nothing but white space. We may still need a renderer in some cases.
-    if (parentRenderer.isRenderTable() || parentRenderer.isRenderTableRow() || parentRenderer.isRenderTableSection() || parentRenderer.isRenderTableCol() || parentRenderer.isRenderFrameSet() || parentRenderer.isRenderGrid() || (parentRenderer.isRenderFlexibleBox() && !parentRenderer.isRenderButton()))
+    if (parentRenderer.isRenderTable() || parentRenderer.isRenderTableRow() || parentRenderer.isRenderTableSection() || parentRenderer.isRenderTableCol() || parentRenderer.isRenderFrameSet() || parentRenderer.isRenderGrid() || parentRenderer.isRenderFlexibleBox())
         return false;
     if (parentRenderer.style().preserveNewline()) // pre/pre-wrap/pre-line always make renderers.
         return true;
@@ -726,11 +773,60 @@ void RenderTreeUpdater::storePreviousRenderer(Node& node)
         renderingParent().hasPrecedingInFlowChild = true;
 }
 
+RenderTreeDocumentState RenderTreeUpdater::documentState(const Document& document)
+{
+    return {
+        .compatibilityMode = document.compatibilityMode(),
+        .deviceScaleFactor = document.deviceScaleFactor(),
+        .pixelSnappingScaleFactor = document.pixelSnappingScaleFactor(),
+        .printing = document.printing(),
+        .paginated = document.paginated(),
+        .needsGridIntrinsicMinimumsToUseMinimumContributionQuirk = document.quirks().needsGridIntrinsicMinimumsToUseMinimumContributionQuirk(),
+        .documentClasses = document.documentClasses(),
+    };
+}
+
+RenderTreePageSettings RenderTreeUpdater::pageSettings(const Document& document)
+{
+    auto& settings = document.settings();
+    return {
+        .anonymousBlockGenerationDisabled = settings.anonymousBlockGenerationDisabled(),
+        .animatedImageAsyncDecodingEnabled = settings.animatedImageAsyncDecodingEnabled(),
+        .appleMailPaginationQuirkEnabled = settings.appleMailPaginationQuirkEnabled(),
+        .backgroundShouldExtendBeyondPage = settings.backgroundShouldExtendBeyondPage(),
+        .caretBrowsingEnabled = settings.caretBrowsingEnabled(),
+        .coreMathMLDeprecateLegacyMathvariant = settings.coreMathMLDeprecateLegacyMathvariant(),
+        .coreMathMLEnabled = settings.coreMathMLEnabled(),
+        .cssAlignmentBaselineOnInlineBoxesEnabled = settings.cssAlignmentBaselineOnInlineBoxesEnabled(),
+        .cssMarkerContentEnabled = settings.cssMarkerContentEnabled(),
+        .cssScrollAnchoringEnabled = settings.cssScrollAnchoringEnabled(),
+        .fixedBackgroundsPaintRelativeToDocument = settings.fixedBackgroundsPaintRelativeToDocument(),
+#if ENABLE(FORM_CONTROL_REFRESH)
+        .formControlRefreshEnabled = settings.formControlRefreshEnabled(),
+#endif
+        .gridFormattingContextIntegrationEnabled = settings.gridFormattingContextIntegrationEnabled(),
+        .imageSubsamplingEnabled = settings.imageSubsamplingEnabled(),
+        .incompleteImageBorderEnabled = settings.incompleteImageBorderEnabled(),
+        .largeImageAsyncDecodingEnabled = settings.largeImageAsyncDecodingEnabled(),
+        .layerBasedSVGEngineEnabled = settings.layerBasedSVGEngineEnabled(),
+        .layerBasedSVGEngineForceLayerCreationEnabled = settings.layerBasedSVGEngineForceLayerCreationEnabled(),
+        .legacyLineLayoutVisualCoverageEnabled = settings.legacyLineLayoutVisualCoverageEnabled(),
+        .punchOutWhiteBackgroundsInDarkMode = settings.punchOutWhiteBackgroundsInDarkMode(),
+        .selectionPaintWithoutOverlapEnabled = settings.selectionPaintWithoutOverlapEnabled(),
+        .shouldPrintBackgrounds = settings.shouldPrintBackgrounds(),
+        .textShapingAcrossInlineBoxes = settings.textShapingAcrossInlineBoxes(),
+    };
+}
+
 void RenderTreeUpdater::updateRenderViewStyle()
 {
+    CheckedRef renderView = *m_document->renderView();
+    renderView->setDocumentState(documentState(m_document));
+    renderView->setPageSettings(pageSettings(m_document));
+
     if (m_styleUpdate->initialContainingBlockUpdate()) {
         auto style = Style::ComputedStyle::clone(protect(*m_styleUpdate->initialContainingBlockUpdate()));
-        protect(m_document->renderView())->setStyle(WTF::move(style));
+        renderView->setStyle(WTF::move(style));
     }
 }
 
@@ -760,6 +856,11 @@ void RenderTreeUpdater::tearDownRenderers(Element& root, TeardownType teardownTy
 void RenderTreeUpdater::tearDownRenderers(Element& root)
 {
     tearDownRenderers(root, TeardownType::Full);
+}
+
+void RenderTreeUpdater::tearDownRenderersForDisplayNoneFrame(Element& root)
+{
+    tearDownRenderers(root, TeardownType::RendererUpdate);
 }
 
 void RenderTreeUpdater::tearDownRenderersForShadowRootInsertion(Element& host)
@@ -998,6 +1099,9 @@ void RenderTreeUpdater::tearDownRenderersInternal(Element& root, TeardownType te
                 SUPPRESS_UNCHECKED_ARG builder.destroyAndCleanUpAnonymousWrappers(*element->renderer(), root.renderer());
                 element->setRenderer(nullptr);
             }
+
+            // The stored style is only valid while the render tree update reaches the element.
+            element->clearDisplayContentsOrNoneStyle();
 
             if (element->hasCustomStyleResolveCallbacks())
                 element->didDetachRenderers();

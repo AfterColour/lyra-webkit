@@ -162,9 +162,9 @@ static JSC::EncodedJSValue addDurationToYearMonth(JSGlobalObject* globalObject, 
     auto result = TemporalCore::plainYearMonthAdd(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate(), duration, overflow);
     if (!result) [[unlikely]] {
         if (result.error().kind == TemporalErrorKind::TypeError)
-            throwTypeError(globalObject, scope, String(result.error().message));
+            throwTypeError(globalObject, scope, result.error().message.get());
         else
-            throwRangeError(globalObject, scope, String(result.error().message));
+            throwRangeError(globalObject, scope, result.error().message.get());
         return { };
     }
 
@@ -227,9 +227,9 @@ JSC_DEFINE_HOST_FUNCTION(temporalPlainYearMonthPrototypeFuncWith, (JSGlobalObjec
     auto result = TemporalCore::plainYearMonthWith(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate(), partialFields, overflow);
     if (!result) [[unlikely]] {
         if (result.error().kind == TemporalErrorKind::TypeError)
-            throwTypeError(globalObject, scope, String(result.error().message));
+            throwTypeError(globalObject, scope, result.error().message.get());
         else
-            throwRangeError(globalObject, scope, String(result.error().message));
+            throwRangeError(globalObject, scope, result.error().message.get());
         return { };
     }
 
@@ -423,9 +423,9 @@ JSC_DEFINE_HOST_FUNCTION(temporalPlainYearMonthPrototypeFuncToPlainDate, (JSGlob
         auto resolved = TemporalCore::plainYearMonthToPlainDate(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate(), itemDay.value());
         if (!resolved) [[unlikely]] {
             if (resolved.error().kind == TemporalErrorKind::TypeError)
-                throwTypeError(globalObject, scope, String(resolved.error().message));
+                throwTypeError(globalObject, scope, resolved.error().message.get());
             else
-                throwRangeError(globalObject, scope, String(resolved.error().message));
+                throwRangeError(globalObject, scope, resolved.error().message.get());
             return { };
         }
         auto calIdCopy = resolved->calendarId;
@@ -539,7 +539,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterYear, (JSGlobalObj
     if (!TemporalCore::calendarIsISO(yearMonth->calendarID())) {
         auto result = TemporalCore::calendarYear(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(yearMonth->year()));
@@ -560,7 +560,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterMonth, (JSGlobalOb
     if (!TemporalCore::calendarIsISO(yearMonth->calendarID())) {
         auto result = TemporalCore::calendarMonth(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(yearMonth->month()));
@@ -581,8 +581,8 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterMonthCode, (JSGlob
     if (!TemporalCore::calendarIsISO(yearMonth->calendarID())) {
         auto result = TemporalCore::calendarMonthCode(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
-        return JSValue::encode(jsNontrivialString(vm, *result));
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
+        return JSValue::encode(jsNontrivialString(vm, WTF::move(*result)));
     }
     return JSValue::encode(jsNontrivialString(vm, yearMonth->monthCode()));
 }
@@ -602,7 +602,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterDaysInMonth, (JSGl
     if (!TemporalCore::calendarIsISO(yearMonth->calendarID())) {
         auto result = TemporalCore::calendarDaysInMonth(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(ISO8601::daysInMonth(yearMonth->year(), yearMonth->month())));
@@ -623,7 +623,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterDaysInYear, (JSGlo
     if (!TemporalCore::calendarIsISO(yearMonth->calendarID())) {
         auto result = TemporalCore::calendarDaysInYear(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     return JSValue::encode(jsNumber(isLeapYear(yearMonth->year()) ? 366 : 365));
@@ -644,7 +644,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterMonthsInYear, (JSG
     if (!TemporalCore::calendarIsISO(yearMonth->calendarID())) {
         auto result = TemporalCore::calendarMonthsInYear(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsNumber(*result));
     }
     // ISO calendar: always 12 months per year.
@@ -666,7 +666,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterInLeapYear, (JSGlo
     if (!TemporalCore::calendarIsISO(yearMonth->calendarID())) {
         auto result = TemporalCore::calendarInLeapYear(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
         if (!result) [[unlikely]]
-            return throwVMRangeError(globalObject, scope, result.error().message);
+            return throwVMRangeError(globalObject, scope, result.error().message.get());
         return JSValue::encode(jsBoolean(*result));
     }
     return JSValue::encode(jsBoolean(isLeapYear(yearMonth->year())));
@@ -686,11 +686,11 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterEra, (JSGlobalObje
     // Steps 3-4: result = CalendarISOToDate(calendar, isoDate).[[Era]]; if undefined, return undefined.
     auto result = TemporalCore::calendarEra(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
     if (!result) [[unlikely]]
-        return throwVMRangeError(globalObject, scope, result.error().message);
+        return throwVMRangeError(globalObject, scope, result.error().message.get());
     if (!*result)
         return JSValue::encode(jsUndefined());
     // Step 5: Return result.
-    return JSValue::encode(jsString(vm, **result));
+    return JSValue::encode(jsString(vm, WTF::move(*result)));
 }
 
 // https://tc39.es/proposal-temporal/#sec-get-temporal.plainyearmonth.prototype.erayear
@@ -707,7 +707,7 @@ JSC_DEFINE_CUSTOM_GETTER(temporalPlainYearMonthPrototypeGetterEraYear, (JSGlobal
     // Steps 3-4: result = CalendarISOToDate(calendar, isoDate).[[EraYear]]; if undefined, return undefined.
     auto result = TemporalCore::calendarEraYear(yearMonth->calendarID(), yearMonth->plainYearMonth().isoPlainDate());
     if (!result) [[unlikely]]
-        return throwVMRangeError(globalObject, scope, result.error().message);
+        return throwVMRangeError(globalObject, scope, result.error().message.get());
     if (!*result)
         return JSValue::encode(jsUndefined());
     // Step 5: Return 𝔽(result).

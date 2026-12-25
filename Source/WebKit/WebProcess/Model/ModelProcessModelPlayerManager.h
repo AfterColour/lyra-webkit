@@ -29,6 +29,7 @@
 
 #include "ModelProcessConnection.h"
 #include <WebCore/ModelPlayerIdentifier.h>
+#include <WebCore/PlatformLayerIdentifier.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebCore {
@@ -57,6 +58,14 @@ public:
     void didReceivePlayerMessage(IPC::Connection&, IPC::Decoder&);
     void didUnloadModelProcessModelPlayer(WebCore::ModelPlayerIdentifier);
 
+#if ENABLE(SPATIAL_PORTAL)
+    void portalInteractionRegionContextsDidChange(WebPage&, WebCore::PlatformLayerIdentifier);
+#if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
+    void volumetricSceneDidChange(WebPage&, WebCore::ModelPlayer&);
+    void volumetricSceneInteractionRegionContextsDidChange(WebPage&, WebCore::ModelPlayer&);
+#endif
+#endif
+
     // ModelProcessConnection::Client
     void modelProcessConnectionDidClose(ModelProcessConnection&) override;
 
@@ -65,7 +74,7 @@ public:
 private:
     ModelProcessModelPlayerManager();
 
-    HashMap<WebCore::ModelPlayerIdentifier, WeakPtr<ModelProcessModelPlayer>> m_players;
+    HashMap<WebCore::ModelPlayerIdentifier, ThreadSafeWeakPtr<ModelProcessModelPlayer>> m_players;
     ThreadSafeWeakPtr<ModelProcessConnection> m_modelProcessConnection;
 };
 

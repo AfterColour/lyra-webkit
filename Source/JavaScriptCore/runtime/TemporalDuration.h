@@ -60,15 +60,15 @@ public:
 #undef JSC_DEFINE_TEMPORAL_DURATION_FIELD
 
     int sign() const { return TemporalCore::durationSign(m_duration); }
-    const ISO8601::Duration& duration() const { return m_duration; }
+    const ISO8601::Duration& duration() const LIFETIME_BOUND { return m_duration; }
 
     ISO8601::Duration with(JSGlobalObject*, JSObject* durationLike) const;
     template<AddOrSubtract op>
     ISO8601::Duration addDurations(JSGlobalObject*, JSValue other) const;
     ISO8601::Duration round(JSGlobalObject*, JSValue options) const;
     double total(JSGlobalObject*, JSValue options) const;
-    String toString(JSGlobalObject*, JSValue options) const;
-    String toString(JSGlobalObject* globalObject, std::tuple<Precision, unsigned> precision = { Precision::Auto, 0 }) const { return toString(globalObject, m_duration, precision); }
+    RefPtr<StringImpl> toString(JSGlobalObject*, JSValue options) const;
+    RefPtr<StringImpl> toString(JSGlobalObject* globalObject, std::tuple<Precision, unsigned> precision = { Precision::Auto, 0 }) const { return toString(globalObject, m_duration, precision); }
 
     static ISO8601::Duration toDateDurationRecordWithoutTime(JSGlobalObject*, const ISO8601::Duration&);
 private:
@@ -78,7 +78,7 @@ private:
     template<typename CharacterType>
     static std::optional<ISO8601::Duration> parse(StringParsingBuffer<CharacterType>&);
 
-    static String toString(JSGlobalObject*, const ISO8601::Duration&, std::tuple<Precision, unsigned> precision);
+    static RefPtr<StringImpl> toString(JSGlobalObject*, const ISO8601::Duration&, std::tuple<Precision, unsigned>);
 
     static ISO8601::InternalDuration round(JSGlobalObject*, ISO8601::InternalDuration, double increment, TemporalUnit, RoundingMode);
 

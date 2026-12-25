@@ -79,6 +79,10 @@ struct ImageBufferCreationContext {
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
     DynamicContentScalingResourceCache dynamicContentScalingResourceCache;
 #endif
+#if USE(SKIA)
+    // A buffer drawn into a canvas, e.g. for a canvas filter, is accelerated and uses MSAA like the canvas.
+    bool isDrawnIntoCanvas { false };
+#endif
     ProcessIdentity resourceOwner;
 
     ImageBufferCreationContext() = default;
@@ -136,13 +140,14 @@ public:
     NODELETE WEBCORE_EXPORT static bool supportedPixelBufferFormats(PixelFormat);
 
     // These functions are used when clamping the ImageBuffer which is created for filter, masker or clipper.
-    static bool sizeNeedsClamping(const FloatSize&);
+    WEBCORE_EXPORT static bool sizeNeedsClamping(const FloatSize&);
     static bool sizeNeedsClamping(const FloatSize&, FloatSize& scale);
     NODELETE static FloatSize clampedSize(const FloatSize&);
     NODELETE static FloatSize clampedSize(const FloatSize&, FloatSize& scale);
     NODELETE static FloatRect clampedRect(const FloatRect&);
 
     WEBCORE_EXPORT RefPtr<ImageBuffer> clone() const;
+    WEBCORE_EXPORT RefPtr<ImageBuffer> cloneForLayerContents() const;
 
     WEBCORE_EXPORT virtual GraphicsContext& context() const;
 
@@ -152,6 +157,9 @@ public:
     WEBCORE_EXPORT virtual void submitDrawingCommands();
 
     WEBCORE_EXPORT virtual void prepareForDisplay();
+#if USE(SKIA)
+    void useSpareSurfacesForDisplay();
+#endif
 
     WEBCORE_EXPORT IntSize backendSize() const;
 

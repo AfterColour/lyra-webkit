@@ -76,6 +76,7 @@
 #include "StyleResolver.h"
 #include "StyleUpdate.h"
 #include "XMLNames.h"
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RobinHoodHashMap.h>
@@ -603,7 +604,7 @@ void SVGElement::synchronizeAllAttributes()
     // SVGPropertyRegistry::synchronizeAllAttributes() returns the new values of
     // the properties which have changed but not committed yet.
     auto map = propertyRegistry().synchronizeAllAttributes(*this);
-    for (const auto& entry : map)
+    for (const auto& entry : borrow(map))
         setSynchronizedLazyAttribute(entry.key, AtomString { entry.value });
 }
 
@@ -855,8 +856,8 @@ QualifiedName SVGElement::animatableAttributeForName(const AtomString& localName
         };
         MemoryCompactLookupOnlyRobinHoodHashMap<AtomString, QualifiedName> map;
         for (auto& name : names) {
-            auto addResult = map.add(name->get().localName(), *name);
-            ASSERT_UNUSED(addResult, addResult.isNewEntry);
+            bool isNewEntry = map.add(name->get().localName(), *name).isNewEntry;
+            ASSERT_UNUSED(isNewEntry, isNewEntry);
         }
         return map;
     }();
@@ -901,7 +902,7 @@ bool SVGElement::rendererIsNeeded(const Style::ComputedStyle& style)
     // Spec: SVG allows inclusion of elements from foreign namespaces anywhere
     // with the SVG content. In general, the SVG user agent will include the unknown
     // elements in the DOM but will otherwise ignore unknown elements.
-    if (!parentOrShadowHostElement() || is<SVGElement>(*parentOrShadowHostElement()))
+    if (is<SVGElement>(parentOrShadowHostElement()))
         return StyledElement::rendererIsNeeded(style);
 
     return false;
@@ -1096,11 +1097,36 @@ bool SVGElement::hasIndependentPresentationalHintForAttribute(const QualifiedNam
     return propertyID != CSSPropertyID::FontWidth;
 }
 
+static void addPropertyToPresentationalHintStyleUsingCache(Document& document, MutableStyleProperties& style, CSSPropertyID propertyID, const AtomString& value)
+{
+    if (value.isEmpty() || style.cssParserMode() != SVGAttributeMode || !isLonghand(propertyID)) {
+        style.setProperty(propertyID, value.string(), document.cssParserContext());
+        return;
+    }
+
+    CheckedRef svgExtensions = document.svgExtensions();
+    if (auto cachedValue = svgExtensions->cachedPresentationalHintValue(propertyID, value)) {
+        if (RefPtr parsedValue = WTF::move(*cachedValue))
+            style.addParsedProperty(CSSProperty(propertyID, parsedValue.releaseNonNull()));
+        return;
+    }
+
+    bool didFailParsing = true;
+    style.setProperty(propertyID, value.string(), document.cssParserContext(), IsImportant::No, &didFailParsing);
+
+    RefPtr<CSSValue> parsedValue;
+    if (!didFailParsing) {
+        parsedValue = style.getPropertyCSSValue(propertyID);
+        ASSERT(parsedValue);
+    }
+    svgExtensions->cachePresentationalHintValue(propertyID, value, WTF::move(parsedValue));
+}
+
 void SVGElement::collectPresentationalHintsForAttribute(const QualifiedName& name, const AtomString& value, MutableStyleProperties& style)
 {
     CSSPropertyID propertyID = cssPropertyIdForSVGAttributeName(name);
     if (propertyID != CSSPropertyID::Invalid)
-        addPropertyToPresentationalHintStyle(style, propertyID, value);
+        addPropertyToPresentationalHintStyleUsingCache(protect(document()), style, propertyID, value);
     else if (name.matches(XMLNames::langAttr) || (name.matches(HTMLNames::langAttr) && !hasAttributeWithoutSynchronization(XMLNames::langAttr)))
         mapLanguageAttributeToLocale(value, style);
 }

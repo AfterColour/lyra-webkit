@@ -34,6 +34,7 @@
 #include "WorkerGlobalScope.h"
 #include "WorkerLoaderProxy.h"
 #include "WorkerThread.h"
+#include <wtf/Borrow.h>
 #include <wtf/Scope.h>
 
 namespace WebCore {
@@ -51,15 +52,15 @@ WorkerStorageConnection::WorkerStorageConnection(WorkerGlobalScope& scope)
 void WorkerStorageConnection::scopeClosed()
 {
     auto getPersistedCallbacks = std::exchange(m_getPersistedCallbacks, { });
-    for (auto& callback : getPersistedCallbacks.values())
+    for (auto& callback : borrow(getPersistedCallbacks).values())
         callback(false);
 
     auto getDirectoryCallbacks = std::exchange(m_getDirectoryCallbacks, { });
-    for (auto& callback : getDirectoryCallbacks.values())
+    for (auto& callback : borrow(getDirectoryCallbacks).values())
         callback(Exception { ExceptionCode::InvalidStateError });
 
     auto getEstimateCallbacks = std::exchange(m_getEstimateCallbacks, { });
-    for (auto& callback : getEstimateCallbacks.values())
+    for (auto& callback : borrow(getEstimateCallbacks).values())
         callback(Exception { ExceptionCode::InvalidStateError });
 
     m_scope = nullptr;
@@ -77,7 +78,7 @@ void WorkerStorageConnection::getPersisted(ClientOrigin&& origin, StorageConnect
     auto callbackIdentifier = ++m_lastCallbackIdentifier;
     m_getPersistedCallbacks.add(callbackIdentifier, WTF::move(completionHandler));
 
-    workerLoaderProxy->postTaskToLoader([callbackIdentifier, contextIdentifier = scope->identifier(), origin = WTF::move(origin).isolatedCopy()](auto& context) mutable {
+    workerLoaderProxy->postTaskToLoader([callbackIdentifier, contextIdentifier = scope->identifier(), origin = WTF::move(origin)](auto& context) mutable {
         ASSERT(isMainThread());
 
         RefPtr mainThreadConnection = downcast<Document>(context).storageConnection();
@@ -111,12 +112,12 @@ void WorkerStorageConnection::getEstimate(ClientOrigin&& origin, StorageConnecti
     auto callbackIdentifier = ++m_lastCallbackIdentifier;
     m_getEstimateCallbacks.add(callbackIdentifier, WTF::move(completionHandler));
 
-    workerLoaderProxy->postTaskToLoader([callbackIdentifier, contextIdentifier = scope->identifier(), origin = WTF::move(origin).isolatedCopy()](auto& context) mutable {
+    workerLoaderProxy->postTaskToLoader([callbackIdentifier, contextIdentifier = scope->identifier(), origin = WTF::move(origin)](auto& context) mutable {
         ASSERT(isMainThread());
 
         RefPtr mainThreadConnection = downcast<Document>(context).storageConnection();
         auto mainThreadCallback = [callbackIdentifier, contextIdentifier](ExceptionOr<StorageEstimate>&& result) mutable {
-            ScriptExecutionContext::postTaskTo(contextIdentifier, [callbackIdentifier, result = crossThreadCopy(WTF::move(result))] (auto& scope) mutable {
+            ScriptExecutionContext::postTaskTo(contextIdentifier, [callbackIdentifier, result = WTF::move(result)](auto& scope) mutable {
                 protect(downcast<WorkerGlobalScope>(scope).storageConnection())->didGetEstimate(callbackIdentifier, WTF::move(result));
             });
         };
@@ -145,12 +146,12 @@ void WorkerStorageConnection::fileSystemGetDirectory(ClientOrigin&& origin, Stor
     auto callbackIdentifier = ++m_lastCallbackIdentifier;
     m_getDirectoryCallbacks.add(callbackIdentifier, WTF::move(completionHandler));
 
-    workerLoaderProxy->postTaskToLoader([callbackIdentifier, contextIdentifier = m_scope->identifier(), origin = WTF::move(origin).isolatedCopy()](auto& context) mutable {
+    workerLoaderProxy->postTaskToLoader([callbackIdentifier, contextIdentifier = m_scope->identifier(), origin = WTF::move(origin)](auto& context) mutable {
         ASSERT(isMainThread());
 
         RefPtr mainThreadConnection = downcast<Document>(context).storageConnection();
         auto mainThreadCallback = [callbackIdentifier, contextIdentifier](auto&& result) mutable {
-            ScriptExecutionContext::postTaskTo(contextIdentifier, [callbackIdentifier, result = crossThreadCopy(WTF::move(result))] (auto& scope) mutable {
+            ScriptExecutionContext::postTaskTo(contextIdentifier, [callbackIdentifier, result = WTF::move(result)](auto& scope) mutable {
                 protect(downcast<WorkerGlobalScope>(scope).storageConnection())->didGetDirectory(callbackIdentifier, WTF::move(result));
             });
         };

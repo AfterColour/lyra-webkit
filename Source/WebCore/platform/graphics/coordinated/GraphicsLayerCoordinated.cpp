@@ -34,7 +34,6 @@
 #if USE(COORDINATED_GRAPHICS)
 #include "CoordinatedImageBackingStore.h"
 #include "CoordinatedPlatformLayer.h"
-#include "CoordinatedPlatformLayerBuffer.h"
 #include "CoordinatedPlatformLayerBufferProxy.h"
 #include "FloatQuad.h"
 #include "GraphicsLayerAsyncContentsDisplayDelegateCoordinated.h"
@@ -47,6 +46,12 @@
 #include "TiledBacking.h"
 #include <wtf/Locker.h>
 #include <wtf/MemoryPressureHandler.h>
+
+#if USE(TEXTURE_MAPPER)
+#include "CoordinatedPlatformLayerBufferTextureMapper.h"
+#else
+#include "CoordinatedPlatformLayerBuffer.h"
+#endif
 
 namespace WebCore {
 
@@ -66,6 +71,8 @@ bool GraphicsLayer::supportsLayerType(Type type)
 #else
         return true;
 #endif
+    case Type::LayerPortal:
+        return false;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -757,10 +764,10 @@ Vector<GraphicsLayer::AcceleratedAnimationForTesting> GraphicsLayerCoordinated::
     Vector<GraphicsLayer::AcceleratedAnimationForTesting> animations;
 #if USE(TEXTURE_MAPPER)
     for (auto& animation : m_animations.animations())
-        animations.append({ animatedPropertyIDAsString(animation.keyframes().property()), animation.state() == TextureMapperAnimation::State::Playing ? 1.0 : 0.0, false, false });
+        animations.append({ animatedPropertyIDAsString(animation.keyframes().property()), animation.state() == TextureMapperAnimation::State::Playing ? 1.0 : 0.0, false });
 #else
     for (const auto& entry : m_animations.animations())
-        animations.append({ animatedPropertyIDAsString(entry.animation->keyframes().property()), entry.playback.state == AcceleratedAnimation::State::Playing ? 1.0 : 0.0, false, false });
+        animations.append({ animatedPropertyIDAsString(entry.animation->keyframes().property()), entry.playback.state == AcceleratedAnimation::State::Playing ? 1.0 : 0.0, false });
 #endif
     return animations;
 }
@@ -880,7 +887,7 @@ void GraphicsLayerCoordinated::flushCompositingState(const FloatRect& visibleRec
     if (hasPendingTilesCreation)
         client().notifySubsequentFlushRequired(this);
 #else
-    updateBackingStoresIfNeeded();
+    m_platformLayer->didFlushLayers();
 #endif
 }
 
@@ -1537,25 +1544,6 @@ bool GraphicsLayerCoordinated::updateBackingStoreIfNeeded()
 {
     m_platformLayer->updateBackingStore();
     return m_platformLayer->hasPendingTilesCreation();
-}
-
-#else
-void GraphicsLayerCoordinated::updateBackingStoresIfNeeded()
-{
-    if (RefPtr maskLayer = downcast<GraphicsLayerCoordinated>(m_maskLayer))
-        maskLayer->updateBackingStoreIfNeeded();
-    if (RefPtr replicaLayer = downcast<GraphicsLayerCoordinated>(m_replicaLayer))
-        replicaLayer->updateBackingStoreIfNeeded();
-
-    updateBackingStoreIfNeeded();
-
-    for (auto& currentChild : children())
-        downcast<GraphicsLayerCoordinated>(currentChild).updateBackingStoresIfNeeded();
-}
-
-void GraphicsLayerCoordinated::updateBackingStoreIfNeeded()
-{
-    m_platformLayer->updateBackingStore();
 }
 #endif
 

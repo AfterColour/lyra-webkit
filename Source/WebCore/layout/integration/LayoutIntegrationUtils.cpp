@@ -26,6 +26,7 @@
 #include "config.h"
 #include "LayoutIntegrationUtils.h"
 
+#include "GridTypeAliases.h"
 #include "LayoutBox.h"
 #include "LayoutBoxGeometry.h"
 #include "LayoutIntegrationFormattingContextLayout.h"
@@ -47,21 +48,49 @@ const Style::ComputedStyle& IntegrationUtils::firstNonAnonymousAncestorStyle(con
 
 // https://drafts.csswg.org/css-grid-2/#item-margins
 // Percent/Calc padding and sizing resolves against the gridAreaInlineSize, not the block size of the grid container.
-static LayoutUnit inlineWidthForGridItemWithGridArea(const LayoutState& layoutState, const ElementBox& box, LayoutIntegration::LogicalWidthType logicalWidthType, std::optional<LayoutUnit> gridAreaInlineSize)
+static LayoutUnit inlineWidthForGridItemWithGridArea(const LayoutState& layoutState, const ElementBox& box, LayoutIntegration::LogicalWidthType logicalWidthType, std::optional<LayoutUnit> gridAreaInlineSize,
+    std::optional<LayoutUnit> definiteGridAreaBlockSize = { }, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight = { })
 {
     ASSERT(box.isGridItem());
     CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
+
+    auto contentLogicalWidthsDependOnGridArea = [&] {
+        CheckedRef style = renderer->style();
+        // Percentage inline padding resolves against the grid area.
+        if (style->paddingStart().isPercentOrCalculated() || style->paddingEnd().isPercentOrCalculated())
+            return true;
+        bool blockSizeCanVary = renderer->hasRelativeLogicalHeight() || renderer->hasStretchedLogicalHeight();
+        // An item with an aspect ratio transfers its inline size from its block size.
+        if (style->aspectRatio().hasRatio() && blockSizeCanVary)
+            return true;
+        // A column-flow grid with auto-repeat rows takes its number of columns from its block size.
+        if (renderer->isRenderGrid() && style->gridAutoFlow().isColumn() && !style->gridTemplateRows().autoRepeatSizes.isEmpty() && blockSizeCanVary)
+            return true;
+        // A multi-line column flex container takes its number of lines from its block size.
+        if (renderer->isRenderFlexibleBox() && style->isColumnFlexDirection() && style->flexWrap().isMultiline() && blockSizeCanVary)
+            return true;
+        // The stretched block size is passed in when the item transfers its inline size from it.
+        return !!overridingBorderBoxLogicalHeight;
+    }();
 
     // RenderGrid sets the grid item renderer's grid area content logical width during
     // item placement which is present until we have resolved the actual grid area
     // inline size.
     renderer->setGridAreaContentLogicalWidth(gridAreaInlineSize.value_or(0_lu));
-    renderer->invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
+    if (definiteGridAreaBlockSize)
+        renderer->setGridAreaContentLogicalHeight(*definiteGridAreaBlockSize);
+    if (overridingBorderBoxLogicalHeight)
+        renderer->setOverridingBorderBoxLogicalHeight(*overridingBorderBoxLogicalHeight);
+    if (contentLogicalWidthsDependOnGridArea)
+        renderer->invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
 
     auto width = layoutState.logicalWidthWithFormattingContextForBox(box, logicalWidthType);
 
+    if (overridingBorderBoxLogicalHeight)
+        renderer->clearOverridingBorderBoxLogicalHeight();
     renderer->clearGridAreaContentSize();
-    renderer->invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
+    if (contentLogicalWidthsDependOnGridArea)
+        renderer->invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
 
     return width;
 }
@@ -94,6 +123,33 @@ void IntegrationUtils::layoutGridItem(const ElementBox& box, std::optional<Layou
 {
     ASSERT(box.isGridItem());
     LayoutIntegration::layoutGridItemWithFormattingContext(box, overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight, gridAreaInlineSize, gridAreaBlockSize, const_cast<LayoutState&>(m_globalLayoutState.get()));
+}
+
+enum class RecordBaselines : bool { No, Yes };
+
+static LayoutUnit measureGridItemAtGridAreaInlineSize(const LayoutState& layoutState, const ElementBox& box, LayoutUnit gridAreaInlineSize, std::optional<GridItemMeasurement>& measurement, RecordBaselines recordBaselines)
+{
+    ASSERT(box.isGridItem());
+    if (measurement && measurement->gridAreaInlineSize == gridAreaInlineSize && (recordBaselines == RecordBaselines::No || measurement->baselines))
+        return measurement->borderBoxHeight;
+
+    CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
+    renderer->setNeedsLayout(MarkingBehavior::OnlyThis);
+
+    LayoutIntegration::layoutGridItemWithFormattingContext(box, { }, { }, gridAreaInlineSize, { }, const_cast<LayoutState&>(layoutState));
+
+    auto borderBoxHeight = layoutState.geometryForBox(box).borderBoxHeight();
+    std::optional<MeasuredGridItemBaselines> baselines;
+    if (recordBaselines == RecordBaselines::Yes)
+        baselines = MeasuredGridItemBaselines { renderer->firstLineBaseline(), renderer->lastLineBaseline() };
+    measurement = GridItemMeasurement { gridAreaInlineSize, borderBoxHeight, baselines };
+    return borderBoxHeight;
+}
+
+LayoutUnit IntegrationUtils::layoutGridItemAtGridAreaInlineSize(const ElementBox& box, LayoutUnit gridAreaInlineSize, std::optional<GridItemMeasurement>& measurement) const
+{
+    ASSERT(box.isGridItem());
+    return measureGridItemAtGridAreaInlineSize(m_globalLayoutState, box, gridAreaInlineSize, measurement, RecordBaselines::Yes);
 }
 
 std::optional<LayoutUnit> IntegrationUtils::firstLineBaselineForGridItem(const ElementBox& box) const
@@ -129,10 +185,10 @@ LayoutUnit IntegrationUtils::maxContentBorderBoxWidthForGridItem(const ElementBo
 }
 
 // Min width for grid items is resolved against the gridAreaInlineSize, not the block size of the grid container.
-LayoutUnit IntegrationUtils::minContentBorderBoxWidthForGridItem(const ElementBox& box, std::optional<LayoutUnit> gridAreaInlineSize) const
+LayoutUnit IntegrationUtils::minContentBorderBoxWidthForGridItem(const ElementBox& box, std::optional<LayoutUnit> gridAreaInlineSize, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight) const
 {
     ASSERT(box.isGridItem());
-    auto contentBoxWidth = inlineWidthForGridItemWithGridArea(m_globalLayoutState, box, LayoutIntegration::LogicalWidthType::MinContent, gridAreaInlineSize);
+    auto contentBoxWidth = inlineWidthForGridItemWithGridArea(m_globalLayoutState, box, LayoutIntegration::LogicalWidthType::MinContent, gridAreaInlineSize, { }, overridingBorderBoxLogicalHeight);
     return contentBoxWidth + borderAndPaddingForGridItem(box, gridAreaInlineSize).first;
 }
 
@@ -142,63 +198,68 @@ LayoutUnit IntegrationUtils::minContentHeight(const ElementBox& box) const
     return m_globalLayoutState->logicalHeightWithFormattingContextForBox(box, LayoutIntegration::LogicalHeightType::MinContent);
 }
 
-static LayoutUnit blockSizeForGridItem(const LayoutState& layoutState, const ElementBox& box, LayoutUnit gridAreaInlineSize, LayoutIntegration::LogicalHeightType logicalHeightType)
+static LayoutUnit blockSizeForGridItem(const LayoutState& layoutState, const ElementBox& box, LayoutUnit gridAreaInlineSize, LayoutIntegration::LogicalHeightType logicalHeightType, std::optional<GridItemMeasurement>& measurement)
 {
     ASSERT(box.isGridItem());
-    CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
 
     switch (logicalHeightType) {
     case LayoutIntegration::LogicalHeightType::MinContent:
     case LayoutIntegration::LogicalHeightType::MaxContent:
     case LayoutIntegration::LogicalHeightType::MinContentContribution:
-    case LayoutIntegration::LogicalHeightType::MaxContentContribution: {
-        renderer->setNeedsLayout(MarkingBehavior::OnlyThis);
-
-        LayoutIntegration::layoutGridItemWithFormattingContext(box, { }, { }, gridAreaInlineSize, { }, const_cast<LayoutState&>(layoutState));
-
-        return layoutState.geometryForBox(box).borderBoxHeight();
-    }
+    case LayoutIntegration::LogicalHeightType::MaxContentContribution:
+        return measureGridItemAtGridAreaInlineSize(layoutState, box, gridAreaInlineSize, measurement, RecordBaselines::No);
     }
 
     ASSERT_NOT_REACHED();
     return { };
 }
 
-LayoutUnit IntegrationUtils::minContentHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize) const
+LayoutUnit IntegrationUtils::minContentHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize, std::optional<GridItemMeasurement>& measurement) const
 {
     ASSERT(box.isGridItem());
-    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MinContent);
+    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MinContent, measurement);
 }
 
-LayoutUnit IntegrationUtils::maxContentHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize) const
+LayoutUnit IntegrationUtils::maxContentHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize, std::optional<GridItemMeasurement>& measurement) const
 {
     ASSERT(box.isGridItem());
-    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MaxContent);
+    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MaxContent, measurement);
 }
 
-LayoutUnit IntegrationUtils::minContentContributionHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize) const
+LayoutUnit IntegrationUtils::minContentContributionHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize, std::optional<GridItemMeasurement>& measurement) const
 {
     ASSERT(box.isGridItem());
-    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MinContentContribution);
+    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MinContentContribution, measurement);
 }
 
-LayoutUnit IntegrationUtils::maxContentContributionHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize) const
+LayoutUnit IntegrationUtils::maxContentContributionHeightForGridItem(const ElementBox& box, LayoutUnit gridAreaInlineSize, std::optional<GridItemMeasurement>& measurement) const
 {
     ASSERT(box.isGridItem());
-    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MaxContentContribution);
+    return blockSizeForGridItem(m_globalLayoutState, box, gridAreaInlineSize, LayoutIntegration::LogicalHeightType::MaxContentContribution, measurement);
+}
+
+// The inline contributions are measured while sizing the columns, so the grid area inline size is not known yet.
+LayoutUnit IntegrationUtils::minContentContributionWidthForGridItem(const ElementBox& box, std::optional<LayoutUnit> definiteGridAreaBlockSize, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight) const
+{
+    ASSERT(box.isGridItem());
+    return inlineWidthForGridItemWithGridArea(m_globalLayoutState, box, LayoutIntegration::LogicalWidthType::MinContentContribution, { }, definiteGridAreaBlockSize, overridingBorderBoxLogicalHeight);
+}
+
+LayoutUnit IntegrationUtils::maxContentContributionWidthForGridItem(const ElementBox& box, std::optional<LayoutUnit> definiteGridAreaBlockSize, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight) const
+{
+    ASSERT(box.isGridItem());
+    return inlineWidthForGridItemWithGridArea(m_globalLayoutState, box, LayoutIntegration::LogicalWidthType::MaxContentContribution, { }, definiteGridAreaBlockSize, overridingBorderBoxLogicalHeight);
 }
 
 LayoutUnit IntegrationUtils::minContentLogicalWidthContribution(const ElementBox& box) const
 {
-    if (box.isGridItem())
-        return inlineWidthForGridItemWithGridArea(m_globalLayoutState, box, LayoutIntegration::LogicalWidthType::MinContentContribution, { });
+    ASSERT(!box.isGridItem());
     return m_globalLayoutState->logicalWidthWithFormattingContextForBox(box, LayoutIntegration::LogicalWidthType::MinContentContribution);
 }
 
 LayoutUnit IntegrationUtils::maxContentLogicalWidthContribution(const ElementBox& box) const
 {
-    if (box.isGridItem())
-        return inlineWidthForGridItemWithGridArea(m_globalLayoutState, box, LayoutIntegration::LogicalWidthType::MaxContentContribution, { });
+    ASSERT(!box.isGridItem());
     return m_globalLayoutState->logicalWidthWithFormattingContextForBox(box, LayoutIntegration::LogicalWidthType::MaxContentContribution);
 }
 
@@ -210,12 +271,12 @@ void IntegrationUtils::layoutWithFormattingContextForBlockInInline(const Element
 
 Layout::BlockLayoutState::MarginState IntegrationUtils::toMarginState(const RenderBlockFlow::MarginInfo& marginInfo)
 {
-    return { marginInfo.canCollapseWithChildren(), marginInfo.canCollapseMarginBeforeWithChildren(), marginInfo.canCollapseMarginAfterWithChildren(), marginInfo.quirkContainer(), marginInfo.atBeforeSideOfBlock(), marginInfo.atAfterSideOfBlock(), marginInfo.hasMarginBeforeQuirk(), marginInfo.hasMarginAfterQuirk(), marginInfo.determinedMarginBeforeQuirk(), marginInfo.positiveMargin(), marginInfo.negativeMargin(), marginInfo.marginBeforeWithClearance() };
+    return { marginInfo.canCollapseWithChildren(), marginInfo.canCollapseMarginBeforeWithChildren(), marginInfo.canCollapseMarginAfterWithChildren(), marginInfo.quirkContainer(), marginInfo.atBeforeSideOfBlock(), marginInfo.atAfterSideOfBlock(), marginInfo.hasMarginBeforeQuirk(), marginInfo.hasMarginAfterQuirk(), marginInfo.determinedMarginBeforeQuirk(), marginInfo.positiveMargin(), marginInfo.negativeMargin(), { } };
 }
 
 RenderBlockFlow::MarginInfo IntegrationUtils::toMarginInfo(const Layout::BlockLayoutState::MarginState& marginState)
 {
-    return { marginState.canCollapseWithChildren, marginState.canCollapseMarginBeforeWithChildren, marginState.canCollapseMarginAfterWithChildren, marginState.quirkContainer, marginState.atBeforeSideOfBlock, marginState.atAfterSideOfBlock, marginState.hasMarginBeforeQuirk, marginState.hasMarginAfterQuirk, marginState.determinedMarginBeforeQuirk, marginState.positiveMargin, marginState.negativeMargin, marginState.marginBeforeWithClearance };
+    return { marginState.canCollapseWithChildren, marginState.canCollapseMarginBeforeWithChildren, marginState.canCollapseMarginAfterWithChildren, marginState.quirkContainer, marginState.atBeforeSideOfBlock, marginState.atAfterSideOfBlock, marginState.hasMarginBeforeQuirk, marginState.hasMarginAfterQuirk, marginState.determinedMarginBeforeQuirk, marginState.positiveMargin, marginState.negativeMargin };
 }
 
 std::pair<LayoutRect, LayoutRect> IntegrationUtils::toMarginAndBorderBoxVisualRect(const BoxGeometry& logicalGeometry, const LayoutSize& containerSize, WritingMode writingMode)

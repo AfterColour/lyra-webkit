@@ -32,6 +32,7 @@
 #include "RefLogger.h"
 #include "Helpers/Test.h"
 #include <string>
+#include <wtf/Borrow.h>
 #include <wtf/Function.h>
 #include <wtf/Ref.h>
 #include <wtf/RobinHoodHashMap.h>
@@ -1225,14 +1226,14 @@ TEST(WTF_RobinHoodHashMap, AddAndIdentity)
         auto string = String::number(index);
         auto result = map.set(string.impl(), index);
         EXPECT_TRUE(result.isNewEntry);
-        EXPECT_EQ(result.iterator->key, string.impl());
+        EXPECT_EQ(result.iterator->key.get(), string.impl());
     }
     for (unsigned index = 0; index < 1e3; ++index) {
         auto string = String::number(index);
         auto result = map.add(string.impl(), index + 1);
         EXPECT_FALSE(result.isNewEntry);
         EXPECT_EQ(result.iterator->value, index);
-        EXPECT_NE(result.iterator->key, string.impl());
+        EXPECT_NE(result.iterator->key.get(), string.impl());
     }
 }
 
@@ -1339,6 +1340,95 @@ TEST(WTF_RobinHoodHashMap, RemoveIfLarge)
     }));
     EXPECT_TRUE(map.isEmpty());
     EXPECT_EQ(8u, map.capacity());
+}
+
+TEST(WTF_RobinHoodHashMapBorrow, ReadWhileBorrowedThenMutateAfter)
+{
+    IntHashMap map;
+    map.add(1, 1);
+    {
+        auto borrowed = borrow(map);
+        EXPECT_EQ(borrowed->get(1), 1);
+    }
+    map.add(2, 2);
+    EXPECT_EQ(map.size(), 2u);
+}
+
+TEST(WTF_RobinHoodHashMapBorrowDeathTest, AddWhileBorrowedCrashes)
+{
+    auto shouldCrash = [] {
+        IntHashMap map;
+        map.add(1, 1);
+        auto borrowed = borrow(map);
+        map.add(2, 2);
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
+}
+
+TEST(WTF_RobinHoodHashMapDeathTest, DereferenceFindMissCrashes)
+{
+    auto shouldCrash = [] {
+        MemoryCompactRobinHoodHashMap<String, int> map { { "a"_s, 10 } };
+        [[maybe_unused]] int value = map.find("b"_s)->value;
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
+}
+
+TEST(WTF_RobinHoodHashMapDeathTest, DereferenceFindOnEmptyMapCrashes)
+{
+    auto shouldCrash = [] {
+        MemoryCompactRobinHoodHashMap<String, int> map;
+        [[maybe_unused]] int value = map.find("a"_s)->value;
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
+}
+
+TEST(WTF_RobinHoodHashMapDeathTest, DereferenceEndCrashes)
+{
+    auto shouldCrash = [] {
+        IntHashMap map { { 1, 10 } };
+        [[maybe_unused]] int key = (*map.end()).key;
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
+}
+
+TEST(WTF_RobinHoodHashMapDeathTest, DereferenceConstFindMissCrashes)
+{
+    auto shouldCrash = [] {
+        const IntHashMap map { { 1, 10 } };
+        [[maybe_unused]] int value = map.find(2)->value;
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
+}
+
+TEST(WTF_RobinHoodHashMapDeathTest, DereferenceKeysEndCrashes)
+{
+    auto shouldCrash = [] {
+        IntHashMap map { { 1, 10 } };
+        [[maybe_unused]] int key = *map.keys().end();
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
+}
+
+TEST(WTF_RobinHoodHashMap, DereferenceValidIterators)
+{
+    IntHashMap map;
+    map.add(1, 10).iterator->value = 11;
+    map.set(2, 20);
+    EXPECT_EQ(map.find(1)->value, 11);
+    EXPECT_EQ(map.find(2)->value, 20);
+    EXPECT_EQ(map.ensure(3, [] { return 30; }).iterator->value, 30);
+
+    int sum = 0;
+    for (auto& entry : map)
+        sum += entry.value;
+    EXPECT_EQ(sum, 61);
+
+    auto it = map.find(2);
+    map.remove(it);
+    EXPECT_FALSE(map.contains(2));
+    map.remove(map.find(42));
+    EXPECT_EQ(map.size(), 2u);
 }
 
 } // namespace TestWebKitAPI

@@ -82,7 +82,7 @@ static WGSL::Token checkNextTokenIs(TestLexer& lexer, WGSL::TokenType type, unsi
 static void checkNextTokenIsIdentifier(TestLexer& lexer, const String& ident, unsigned lineNumber)
 {
     WGSL::Token result = checkNextTokenIs(lexer, WGSL::TokenType::Identifier, lineNumber);
-    EXPECT_EQ(result.ident, ident);
+    EXPECT_EQ(String { result.ident.get() }, ident);
 }
 
 static void checkNextTokenIsIntegerLiteral(TestLexer& lexer, WGSL::TokenType type, int64_t integerValue, unsigned lineNumber)
@@ -144,6 +144,38 @@ TEST(WGSLLexerTests, SingleTokens)
     checkSingleFloatLiteral("42e-3"_s, TokenType::AbstractFloatLiteral, 42e-3);
     checkSingleFloatLiteral("42e-3f"_s, TokenType::FloatLiteral, 42e-3f);
     checkSingleFloatLiteral("34028235000000000000000000000000000000f"_s, TokenType::FloatLiteral, 34028234663852885981170418348451692544.0f);
+
+    // Exact hex float literals with f/h suffix.
+    checkSingleFloatLiteral("0x1.fffffep0f"_s, TokenType::FloatLiteral, 0x1.fffffep0f);
+    checkSingleFloatLiteral("0x1.fffffep127f"_s, TokenType::FloatLiteral, 0x1.fffffep127f);
+    checkSingleFloatLiteral("0x1p-149f"_s, TokenType::FloatLiteral, 0x1p-149f);
+    checkSingleFloatLiteral("0x1.fffffcp-127f"_s, TokenType::FloatLiteral, 0x1.fffffcp-127f);
+    checkSingleFloatLiteral("0x0.0p999999f"_s, TokenType::FloatLiteral, 0.0f);
+    checkSingleFloatLiteral("0x1.00000000000000p0f"_s, TokenType::FloatLiteral, 1.0f);
+    checkSingleFloatLiteral("0x1.ffcp0h"_s, TokenType::HalfLiteral, 0x1.ffcp0);
+    checkSingleFloatLiteral("0x1.ffcp15h"_s, TokenType::HalfLiteral, 0x1.ffcp15);
+    checkSingleFloatLiteral("0x1p-24h"_s, TokenType::HalfLiteral, 0x1p-24);
+    checkSingleFloatLiteral("0x1.ff8p-15h"_s, TokenType::HalfLiteral, 0x1.ff8p-15);
+
+    // Inexact or out-of-range hex float literals with f/h suffix.
+    checkSingleToken("0x1.000001p0f"_s, TokenType::Invalid);
+    checkSingleToken("0x1.0000000000001p0f"_s, TokenType::Invalid);
+    checkSingleToken("0x1.00000000000008p0f"_s, TokenType::Invalid);
+    checkSingleToken("0x1.00000000000001p0f"_s, TokenType::Invalid);
+    checkSingleToken("0x1.fffffe00000001p0f"_s, TokenType::Invalid);
+    checkSingleToken("0x1p-150f"_s, TokenType::Invalid);
+    checkSingleToken("0x1p-2000f"_s, TokenType::Invalid);
+    checkSingleToken("0x1.fffffep-127f"_s, TokenType::Invalid);
+    checkSingleToken("0x1p128f"_s, TokenType::Invalid);
+    checkSingleToken("0x1.ffep0h"_s, TokenType::Invalid);
+    checkSingleToken("0x1.001p0h"_s, TokenType::Invalid);
+    checkSingleToken("0x1.00000000000001p0h"_s, TokenType::Invalid);
+    checkSingleToken("0x1p-25h"_s, TokenType::Invalid);
+    checkSingleToken("0x1.ffcp-15h"_s, TokenType::Invalid);
+    checkSingleToken("0x1p16h"_s, TokenType::Invalid);
+
+    // Unsuffixed hex float literals are AbstractFloat and may have >24-bit significand.
+    checkSingleFloatLiteral("0x1.000001p0"_s, TokenType::AbstractFloatLiteral, 0x1.000001p0);
 }
 
 TEST(WGSLLexerTests, KeywordTokens)
@@ -561,6 +593,55 @@ TEST(WGSLLexerTests, TriangleVert)
     ++lineNumber;
     // }
     checkNextTokenIs(lexer, WGSL::TokenType::BraceRight, lineNumber);
+}
+
+TEST(WGSLLexerTests, IdentifierOwnsStorage)
+{
+    String ident8;
+    String isolatedIdent8;
+    {
+        auto source = String::fromUTF8("@vertex fn vertexEntryPoint() -> @builtin(position) vec4f { return vec4f(); }");
+        ASSERT_TRUE(source.is8Bit());
+        auto sourceSpan = source.span8();
+        auto sourceBegin = reinterpret_cast<uintptr_t>(sourceSpan.data());
+        auto sourceEnd = sourceBegin + sourceSpan.size_bytes();
+        TestLexer lexer(source);
+        checkNextTokenIs(lexer, WGSL::TokenType::Attribute, 1);
+        checkNextTokenIsIdentifier(lexer, "vertex"_s, 1);
+        checkNextTokenIs(lexer, WGSL::TokenType::KeywordFn, 1);
+        auto token = checkNextTokenIs(lexer, WGSL::TokenType::Identifier, 1);
+        ident8 = token.ident.get();
+        isolatedIdent8 = token.ident.get();
+        auto identAddr = reinterpret_cast<uintptr_t>(ident8.span8().data());
+        auto isolatedAddr = reinterpret_cast<uintptr_t>(isolatedIdent8.span8().data());
+        EXPECT_FALSE(identAddr >= sourceBegin && identAddr < sourceEnd);
+        EXPECT_FALSE(isolatedAddr >= sourceBegin && isolatedAddr < sourceEnd);
+    }
+    EXPECT_EQ(ident8, "vertexEntryPoint"_s);
+    EXPECT_EQ(isolatedIdent8, "vertexEntryPoint"_s);
+
+    String ident16;
+    String isolatedIdent16;
+    {
+        auto source = String::fromUTF8("@vertex fn vertexEntryPoint_\xCF\x80() -> @builtin(position) vec4f { return vec4f(); }");
+        ASSERT_FALSE(source.is8Bit());
+        auto sourceSpan = source.span16();
+        auto sourceBegin = reinterpret_cast<uintptr_t>(sourceSpan.data());
+        auto sourceEnd = sourceBegin + sourceSpan.size_bytes();
+        WGSL::Lexer<char16_t> lexer(sourceSpan);
+        auto tokens = lexer.lex();
+        ASSERT_GT(tokens.size(), 3u);
+        auto& token = tokens[3];
+        EXPECT_EQ(token.type, WGSL::TokenType::Identifier);
+        ident16 = token.ident.get();
+        isolatedIdent16 = token.ident.get();
+        auto identAddr = reinterpret_cast<uintptr_t>(ident16.span16().data());
+        auto isolatedAddr = reinterpret_cast<uintptr_t>(isolatedIdent16.span16().data());
+        EXPECT_FALSE(identAddr >= sourceBegin && identAddr < sourceEnd);
+        EXPECT_FALSE(isolatedAddr >= sourceBegin && isolatedAddr < sourceEnd);
+    }
+    EXPECT_EQ(ident16, String::fromUTF8("vertexEntryPoint_\xCF\x80"));
+    EXPECT_EQ(isolatedIdent16, String::fromUTF8("vertexEntryPoint_\xCF\x80"));
 }
 
 }

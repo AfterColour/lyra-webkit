@@ -26,6 +26,7 @@
 #include "config.h"
 #include "RenderScrollbarPart.h"
 
+#include "DisplayIteratorBox.h"
 #include "LocalFrameViewInlines.h"
 #include "Page.h"
 #include "PaintDispatcher.h"
@@ -144,12 +145,9 @@ void RenderScrollbarPart::computeScrollbarHeight()
     m_marginBox.setBottom(usedStyle().marginBottom(0_lu).valueOrZero());
 }
 
-void RenderScrollbarPart::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+RenderScrollbar* RenderScrollbarPart::scrollbar() const
 {
-    RenderBlock::styleDidChange(diff, oldStyle);
-    setHasNonVisibleOverflow(false);
-    if (oldStyle && m_scrollbar && m_part != NoPart && diff >= Style::DifferenceResult::Repaint)
-        m_scrollbar->theme().invalidatePart(protect(*m_scrollbar), m_part);
+    return m_scrollbar.get();
 }
 
 void RenderScrollbarPart::updateFromStyle()
@@ -196,16 +194,12 @@ void RenderScrollbarPart::paintIntoRect(GraphicsContext& graphicsContext, const 
     }
     
     // Now do the paint.
+    auto box = DisplayIterator::rootBoxFor(*this);
     PaintInfo paintInfo(graphicsContext, snappedIntRect(rect), PaintPhase::BlockBackground, PaintBehavior::Normal);
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::ChildBlockBackgrounds;
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Float;
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Foreground;
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Outline;
-    Paint::paint(*this, paintInfo, paintOffset);
+    for (auto phase : { PaintPhase::BlockBackground, PaintPhase::ChildBlockBackgrounds, PaintPhase::Float, PaintPhase::Foreground, PaintPhase::Outline }) {
+        paintInfo.phase = phase;
+        Paint::paint(*box, paintInfo, rect.location());
+    }
 
     if (needsTransparencyLayer) {
         graphicsContext.endTransparencyLayer();

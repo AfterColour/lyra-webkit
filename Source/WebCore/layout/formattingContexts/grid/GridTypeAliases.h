@@ -25,6 +25,8 @@
 
 #pragma once
 
+#include "LayoutUnit.h"
+#include <optional>
 #include <wtf/BitVector.h>
 
 namespace WTF {
@@ -33,8 +35,6 @@ class Range;
 }
 
 namespace WebCore {
-
-class LayoutUnit;
 
 namespace Layout {
 
@@ -48,21 +48,33 @@ struct FlexTrack;
 struct GridAreaLines;
 struct GridAutoFlowRelativeAreaLines;
 struct GridItemRect;
+struct LogicalGridItem;
 struct TrackSizingFunctions;
 struct TrackSizingItem;
 struct UnsizedTrack;
 
+struct MeasuredGridItemBaselines {
+    std::optional<LayoutUnit> firstBaseline;
+    std::optional<LayoutUnit> lastBaseline;
+};
+
+struct GridItemMeasurement {
+    LayoutUnit gridAreaInlineSize;
+    LayoutUnit borderBoxHeight;
+    std::optional<MeasuredGridItemBaselines> baselines;
+};
 
 using AxisBaselineSharingGroups = Vector<BaselineSharingGroup>;
 using BorderBoxPositions = Vector<LayoutUnit>;
 using FlexTracks = Vector<FlexTrack>;
 using GridAreas = Vector<std::pair<UnplacedGridItem, GridAreaLines>>;
 using GridItemIndexes = Vector<size_t>;
+using GridItemMeasurements = Vector<std::optional<GridItemMeasurement>>;
 using GridItemRects = Vector<GridItemRect>;
 // One auto-flow track of the implicit grid: the bit is set where a grid item covers the cell.
 using AutoFlowTrack = BitVector;
 using GridMatrix = Vector<AutoFlowTrack>;
-using LogicalGridItems = Vector<WTF::CheckedRef<const ElementBox>>;
+using LogicalGridItems = Vector<LogicalGridItem>;
 using PlacedGridItems = Vector<PlacedGridItem>;
 using PlacedGridItemSpanList = Vector<WTF::Range<size_t>>;
 using TrackIndexes = Vector<size_t>;
@@ -73,5 +85,8 @@ using UnplacedGridItems = Vector<UnplacedGridItem>;
 using UnsizedTracks = Vector<UnsizedTrack>;
 using UsedBlockSizes = Vector<LayoutUnit>;
 using UsedInlineSizes = Vector<LayoutUnit>;
+
+enum class NeedsGridIntrinsicMinimumsToUseMinimumContributionQuirk : bool;
+
 } // namespace Layout
 } // namespace WebCore

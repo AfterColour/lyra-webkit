@@ -26,6 +26,7 @@
 #include "config.h"
 #include "LayoutIntegrationFlexLayout.h"
 
+#include "DisplayIteratorBox.h"
 #include "FlexFormattingUtils.h"
 #include "HitTestResult.h"
 #include "PaintDispatcher.h"
@@ -33,11 +34,13 @@
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderChildIterator.h"
+#include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderFlexibleBox.h"
 #include "RenderLayer.h"
 #include "RenderObjectInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include "UsedStyle.h"
 
 namespace WebCore::LayoutIntegration {
 
@@ -87,7 +90,6 @@ FlexLayoutConstraints FlexLayout::flexLayoutConstraints() const
         .flowAwareBorderAndPaddingEnd = utils.flowAwareBorderAndPaddingEnd(),
         .flowAwareBorderAndPaddingBefore = utils.flowAwareBorderAndPaddingBefore(),
         .mainAxisAvailableSpace = mainAxisAvailableSpace(),
-        .mainAxisSizeForLengthResolution = FlexFormattingUtils::isColumnFlow(flexBox()) ? flexBox().availableLogicalHeight(AvailableLogicalHeightType::ExcludeMarginBorderPadding) : flexBox().contentBoxLogicalWidth(),
         .mainAxisBorderBoxExtent = utils.mainAxisExtent(),
         .crossAxisSizeForLengthResolution = flexBox().contentBoxLogicalWidth(),
         .mainAxisScrollbarExtent = utils.mainAxisScrollbarExtent(),
@@ -198,26 +200,25 @@ bool FlexLayout::hitTest(const HitTestRequest& request, HitTestResult& result, c
 
     LayoutPoint scrolledOffset = flexBox().hasNonVisibleOverflow() ? adjustedLocation - toLayoutSize(flexBox().scrollPosition()) : adjustedLocation;
 
-    auto hitTestChild = [&](RenderBox& child) {
-        if (child.hasSelfPaintingLayer())
+    auto hitTestChild = [&](const DisplayIterator::UnfragmentedBox& child) {
+        if (child.renderer().hasSelfPaintingLayer())
             return false;
-        auto location = flexBox().blockStartRelativeToPhysicalForChild(child, scrolledOffset);
-        if (!Paint::hitTestAllActions(child, request, result, locationInContainer, location))
+        if (!Paint::hitTestAllActions(child, request, result, locationInContainer, scrolledOffset + child.offsetInParent()))
             return false;
         flexBox().updateHitTestResult(result, flexBox().physicalToBlockStartRelative(toLayoutPoint(locationInContainer.point() - adjustedLocation)));
         return true;
     };
 
     // Hit-testing visits children front-to-back, i.e. the reverse of paint order.
-    for (size_t i = m_flexItems.size(); i--;) {
-        if (CheckedPtr flexItem = m_flexItems[i].get(); flexItem && hitTestChild(*flexItem))
+    for (auto child = DisplayIterator::lastChildFor(flexBox()); child; child.traversePreviousSibling()) {
+        if (hitTestChild(*child))
             return true;
     }
 
     // A fieldset's legend is excluded from normal layout (placed in the border), so it is not a flex item and is
     // not in m_flexItems; hit-test it separately.
     if (CheckedPtr legend = flexBox().isFieldset() ? flexBox().findFieldsetLegend() : nullptr; legend && legend->isExcludedFromNormalLayout())
-        return hitTestChild(*legend);
+        return hitTestChild(*DisplayIterator::boxFor(*legend));
 
     return false;
 }
@@ -489,7 +490,7 @@ LayoutUnit FlexLayout::staticMainAxisPositionForPositionedFlexItem(const RenderB
     auto mainAxisContentSize = FlexFormattingUtils::isColumnFlow(flexBox()) ? flexBox().contentBoxLogicalHeight() : flexBox().contentBoxLogicalWidth();
     auto availableSpace = mainAxisContentSize - flexItemMainExtent;
     auto isReverse = utils.isColumnOrRowReverse();
-    LayoutUnit offset = FlexFormattingUtils::initialJustifyContentOffset(protect(flexBox().style()), availableSpace, { }, isReverse);
+    LayoutUnit offset = FlexFormattingUtils::initialJustifyContentOffset(flexBox(), availableSpace, { }, isReverse);
     if (isReverse)
         offset = availableSpace - offset;
     return offset;
@@ -579,8 +580,10 @@ std::optional<bool> FlexLayout::isFlexItemHeightDefiniteInLayoutPhase(const Rend
     switch (*layoutPhase) {
     case LayoutPhase::PreparingFlexItems:
     case LayoutPhase::ComputingFlexBaseSizes:
-        // The algorithm has not sized anything yet -- PreparingFlexItems is the setup that collects the items and
-        // measures the container's intrinsic widths. No flexed height exists.
+    case LayoutPhase::ResolvingFlexibleLengths:
+        // The algorithm has not laid out items at flexed sizes yet -- PreparingFlexItems collects the items and
+        // measures the container's intrinsic widths, and ResolvingFlexibleLengths may lazily measure deferred
+        // content-based minimums. No flexed height exists.
         return false;
     case LayoutPhase::MainAxisItemSizing:
     case LayoutPhase::MainAxisAlignment:

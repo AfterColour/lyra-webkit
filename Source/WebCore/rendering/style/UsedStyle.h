@@ -29,6 +29,7 @@
 #include <WebCore/RenderObjectDocument.h>
 #include <WebCore/RenderObjectStyle.h>
 #include <WebCore/StyleComputedStyle+GettersInlines.h>
+#include <WebCore/StyleContentAlignmentData.h>
 #include <WebCore/StylePrimitiveNumericTypes+Evaluation.h>
 #include <WebCore/UsedStyleProperties.h>
 
@@ -65,6 +66,10 @@ public:
     // The visibility seen by script. The user's visibility adjustment is not observable to the page.
     inline UsedVisibility scriptObservableVisibility() const;
 
+    // align-content and justify-content with normal resolved for the box's layout mode.
+    StyleContentAlignmentData alignContent() const;
+    StyleContentAlignmentData justifyContent() const;
+
     // The box's own border widths, zoomed and snapped to device pixels. Formatting-context
     // adjustments, like collapsed table borders, are applied by RenderBoxModelObject::borderTop()
     // and friends.
@@ -81,6 +86,7 @@ public:
     // https://drafts.csswg.org/css-borders-4/#border-shape-radius-interaction
     // The border radii are ignored, as if they were 0, when border-shape is not none.
     bool hasBorderRadius() const { return computedStyle().border().hasBorderRadius() && !computedStyle().hasBorderShape(); }
+    bool hasBorderShape() const { return computedStyle().hasBorderShape(); }
     bool hasBorderRadiusOrBorderShape() const { return computedStyle().border().hasBorderRadius() || computedStyle().hasBorderShape(); }
     LayoutRoundedRectRadii borderRadii(const LayoutSize& borderBoxSize) const { return !computedStyle().hasBorderShape() ? Style::evaluate<LayoutRoundedRectRadii>(computedStyle().borderRadii(), borderRadiusReferenceSize(borderBoxSize), computedStyle().usedZoomForLength()) : LayoutRoundedRectRadii { }; }
     LayoutSize borderTopLeftRadius(const LayoutSize& borderBoxSize) const { return !computedStyle().hasBorderShape() ? Style::evaluate<LayoutSize>(computedStyle().borderTopLeftRadius(), borderRadiusReferenceSize(borderBoxSize), computedStyle().usedZoomForLength()) : LayoutSize { }; }
@@ -96,7 +102,7 @@ public:
     template<typename T = LayoutUnit> T columnRuleWidth() const { return evaluateZoomed<T>(Style::effectiveColumnRuleWidth(computedStyle())); }
 
 private:
-    NODELETE float deviceScaleFactor() const { return m_renderer->document().deviceScaleFactor(); }
+    NODELETE float deviceScaleFactor() const { return m_renderer->documentState().deviceScaleFactor; }
     template<typename T, typename Value> T evaluateZoomed(const Value& value) const
     {
         // Zero snaps to zero, so skip fetching the device scale factor.

@@ -36,6 +36,7 @@
 #import "Widget.h"
 
 #import <pal/cocoa/SPIConstants.h>
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(MAC)
@@ -258,9 +259,20 @@ RetainPtr<NSMutableAttributedString> AXCoreObject::createAttributedString(String
     unsigned blockquoteLevel = 0;
     // Set attributes determined by `this`, or an ancestor of `this`.
     bool didSetHeadingLevel = false;
+    bool didSetInvalidSpelling = false;
     for (RefPtr ancestor = this; ancestor; ancestor = ancestor->parentObject()) {
         if (ancestor->hasMarkTag())
             attributedStringSetNumber(string.get(), NSAccessibilityHighlightAttribute, @YES, range);
+
+        if (!didSetInvalidSpelling && ancestor->invalidStatusIncludingInferred() == "spelling"_s) {
+            didSetInvalidSpelling = true;
+#if PLATFORM(MAC)
+            attributedStringSetNumber(string.get(), NSAccessibilityMisspelledTextAttribute, @YES, range);
+            attributedStringSetNumber(string.get(), NSAccessibilityMarkedMisspelledTextAttribute, @YES, range);
+#else
+            attributedStringSetNumber(string.get(), PAL::UIAccessibilityTokenMisspelled, @YES, range);
+#endif
+        }
 
         switch (ancestor->role()) {
         case AccessibilityRole::Insertion:
@@ -352,9 +364,6 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     RetainPtr axRole = rolePlatformString().createNSString();
 
     if ([axRole isEqualToString:NSAccessibilityGroupRole]) {
-        if (isOutput())
-            return AXOutputText();
-
         String ariaLandmarkRoleDescription = this->ariaLandmarkRoleDescription();
         if (!ariaLandmarkRoleDescription.isEmpty())
             return ariaLandmarkRoleDescription;
@@ -516,7 +525,7 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameSortedDescenda
     AX_ASSERT(type == PreSortedObjectType::LiveRegion || type == PreSortedObjectType::WebArea);
     auto sortedObjects = type == PreSortedObjectType::LiveRegion ? allSortedLiveRegions() : allSortedNonRootWebAreas();
     AXCoreObject::AccessibilityChildrenVector results;
-    for (const Ref<AXCoreObject>& object : sortedObjects) {
+    for (const Ref<AXCoreObject>& object : borrow(sortedObjects)) {
         if (crossFrameIsAncestorOfObject(object)) {
             results.append(object);
             if (results.size() >= limit)

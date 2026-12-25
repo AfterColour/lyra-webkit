@@ -131,7 +131,7 @@ RetainPtr<CMBlockBufferRef> FragmentedSharedBuffer::createCMBlockBuffer() const
     };
 
     if (isContiguous() && !isEmpty())
-        return segmentToCMBlockBuffer(m_segments[0].segment);
+        return segmentToCMBlockBuffer(protect(m_segments[0].segment).get());
 
     CMBlockBufferRef rawBlockBuffer = nullptr;
     auto err = PAL::CMBlockBufferCreateEmpty(kCFAllocatorDefault, isEmpty() ? 0 : m_segments.size(), 0, &rawBlockBuffer);
@@ -143,9 +143,10 @@ RetainPtr<CMBlockBufferRef> FragmentedSharedBuffer::createCMBlockBuffer() const
         return blockBuffer;
 
     for (auto& segment : m_segments) {
-        if (!segment.segment->size())
+        Ref dataSegment = segment.segment;
+        if (!dataSegment->size())
             continue;
-        auto partialBuffer = segmentToCMBlockBuffer(segment.segment);
+        auto partialBuffer = segmentToCMBlockBuffer(dataSegment);
         if (!partialBuffer)
             return nullptr;
         if (PAL::CMBlockBufferAppendBufferReference(rawBlockBuffer, partialBuffer.get(), 0, 0, 0) != kCMBlockBufferNoErr)
@@ -163,7 +164,7 @@ RetainPtr<CFDataRef> SharedBuffer::createCFData() const
 {
     if (!size())
         return adoptCF(CFDataCreate(nullptr, nullptr, 0));
-    return bridge_cast(segments()[0].segment->createNSData());
+    return bridge_cast(protect(segments()[0].segment)->createNSData());
 }
 
 RetainPtr<NSArray> FragmentedSharedBuffer::createNSDataArray() const
@@ -176,13 +177,6 @@ RetainPtr<NSArray> FragmentedSharedBuffer::createNSDataArray() const
 RetainPtr<NSData> DataSegment::createNSData() const
 {
     return adoptNS([[WebCoreSharedBufferData alloc] initWithDataSegment:*this position:0 size:size()]);
-}
-
-void DataSegment::iterate(CFDataRef data, NOESCAPE const Function<void(std::span<const uint8_t>)>& apply) const
-{
-    [(__bridge NSData *)data enumerateByteRangesUsingBlock:^(const void *bytes, NSRange byteRange, BOOL *) {
-        apply(unsafeMakeSpan(static_cast<const uint8_t*>(bytes), byteRange.length));
-    }];
 }
 
 RetainPtr<NSData> SharedBufferDataView::createNSData() const

@@ -28,6 +28,7 @@
 #include "RenderSVGInlineText.h"
 #include "SVGLengthContext.h"
 #include "SVGTextMetrics.h"
+#include "StyleBaselineShift.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
@@ -41,16 +42,21 @@ SVGTextLayoutEngineBaseline::SVGTextLayoutEngineBaseline(const FontCascade& font
 float SVGTextLayoutEngineBaseline::calculateBaselineShift(const Style::ComputedStyle& style) const
 {
     return WTF::switchOn(style.baselineShift(),
-        [](const CSS::Keyword::Baseline&) -> float {
-            return 0;
-        },
         [&](const CSS::Keyword::Sub&) -> float {
             return -m_font.metricsOfPrimaryFont().height() / 2;
         },
         [&](const CSS::Keyword::Super&) -> float {
             return m_font.metricsOfPrimaryFont().height() / 2;
         },
-        [&](const Style::SVGBaselineShift::LengthPercentage& value) -> float {
+        [](const CSS::Keyword::Top&) -> float {
+            // Not applicable to SVG text.
+            return 0;
+        },
+        [](const CSS::Keyword::Bottom&) -> float {
+            // Not applicable to SVG text.
+            return 0;
+        },
+        [&](const Style::BaselineShift::LengthPercentage& value) -> float {
             return Style::evaluate<float>(value, m_font.size(), style.usedZoomForLength());
         }
     );
@@ -173,9 +179,9 @@ float SVGTextLayoutEngineBaseline::calculateGlyphAdvanceAndOrientation(bool isVe
     // Spec: If if the 'glyph-orientation-vertical' results in an orientation angle that is not a multiple of
     // 180 degrees, then the current text position is incremented according to the horizontal metrics of the glyph.
 
-    const FontMetrics& fontMetrics = m_font.metricsOfPrimaryFont();
-    float ascent = fontMetrics.ascent();
-    float descent = fontMetrics.descent();
+    CheckedRef fontMetrics = m_font.metricsOfPrimaryFont();
+    float ascent = fontMetrics->ascent();
+    float descent = fontMetrics->descent();
 
     // Vertical orientation handling.
     if (isVerticalText) {

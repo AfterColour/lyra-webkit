@@ -25,7 +25,6 @@
 #pragma once
 
 #include "DisplayRefreshMonitor.h"
-#include <wtf/CanMakeWeakPtr.h>
 #include <wtf/RunLoop.h>
 
 namespace WebCore {
@@ -33,7 +32,7 @@ namespace WebCore {
 // Lyra: driven by the display's vertical blank (IDXGIOutput::WaitForVBlank on a thread) at the display's own refresh
 // rate, instead of a 16 ms main-thread timer that capped every page at ~60 fps (and drifted
 // against the real vsync).
-class DisplayRefreshMonitorWin : public DisplayRefreshMonitor, public CanMakeWeakPtr<DisplayRefreshMonitorWin> {
+class DisplayRefreshMonitorWin : public DisplayRefreshMonitor {
 public:
     static RefPtr<DisplayRefreshMonitorWin> create(PlatformDisplayID);
     ~DisplayRefreshMonitorWin();

@@ -73,93 +73,108 @@ namespace WebCore {
 
 class SharedBuffer;
 class SharedBufferDataView;
+class SharedMemory;
 class SharedMemoryHandle;
+
+enum class MemoryLedger : uint8_t;
 
 // Data wrapped by a DataSegment should be immutable because it can be referenced by other objects.
 // To modify or combine the data, allocate a new DataSegment.
 class DataSegment : public ThreadSafeRefCounted<DataSegment> {
 public:
-    WEBCORE_EXPORT ~DataSegment();
+    virtual ~DataSegment() = default;
 
-    size_t size() const { return span().size(); }
-    WEBCORE_EXPORT std::span<const uint8_t> span() const LIFETIME_BOUND;
-
-    WEBCORE_EXPORT static Ref<DataSegment> create(Vector<uint8_t>&&);
-
-#if USE(CF)
-    NODELETE WEBCORE_EXPORT static Ref<DataSegment> create(RetainPtr<CFDataRef>&&);
-#endif
-#if USE(GLIB)
-    WEBCORE_EXPORT static Ref<DataSegment> create(GRefPtr<GBytes>&&);
-#endif
-#if USE(GSTREAMER)
-    WEBCORE_EXPORT static Ref<DataSegment> create(RefPtr<GstMappedOwnedBuffer>&&);
-#endif
-#if USE(SKIA)
-    WEBCORE_EXPORT static Ref<DataSegment> create(sk_sp<SkData>&&);
-#endif
-    NODELETE WEBCORE_EXPORT static Ref<DataSegment> create(FileSystem::MappedFileData&&);
-
-    struct Provider {
-        Function<std::span<const uint8_t>()> span;
-    };
-    NODELETE WEBCORE_EXPORT static Ref<DataSegment> create(Provider&&);
-
-    NODELETE WEBCORE_EXPORT static Ref<DataSegment> create(std::unique_ptr<JSC::ArrayBufferContents>&&);
+    NODELETE size_t size() const { return span().size(); }
+    NODELETE virtual std::span<const uint8_t> span() const LIFETIME_BOUND = 0;
 
 #if USE(FOUNDATION)
     WEBCORE_EXPORT RetainPtr<NSData> createNSData() const;
 #endif
 
-    NODELETE WEBCORE_EXPORT bool containsMappedFileData() const;
+    NODELETE virtual bool containsMappedFileData() const { return false; }
+
+protected:
+    NODELETE WEBCORE_EXPORT DataSegment();
+
+    struct TransferableSharedMemory {
+        Ref<SharedMemory> memory;
+        std::optional<MemoryLedger> ledger;
+    };
 
 private:
-    void iterate(NOESCAPE const Function<void(std::span<const uint8_t>)>& apply) const;
-#if USE(FOUNDATION)
-    void iterate(CFDataRef WTF_NONNULL segmentData, NOESCAPE const Function<void(std::span<const uint8_t>)>& apply) const;
-#endif
+    friend class FragmentedSharedBuffer; // For iterate(), takeVector(), transferableSharedMemory() and hintMemoryNotNeededSoon().
 
-    explicit DataSegment(Vector<uint8_t>&&);
-#if USE(CF)
-    explicit DataSegment(RetainPtr<CFDataRef>&&);
-#endif
-#if USE(GLIB)
-    explicit DataSegment(GRefPtr<GBytes>&&);
-#endif
-#if USE(GSTREAMER)
-    explicit DataSegment(RefPtr<GstMappedOwnedBuffer>&&);
-#endif
-#if USE(SKIA)
-    explicit DataSegment(sk_sp<SkData>&&);
-#endif
-    explicit DataSegment(FileSystem::MappedFileData&&);
-    explicit DataSegment(Provider&&);
-    explicit DataSegment(std::unique_ptr<JSC::ArrayBufferContents>&&);
+    virtual void iterate(NOESCAPE const Function<void(std::span<const uint8_t>)>& apply) const { apply(span()); }
+    // Moves the data out if the segment owns it in a Vector.
+    virtual std::optional<Vector<uint8_t>> takeVector() { return std::nullopt; }
+    // The shared memory if the segment covers all of it and is its only owner, so it can be donated over IPC.
+    WEBCORE_EXPORT virtual std::optional<TransferableSharedMemory> transferableSharedMemory() const;
+    virtual void hintMemoryNotNeededSoon() const { }
+};
 
-    Variant<Vector<uint8_t>,
-#if USE(CF)
-        RetainPtr<CFDataRef>,
-#endif
-#if USE(GLIB)
-        GRefPtr<GBytes>,
-#endif
-#if USE(GSTREAMER)
-        RefPtr<GstMappedOwnedBuffer>,
-#endif
-#if USE(SKIA)
-        sk_sp<SkData>,
-#endif
-        FileSystem::MappedFileData,
-        Provider,
-        std::unique_ptr<JSC::ArrayBufferContents>> m_immutableData;
+class VectorDataSegment final : public DataSegment {
+public:
+    WEBCORE_EXPORT static Ref<VectorDataSegment> create(Vector<uint8_t>&&);
 
-    friend class FragmentedSharedBuffer;
-    friend class SharedBuffer; // For createCFData
+    std::span<const uint8_t> span() const LIFETIME_BOUND final { return m_data.span(); }
+
+private:
+    explicit VectorDataSegment(Vector<uint8_t>&&);
+
+    std::optional<Vector<uint8_t>> takeVector() final { return std::exchange(m_data, { }); }
+
+    Vector<uint8_t> m_data;
+};
+
+class MappedFileDataSegment final : public DataSegment {
+public:
+    NODELETE WEBCORE_EXPORT static Ref<MappedFileDataSegment> create(FileSystem::MappedFileData&&);
+
+    std::span<const uint8_t> span() const LIFETIME_BOUND final { return m_data.span(); }
+    bool containsMappedFileData() const final { return true; }
+
+private:
+    explicit MappedFileDataSegment(FileSystem::MappedFileData&&);
+
+    FileSystem::MappedFileData m_data;
+};
+
+class ArrayBufferContentsDataSegment final : public DataSegment {
+public:
+    NODELETE WEBCORE_EXPORT static Ref<ArrayBufferContentsDataSegment> create(std::unique_ptr<JSC::ArrayBufferContents>&&);
+    ~ArrayBufferContentsDataSegment();
+
+    std::span<const uint8_t> span() const LIFETIME_BOUND final;
+
+private:
+    explicit ArrayBufferContentsDataSegment(std::unique_ptr<JSC::ArrayBufferContents>&&);
+
+    std::unique_ptr<JSC::ArrayBufferContents> m_data;
+};
+
+class SharedMemoryDataSegment final : public DataSegment {
+public:
+    // The ledger is charged to the sender when FragmentedSharedBuffer::takeIPCData() donates the memory.
+    WEBCORE_EXPORT static Ref<SharedMemoryDataSegment> create(Ref<SharedMemory>&&, size_t, std::optional<MemoryLedger>);
+    ~SharedMemoryDataSegment();
+
+    std::span<const uint8_t> span() const LIFETIME_BOUND final;
+
+private:
+    SharedMemoryDataSegment(Ref<SharedMemory>&&, size_t, std::optional<MemoryLedger>);
+
+    std::optional<TransferableSharedMemory> transferableSharedMemory() const final;
+
+    const Ref<SharedMemory> m_memory;
+    size_t m_size;
+    std::optional<MemoryLedger> m_ledger;
 };
 
 class FragmentedSharedBuffer : public ThreadSafeRefCounted<FragmentedSharedBuffer> {
 public:
     using IPCData = Variant<std::optional<WebCore::SharedMemoryHandle>, Vector<std::span<const uint8_t>>>;
+    // Smaller buffers are sent inline over IPC rather than in shared memory.
+    static constexpr size_t minimumSharedMemoryIPCSize = 4096;
 
     WEBCORE_EXPORT static std::optional<Ref<FragmentedSharedBuffer>> fromIPCData(IPCData&&);
 
@@ -216,6 +231,10 @@ public:
     WEBCORE_EXPORT Ref<SharedBuffer> makeContiguous() const;
 
     WEBCORE_EXPORT IPCData toIPCData() const;
+    // Used by the IPC serializer when encoding an rvalue Ref or RefPtr. When the buffer is a single SharedMemorySegment
+    // nothing else references, it is released and its memory returned as IPCData, so the receiver gets exclusive access.
+    // Returns { } otherwise, with the buffer left as it was or replaced by one with the same contents.
+    WEBCORE_EXPORT static std::optional<IPCData> takeIPCData(RefPtr<FragmentedSharedBuffer>&);
 
 protected:
     enum class Contiguous : bool {
@@ -258,9 +277,10 @@ public:
     static Ref<SharedBuffer> create(Vector<uint8_t>&& vector) { return adoptRef(*new SharedBuffer(WTF::move(vector))); }
     static Ref<SharedBuffer> create(std::span<const uint8_t> data) { return adoptRef(*new SharedBuffer(data)); }
     static Ref<SharedBuffer> create(Ref<const DataSegment>&& segment) { return adoptRef(*new SharedBuffer(WTF::move(segment))); }
+    template<typename Segment> requires std::derived_from<Segment, DataSegment>
+    static Ref<SharedBuffer> create(Ref<Segment>&& segment) { return adoptRef(*new SharedBuffer(Ref<const DataSegment> { WTF::move(segment) })); }
     static Ref<SharedBuffer> create(FileSystem::MappedFileData&& mappedFileData) { return adoptRef(*new SharedBuffer(WTF::move(mappedFileData))); }
-    static Ref<SharedBuffer> create(DataSegment::Provider&& provider) { return adoptRef(*new SharedBuffer(WTF::move(provider))); }
-    static Ref<SharedBuffer> create(Ref<FragmentedSharedBuffer>&& fragmentedBuffer) { return fragmentedBuffer->makeContiguous(); }
+    static Ref<SharedBuffer> create(Ref<FragmentedSharedBuffer>&& fragmentedBuffer) { return Ref { WTF::move(fragmentedBuffer) }->makeContiguous(); }
 
 #if USE(FOUNDATION)
     WEBCORE_EXPORT static Ref<SharedBuffer> create(NSData* WTF_NULLABLE);
@@ -314,7 +334,6 @@ private:
     WEBCORE_EXPORT explicit SharedBuffer(Ref<const DataSegment>&&);
     WEBCORE_EXPORT explicit SharedBuffer(std::span<const uint8_t> data);
     WEBCORE_EXPORT explicit SharedBuffer(Vector<uint8_t>&& data);
-    WEBCORE_EXPORT explicit SharedBuffer(DataSegment::Provider&&);
 #if USE(CF)
     WEBCORE_EXPORT explicit SharedBuffer(CFDataRef WTF_NONNULL);
 #endif

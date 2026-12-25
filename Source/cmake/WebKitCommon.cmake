@@ -453,6 +453,26 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
         message(STATUS "PGO profile use enabled with: ${PGO_PROFILE_PATH}")
     endif ()
 
+    # Lyra: the same two phases for clang-cl. lld-link finds the profile runtime through the
+    # /DEFAULTLIB in the objects, so only the compilers need flags. The instrumented build has no
+    # debug information (disk space) and needs no LTO: the counters are placed before either.
+    # Each process writes to WEBKIT_PROFILE_DIR (wtf/LLVMProfilingUtils.h); merge the files with
+    # llvm-profdata merge -o <file>.profdata <folder>.
+    if (ENABLE_LLVM_PROFILE_GENERATION AND MSVC)
+        string(APPEND CMAKE_C_FLAGS " -fprofile-generate /clang:-g0")
+        string(APPEND CMAKE_CXX_FLAGS " -fprofile-generate /clang:-g0")
+        message(STATUS "PGO profile generation enabled")
+    elseif (USE_PGO_PROFILE AND MSVC)
+        set(PGO_PROFILE_PATH "" CACHE FILEPATH "Path to merged .profdata file for PGO")
+        if (NOT EXISTS "${PGO_PROFILE_PATH}")
+            message(FATAL_ERROR "USE_PGO_PROFILE: PGO_PROFILE_PATH does not exist: ${PGO_PROFILE_PATH}")
+        endif ()
+        set(_pgo_flags "-fprofile-use=${PGO_PROFILE_PATH} -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date")
+        string(APPEND CMAKE_C_FLAGS " ${_pgo_flags}")
+        string(APPEND CMAKE_CXX_FLAGS " ${_pgo_flags}")
+        message(STATUS "PGO profile use enabled with: ${PGO_PROFILE_PATH}")
+    endif ()
+
     # -----------------------------------------------------------------------------
     # Generate a usable compile_commands.json when using unified builds
     # -----------------------------------------------------------------------------

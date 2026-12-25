@@ -90,7 +90,9 @@
 #import <WebCore/ValidationBubble.h>
 #import <pal/spi/ios/MobileGestaltSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
+#import <wtf/Box.h>
 #import <wtf/RuntimeApplicationChecks.h>
+#import <wtf/cocoa/Entitlements.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -158,7 +160,7 @@ void WebPageProxy::windowAndViewFramesChanged(const FloatRect&, const FloatPoint
     notImplemented();
 }
 
-void WebPageProxy::updateMouseEventTargetAfterWindowAndViewFramesChanged(const FloatRect& viewFrameInWindowCoordinates)
+void WebPageProxy::updateMouseEventTargetAfterWindowAndViewFramesChanged()
 {
     notImplemented();
 }
@@ -300,7 +302,7 @@ void WebPageProxy::setDeviceOrientation(IntDegrees deviceOrientation)
     });
 
     // Update device orientation for all web processes
-    forEachWebContentProcess([deviceOrientation](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([deviceOrientation](auto& process, auto pageID) {
         process.send(Messages::WebPage::SetDeviceOrientation(deviceOrientation), pageID);
     });
 }
@@ -312,15 +314,6 @@ void WebPageProxy::setOverrideViewportArguments(const std::optional<ViewportArgu
     internals().overrideViewportArguments = viewportArguments;
     if (hasRunningProcess())
         protect(m_legacyMainFrameProcess)->send(Messages::WebPage::SetOverrideViewportArguments(viewportArguments), webPageIDInMainFrameProcess());
-}
-
-void WebPageProxy::updateSelectionWithTouches(IntPoint point, SelectionTouch touches, bool baseIsStart, CompletionHandler<void(const WebCore::IntPoint&, SelectionTouch, OptionSet<SelectionFlags>)>&& callback)
-{
-    if (!hasRunningProcess())
-        return callback(WebCore::IntPoint(), SelectionTouch::Started, { });
-
-    RefPtr focusedFrame = focusedOrMainFrame();
-    sendWithAsyncReplyToProcessContainingFrame(focusedFrame ? std::optional(focusedFrame->frameID()) : std::nullopt, Messages::WebPage::UpdateSelectionWithTouches(point, touches, baseIsStart), Messages::WebPage::UpdateSelectionWithTouches::Reply { WTF::move(callback) });
 }
 
 void WebPageProxy::willInsertFinalDictationResult()
@@ -363,6 +356,12 @@ void WebPageProxy::applyAutocorrection(const String& correction, const String& o
 
 bool WebPageProxy::applyAutocorrection(const String& correction, const String& originalText, bool isCandidate)
 {
+    if (m_isCallingCreateNewPage) {
+        // Force async IPC here to avoid a deadlock.
+        applyAutocorrection(correction, originalText, isCandidate, [](auto&&) { });
+        return true;
+    }
+
     auto targetFrameID = focusedOrMainFrame() ? std::optional(focusedOrMainFrame()->frameID()) : std::nullopt;
     auto sendSync = sendSyncToProcessContainingFrame(targetFrameID, Messages::WebPage::SyncApplyAutocorrection(correction, originalText, isCandidate), Seconds::infinity());
     auto [autocorrectionApplied] = sendSync.takeReplyOr(false);
@@ -466,7 +465,7 @@ bool WebPageProxy::requestAutocorrectionContextAndWaitForReply(Seconds timeout)
     if (error == IPC::Error::NoError)
         return true;
 
-    WEBPAGEPROXY_RELEASE_LOG_ERROR(TextInput, "requestAutocorrectionContextAndWaitForReply: %" PUBLIC_LOG_STRING " waiting for process %d, webPageID %llu, frameID %llu, isMainFrame %d, hasFocusedFrame %d, focused element process %llu", IPC::errorAsString(error).characters(), process->processID(), pageID.toUInt64(), frameID ? frameID->toUInt64() : 0, frame && frame->isMainFrame(), !!m_focusedFrame, m_focusedElementProcessID ? m_focusedElementProcessID->toUInt64() : 0);
+    WEBPAGEPROXY_RELEASE_LOG_ERROR(TextInput, "requestAutocorrectionContextAndWaitForReply: %" PUBLIC_LOG_STRING " waiting for process %d, webPageID %llu, frameID %llu, isMainFrame %d, hasFocusedFrame %d, focused element process %llu", IPC::errorAsString(error), process->processID(), pageID.toUInt64(), frameID ? frameID->toUInt64() : 0, frame && frame->isMainFrame(), !!m_focusedFrame, m_focusedElementProcessID ? m_focusedElementProcessID->toUInt64() : 0);
     return false;
 }
 
@@ -558,7 +557,7 @@ bool WebPageProxy::isValidPerformActionOnElementAuthorizationToken(const String&
 
 void WebPageProxy::performActionOnElement(uint32_t action)
 {
-    auto authorizationToken = createVersion4UUIDString();
+    String authorizationToken = createVersion4UUIDString();
 
     m_performActionOnElementAuthTokens.add(authorizationToken);
 
@@ -889,12 +888,52 @@ void WebPageProxy::didRecognizeLongPress()
 
 void WebPageProxy::inspectorNodeSearchMovedToPosition(const WebCore::FloatPoint& position)
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::InspectorNodeSearchMovedToPosition(position), webPageIDInMainFrameProcess());
+    inspectorNodeSearchMovedToPositionInFrame(std::nullopt, position);
+}
+
+void WebPageProxy::inspectorNodeSearchMovedToPositionInFrame(std::optional<FrameIdentifier> frameID, const WebCore::FloatPoint& position)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return;
+
+    auto resolvedFrameID = frame->frameID();
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::InspectorNodeSearchMovedToPosition(frameID, position), ReplyWithConnection<Messages::WebPage::InspectorNodeSearchMovedToPosition> { [weakThis = WeakPtr { *this }, frameID, resolvedFrameID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return;
+        if (!remoteUserInputEventData) {
+            if (connection)
+                protectedThis->mouseMoveWasHandledInFrame(resolvedFrameID);
+            return;
+        }
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->inspectorNodeSearchMovedToPositionInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint });
+    } });
 }
 
 void WebPageProxy::inspectorNodeSearchEndedAtPosition(const WebCore::FloatPoint& position)
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::InspectorNodeSearchEndedAtPosition(position), webPageIDInMainFrameProcess());
+    inspectorNodeSearchEndedAtPositionInFrame(std::nullopt, position);
+}
+
+void WebPageProxy::inspectorNodeSearchEndedAtPositionInFrame(std::optional<FrameIdentifier> frameID, const WebCore::FloatPoint& position)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return;
+
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::InspectorNodeSearchEndedAtPosition(frameID, position), ReplyWithConnection<Messages::WebPage::InspectorNodeSearchEndedAtPosition> { [weakThis = WeakPtr { *this }, frameID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !remoteUserInputEventData)
+            return;
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->inspectorNodeSearchEndedAtPositionInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint });
+    } });
 }
 
 void WebPageProxy::blurFocusedElement(std::optional<WebCore::FrameIdentifier> frameID)
@@ -1053,7 +1092,7 @@ void WebPageProxy::didReleaseAllTouchPoints()
 void WebPageProxy::autofillLoginCredentials(std::optional<WebCore::FrameIdentifier> frameID, const String& username, const String& password)
 {
 #if HAVE(WEB_AUTHN_AS_MODERN)
-    protect(m_webAuthnCredentialsMessenger)->recordAutofill(username, URL { currentURL() });
+    protect(m_webAuthnCredentialsMessenger)->recordAutofill(username, URL { currentURL().impl() });
 #endif
     sendToProcessContainingFrame(frameID, Messages::WebPage::AutofillLoginCredentials(username, password));
 }
@@ -1178,6 +1217,36 @@ std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawToPDFiOS(FrameIde
     return replyID;
 }
 
+void WebPageProxy::drawToPDFWhenPrintProcessIsReady(FrameIdentifier frameID, const PrintInfo& printInfo, size_t pageCount, CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>&& completionHandler)
+{
+    static constexpr auto printProcessReadyTimeout = 3_s;
+
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!hasRunningProcess() || !shouldLaunchPrintProcess(frame.get())) {
+        drawToPDFiOS(frameID, printInfo, pageCount, WTF::move(completionHandler));
+        return;
+    }
+
+    Ref processPool = configuration().processPool();
+    auto lockdownMode = protect(frame->process())->lockdownMode();
+    auto draw = Box<CompletionHandler<void()>>::create([weakThis = WeakPtr { *this }, frameID, printInfo, pageCount, completionHandler = WTF::move(completionHandler), printProcessUseToken = processPool->ensurePrintProcess(lockdownMode)] mutable {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis) {
+            completionHandler({ });
+            return;
+        }
+        protectedThis->drawToPDFiOS(frameID, printInfo, pageCount, WTF::move(completionHandler));
+    });
+    auto drawOnce = [draw] {
+        if (auto callback = std::exchange(*draw, { }))
+            callback();
+    };
+    processPool->whenPrintProcessReady(lockdownMode, [drawOnce](WebProcessProxy*) {
+        drawOnce();
+    });
+    RunLoop::mainSingleton().dispatchAfter(printProcessReadyTimeout, WTF::move(drawOnce));
+}
+
 std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawToImage(FrameIdentifier frameID, const PrintInfo& printInfo, CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&& completionHandler)
 {
     if (!hasRunningProcess()) {
@@ -1207,9 +1276,7 @@ std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawToImage(FrameIden
 void WebPageProxy::contentSizeCategoryDidChange(const String& contentSizeCategory)
 {
     m_contentSizeCategory = contentSizeCategory;
-    if (RefPtr provisionalPage = m_provisionalPage)
-        provisionalPage->send(Messages::WebPage::ContentSizeCategoryDidChange(contentSizeCategory));
-    forEachWebContentProcess([&](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([&](auto& process, auto pageID) {
         process.send(Messages::WebPage::ContentSizeCategoryDidChange(contentSizeCategory), pageID);
     });
 }
@@ -1294,7 +1361,7 @@ void WebPageProxy::hardwareKeyboardAvailabilityChanged(HardwareKeyboardState har
         pageClient->hardwareKeyboardAvailabilityChanged();
 
     updateCurrentModifierState();
-    forEachWebContentProcess([&](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([&](auto& process, auto pageID) {
         process.send(Messages::WebPage::HardwareKeyboardAvailabilityChanged(hardwareKeyboardState), pageID);
     });
 }
@@ -1513,6 +1580,13 @@ Ref<PaymentAuthorizationPresenter> WebPageProxy::Internals::paymentCoordinatorAu
     return PaymentAuthorizationController::create(paymentCoordinatorProxy, paymentRequest);
 }
 
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+RefPtr<PaymentAuthorizationPresenter> WebPageProxy::Internals::paymentCoordinatorDelegatedWebCheckoutPresenter(WebPaymentCoordinatorProxy& paymentCoordinatorProxy, const URL& originatingURL, const Vector<URL>& linkIconURLs)
+{
+    return PaymentAuthorizationController::createForDelegatedWebCheckout(paymentCoordinatorProxy, originatingURL, linkIconURLs);
+}
+#endif
+
 UIViewController *WebPageProxy::Internals::paymentCoordinatorPresentingViewController(const WebPaymentCoordinatorProxy&)
 {
     // FIXME: When in element fullscreen, UIClient::presentingViewController() may not return the
@@ -1525,6 +1599,13 @@ const String& WebPageProxy::Internals::paymentCoordinatorCTDataConnectionService
 {
     return page->websiteDataStore().configuration().dataConnectionServiceType();
 }
+
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+bool WebPageProxy::Internals::paymentCoordinatorHostAppHasWebBrowserEntitlement(const WebPaymentCoordinatorProxy&)
+{
+    return WTF::processHasEntitlement("com.apple.developer.web-browser"_s);
+}
+#endif
 
 #endif
 
@@ -1559,15 +1640,20 @@ static bool webViewSizeIsNarrow(WebCore::IntSize viewSize)
 #endif // !PLATFORM(MACCATALYST)
 
 enum class RecommendDesktopClassBrowsingForRequest { No, Yes, Auto };
-static RecommendDesktopClassBrowsingForRequest desktopClassBrowsingRecommendedForRequest(const WebCore::ResourceRequest& request)
+static RecommendDesktopClassBrowsingForRequest desktopClassBrowsingRecommendedForRequest(const WebCore::ResourceRequest& request, const WebCore::QuirksData* resolvedQuirks)
 {
     // FIXME: This should be additionally gated on site-specific quirks being enabled.
     // See also: <rdar://problem/50035167>.
     // The list of domain names is currently available in Source/WebCore/page/Quirks.cpp
-    if (Quirks::needsIPadMiniUserAgent(request.url()))
+    std::optional<WebCore::QuirksData> localQuirks;
+    if (!resolvedQuirks) {
+        localQuirks = WebCore::resolveTopURLQuirks(request.url());
+        resolvedQuirks = &*localQuirks;
+    }
+    if (resolvedQuirks->isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsIPadMiniUserAgentQuirk))
         return RecommendDesktopClassBrowsingForRequest::No;
 
-    if (Quirks::needsIPhoneUserAgent(request.url()))
+    if (resolvedQuirks->isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsIPhoneUserAgentQuirk))
         return RecommendDesktopClassBrowsingForRequest::No;
 
     if (Quirks::needsDesktopUserAgent(request.url()))
@@ -1576,9 +1662,9 @@ static RecommendDesktopClassBrowsingForRequest desktopClassBrowsingRecommendedFo
     return RecommendDesktopClassBrowsingForRequest::Auto;
 }
 
-bool WebPageProxy::isDesktopClassBrowsingRecommended(const WebCore::ResourceRequest& request) const
+bool WebPageProxy::isDesktopClassBrowsingRecommended(const WebCore::ResourceRequest& request, const WebCore::QuirksData* resolvedQuirks) const
 {
-    auto desktopClassBrowsingRecommendation = protect(m_preferences)->needsSiteSpecificQuirks() ? desktopClassBrowsingRecommendedForRequest(request) : RecommendDesktopClassBrowsingForRequest::Auto;
+    auto desktopClassBrowsingRecommendation = protect(m_preferences)->needsSiteSpecificQuirks() ? desktopClassBrowsingRecommendedForRequest(request, resolvedQuirks) : RecommendDesktopClassBrowsingForRequest::Auto;
     if (desktopClassBrowsingRecommendation == RecommendDesktopClassBrowsingForRequest::Yes)
         return true;
 
@@ -1609,16 +1695,16 @@ bool WebPageProxy::isDesktopClassBrowsingRecommended(const WebCore::ResourceRequ
     return shouldRecommendDesktopClassBrowsing;
 }
 
-bool WebPageProxy::useDesktopClassBrowsing(const API::WebsitePolicies& policies, const WebCore::ResourceRequest& request) const
+bool WebPageProxy::useDesktopClassBrowsing(const API::WebsitePolicies& policies, const WebCore::ResourceRequest& request, const WebCore::QuirksData* resolvedQuirks) const
 {
     switch (policies.preferredContentMode()) {
     case WebContentMode::Recommended: {
-        return isDesktopClassBrowsingRecommended(request);
+        return isDesktopClassBrowsingRecommended(request, resolvedQuirks);
     }
     case WebContentMode::Mobile:
         return false;
     case WebContentMode::Desktop:
-        return !policies.allowSiteSpecificQuirksToOverrideContentMode() || desktopClassBrowsingRecommendedForRequest(request) != RecommendDesktopClassBrowsingForRequest::No;
+        return !policies.allowSiteSpecificQuirksToOverrideContentMode() || desktopClassBrowsingRecommendedForRequest(request, resolvedQuirks) != RecommendDesktopClassBrowsingForRequest::No;
     default:
         ASSERT_NOT_REACHED();
         return false;
@@ -1672,18 +1758,17 @@ WebContentMode WebPageProxy::effectiveContentModeAfterAdjustingPolicies(API::Web
         policies.setOverrideShouldReportDesktopClassPointingDevice(shouldEmulateDesktopClassHardware);
     };
 
+    std::optional<WebCore::QuirksData> topURLQuirks;
     if (needsSiteSpecificQuirks) {
-        if (auto selectors = Quirks::defaultVisibilityAdjustmentSelectors(request.url()))
-            policies.setVisibilityAdjustmentSelectors({ WTF::move(*selectors) });
-
-        if (Quirks::needsIPhoneUserAgent(request.url())) {
+        topURLQuirks = WebCore::resolveTopURLQuirks(request.url());
+        if (topURLQuirks->isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsIPhoneUserAgentQuirk)) {
             applyIPhoneUserAgent();
             applyCapabilityPoliciesForContentMode(WebContentMode::Mobile);
             return WebContentMode::Mobile;
         }
     }
 
-    bool useDesktopBrowsingMode = useDesktopClassBrowsing(policies, request);
+    bool useDesktopBrowsingMode = useDesktopClassBrowsing(policies, request, topURLQuirks ? &*topURLQuirks : nullptr);
 
     m_preferFasterClickOverDoubleTap = false;
 
@@ -1779,7 +1864,7 @@ void WebPageProxy::setScreenIsBeingCaptured(bool captured)
     if (!hasRunningProcess())
         return;
 
-    forEachWebContentProcess([&](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([&](auto& process, auto pageID) {
         process.send(Messages::WebPage::SetScreenIsBeingCaptured(captured), pageID);
     });
 }
@@ -2023,6 +2108,13 @@ RefPtr<PortalPresentationManagerProxy> WebPageProxy::portalPresentationManagerPr
 {
     return internals().portalPresentationManagerProxy;
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+void WebPageProxy::setPortalInteractionRegionContexts(WebCore::PlatformLayerIdentifier modelLayerIdentifier, const Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>& contexts)
+{
+    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::SetPortalInteractionRegionContexts(modelLayerIdentifier, contexts), webPageIDInMainFrameProcess());
+}
+#endif
 #endif
 
 #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
@@ -2052,6 +2144,23 @@ void WebPageProxy::updateVolumetricSceneHitSphere(WebCore::NodeIdentifier nodeID
 {
     if (RefPtr portalPresentationManager = portalPresentationManagerProxy())
         portalPresentationManager->updateVolumetricSceneHitSphere(nodeID, center, radius);
+}
+
+void WebPageProxy::updateVolumetricSceneContentSize(WebCore::NodeIdentifier nodeID, const WebCore::FloatSize& contentSize)
+{
+    if (RefPtr portalPresentationManager = portalPresentationManagerProxy())
+        portalPresentationManager->updateVolumetricSceneContentSize(nodeID, contentSize);
+}
+
+void WebPageProxy::volumetricSceneAsTextForTesting(WebCore::NodeIdentifier nodeID, CompletionHandler<void(String&&)>&& completionHandler)
+{
+    RefPtr portalPresentationManager = portalPresentationManagerProxy();
+    completionHandler(portalPresentationManager ? portalPresentationManager->volumetricSceneAsTextForTesting(nodeID) : String { });
+}
+
+void WebPageProxy::setVolumetricSceneInteractionRegionContexts(WebCore::NodeIdentifier nodeID, const Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>& contexts)
+{
+    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::SetVolumetricSceneInteractionRegionContexts(nodeID, contexts), webPageIDInMainFrameProcess());
 }
 
 void WebPageProxy::volumetricSceneDidClose(WebCore::NodeIdentifier nodeID)

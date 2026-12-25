@@ -108,8 +108,11 @@ private:
     std::optional<WebCore::FloatRect> damageForUpdate(const WCUpdateInfo&);
     bool canPresentPartially() const;
     void didPresentWholeWindow();
+    void paintAgainWhenSizeSettles();
     WebCore::IntSize m_presentedViewport;
     WebCore::IntSize m_presentedClientSize;
+    MonotonicTime m_wholePresentsUntil; // the window has just got another size
+    bool m_settleFrameScheduled { false };
 
     bool applyScrollingLayerUpdate(Layer&, uint64_t sequence, const WCScrollingLayerUpdate&);
     bool ownsWindow() const;

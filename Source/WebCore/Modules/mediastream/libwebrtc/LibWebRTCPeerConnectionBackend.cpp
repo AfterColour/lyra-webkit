@@ -28,7 +28,6 @@
 #if ENABLE(WEB_RTC) && USE(LIBWEBRTC)
 
 #include "DocumentPage.h"
-#include "IceCandidate.h"
 #include "LibWebRTCAudioModule.h"
 #include "LibWebRTCDataChannelHandler.h"
 #include "LibWebRTCMediaEndpoint.h"
@@ -288,7 +287,7 @@ Ref<RTCRtpReceiver> LibWebRTCPeerConnectionBackend::createReceiver(LibWebRTCRtpR
     Ref document = downcast<Document>(*m_peerConnection->scriptExecutionContext());
 
     auto sourceId = backendAndSource.source->persistentID();
-    auto trackId = createVersion4UUIDString();
+    String trackId = createVersion4UUIDString();
     m_trackIds.add(WTF::move(sourceId), trackId);
 
     Ref remoteTrackPrivate = MediaStreamTrackPrivate::create(document->logger(), WTF::move(backendAndSource.source), WTF::move(trackId));

@@ -26,6 +26,7 @@
 #pragma once
 
 #include "IdentifierTypes.h"
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/Color.h>
 #include <WebCore/ElementContext.h>
 #include <WebCore/FontAttributes.h>
@@ -85,7 +86,9 @@ struct EditorState {
     bool isInPasswordField { false };
     bool hasComposition { false };
     bool triggeredByAccessibilitySelectionChange { false };
+    bool triggeredBySelectionGeometryChange { false };
     bool isInPlugin { false };
+    uint64_t selectionChangeIdentifier { 0 };
 #if PLATFORM(MAC)
     bool canEnableAutomaticSpellingCorrection { true };
     bool inputMethodUsesCorrectKeyEventOrder { false };
@@ -142,7 +145,7 @@ struct EditorState {
         bool canPaste { false };
     };
 
-    NODELETE bool isEditableOrRanged() const;
+    NODELETE WEBKIT_SHARED_EXPORT bool isEditableOrRanged() const;
     bool hasPostLayoutData() const { return !!postLayoutData; }
 
     // Visual data is only updated in sync with rendering updates.
@@ -157,10 +160,10 @@ struct EditorState {
         Vector<WebCore::SelectionGeometry> selectionGeometries;
         Vector<WebCore::PlatformLayerIdentifier> intersectingLayerIDs;
         WebCore::IntRect caretRectAtEnd;
-#endif
-#if PLATFORM(IOS_FAMILY)
         WebCore::IntRect selectionClipRect;
         WebCore::IntRect editableRootBounds;
+#endif
+#if PLATFORM(IOS_FAMILY)
         Vector<WebCore::SelectionGeometry> markedTextRects;
         WebCore::IntRect markedTextCaretRectAtStart;
         WebCore::IntRect markedTextCaretRectAtEnd;
@@ -182,7 +185,7 @@ struct EditorState {
     std::optional<PostLayoutData> postLayoutData;
     std::optional<VisualData> visualData;
 
-    void clipOwnedRectExtentsToNumericLimits();
+    WEBKIT_SHARED_EXPORT void clipOwnedRectExtentsToNumericLimits();
 
 private:
     friend TextStream& operator<<(TextStream&, const EditorState&);

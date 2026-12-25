@@ -707,6 +707,106 @@ TEST(WKWebView, PrintFormatterDrawsInPrintProcess)
     EXPECT_GT(counts.first, drawnInPrintProcess);
     EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed);
 }
+
+TEST(WKWebView, PrintFormatterOnBackgroundThreadWaitsForPrintProcess)
+{
+    using namespace TestWebKitAPI;
+    HTTPServer server({
+        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
+        { "/subframe"_s, { "<body>Subframe</body>"_s } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    setFeatureEnabled(configuration.get(), @"RemoteSnapshottingEnabled", true);
+    setFeatureEnabled(configuration.get(), @"RemoteSnapshottingPrintProcessEnabled", true);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 400, 600));
+    [webView _setAlwaysUsePrintProcessForRemoteSnapshottingForTesting:YES];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigationAndLoadInSubframe];
+
+    auto drawingCounts = [&] {
+        __block std::pair<NSUInteger, NSUInteger> result;
+        __block bool gotCounts = false;
+        [webView _printProcessDrawingCountsForTesting:^(NSUInteger drawnInPrintProcess, NSUInteger drawnAfterPrintProcessFailed) {
+            result = { drawnInPrintProcess, drawnAfterPrintProcessFailed };
+            gotCounts = true;
+        }];
+        Util::run(&gotCounts);
+        return result;
+    };
+    auto [drawnInPrintProcess, drawnAfterPrintProcessFailed] = drawingCounts();
+
+    CGRect pageRect = CGRectMake(0, 0, 612, 792);
+    RetainPtr printPageRenderer = adoptNS([[UIPrintPageRenderer alloc] init]);
+    [printPageRenderer addPrintFormatter:[webView viewPrintFormatter] startingAtPageAtIndex:0];
+    [printPageRenderer setPaperRect:pageRect];
+    [printPageRenderer setPrintableRect:pageRect];
+
+    RetainPtr data = adoptNS([[NSMutableData alloc] init]);
+    auto print = [&] {
+        UIGraphicsBeginPDFContextToData(data.get(), pageRect, nil);
+        NSInteger numberOfPages = [printPageRenderer numberOfPages];
+        for (NSInteger i = 0; i < numberOfPages; ++i) {
+            UIGraphicsBeginPDFPage();
+            [printPageRenderer drawPageAtIndex:i inRect:UIGraphicsGetPDFContextBounds()];
+        }
+        UIGraphicsEndPDFContext();
+    };
+    __block bool done = false;
+    dispatch_async(globalDispatchQueueSingleton(QOS_CLASS_USER_INITIATED, 0), ^{
+        print();
+        dispatch_async(mainDispatchQueueSingleton(), ^{
+            done = true;
+        });
+    });
+    Util::run(&done);
+
+    RetainPtr document = adoptNS([[TestPDFDocument alloc] initFromData:data.get()]);
+    RetainPtr text = [[document pageAtIndex:0] text];
+    EXPECT_TRUE([text containsString:@"Mainframe"]);
+    EXPECT_TRUE([text containsString:@"Subframe"]);
+
+    auto counts = drawingCounts();
+    EXPECT_EQ(counts.first, drawnInPrintProcess + 1);
+    EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed);
+}
+
+TEST(WKWebView, PrintFormatterSnapshotFirstPageIgnoresCrossSiteFrameToPrint)
+{
+    using namespace TestWebKitAPI;
+    HTTPServer server({
+        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
+        { "/subframe"_s, { "<body>Subframe</body>"_s } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server.httpsProxyConfiguration(), CGRectMake(0, 0, 400, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigationAndLoadInSubframe];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr printFormatter = [webView _webViewPrintFormatter];
+    [printFormatter setSnapshotFirstPage:YES];
+    [printFormatter setFrameToPrint:[webView firstChildFrame]._handle];
+
+    CGRect paperRect = { CGPointZero, letterPaperSize };
+    RetainPtr printPageRenderer = adoptNS([[UIPrintPageRenderer alloc] init]);
+    [printPageRenderer addPrintFormatter:printFormatter.get() startingAtPageAtIndex:0];
+    [printPageRenderer setPaperRect:paperRect];
+    [printPageRenderer setPrintableRect:CGRectInset(paperRect, unprintableEdge, unprintableEdge)];
+    ASSERT_EQ([printPageRenderer numberOfPages], 1);
+
+    RetainPtr data = adoptNS([[NSMutableData alloc] init]);
+    UIGraphicsBeginPDFContextToData(data.get(), paperRect, nil);
+    UIGraphicsBeginPDFPage();
+    [printPageRenderer drawPageAtIndex:0 inRect:UIGraphicsGetPDFContextBounds()];
+    UIGraphicsEndPDFContext();
+
+    RetainPtr document = adoptNS([[TestPDFDocument alloc] initFromData:data.get()]);
+    ASSERT_EQ([document pageCount], 1u);
+    RetainPtr text = [[document pageAtIndex:0] text];
+    EXPECT_TRUE([text containsString:@"Mainframe"]);
+    EXPECT_TRUE([text containsString:@"Subframe"]);
+}
 #endif // HAVE(PDFKIT)
 
 #endif

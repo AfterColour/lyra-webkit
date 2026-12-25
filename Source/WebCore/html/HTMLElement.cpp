@@ -56,6 +56,7 @@
 #include "EventListener.h"
 #include "EventLoop.h"
 #include "EventNames.h"
+#include "FormListedElement.h"
 #include "FrameLoader.h"
 #include "HTMLBRElement.h"
 #include "HTMLButtonElement.h"
@@ -105,6 +106,7 @@
 #include "ToggleEvent.h"
 #include "TypedElementDescendantIteratorInlines.h"
 #include "UserAgentStyleSheets.h"
+#include "UserGestureIndicator.h"
 #include "XMLNames.h"
 #include "markup.h"
 #include <wtf/NeverDestroyed.h>
@@ -461,6 +463,25 @@ void HTMLElement::removingSteps(RemovalType removalType, ContainerNode& oldParen
     StyledElement::removingSteps(removalType, oldParentOfRemovedTree);
 }
 
+void HTMLElement::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
+{
+    StyledElement::movingSteps(movingType, oldParent, subtreeRoot);
+
+    RefPtr formAssociatedElement = asFormAssociatedElement();
+    if (!formAssociatedElement)
+        return;
+
+    RefPtr listedElement = formAssociatedElement->isFormListedElement() ? asFormListedElement() : nullptr;
+    if (listedElement && movingType.didInsertIntoNewTreeScope)
+        listedElement->formAttributeTreeScopeChanged();
+
+    bool hasFormAttribute = listedElement && hasAttributeWithoutSynchronization(formAttr);
+    if (RefPtr form = formAssociatedElement->form(); form && !hasFormAttribute && subtreeRoot.isShadowIncludingInclusiveAncestorOf(*form))
+        return;
+
+    formAssociatedElement->resetFormOwner(FallbackToCurrentForm::No);
+}
+
 static Ref<DocumentFragment> textToFragment(Document& document, const String& text)
 {
     Ref fragment = DocumentFragment::create(document);
@@ -502,12 +523,10 @@ static Ref<DocumentFragment> textToFragment(Document& document, const String& te
 // http://www.whatwg.org/specs/web-apps/current-work/multipage/common-dom-interfaces.html#limited-to-only-known-values
 static inline const AtomString& toValidDirValue(const AtomString& value)
 {
-    static MainThreadNeverDestroyed<const AtomString> ltrValue("ltr"_s);
-    static MainThreadNeverDestroyed<const AtomString> rtlValue("rtl"_s);
     if (equalLettersIgnoringASCIICase(value, "ltr"_s))
-        return ltrValue;
+        return ltrAtom();
     if (equalLettersIgnoringASCIICase(value, "rtl"_s))
-        return rtlValue;
+        return rtlAtom();
     if (equalLettersIgnoringASCIICase(value, "auto"_s))
         return autoAtom();
     return nullAtom();
@@ -521,6 +540,13 @@ const AtomString& HTMLElement::dir() const
 ExceptionOr<void> HTMLElement::setInnerText(String&& text)
 {
     // FIXME: This doesn't take whitespace collapsing into account at all.
+
+#if PLATFORM(COCOA) || USE(ATSPI)
+    if (UserGestureIndicator::processingUserGesture() && hasEditableStyle() && !isTextControlInnerTextElement()) {
+        if (CheckedPtr cache = protect(document())->existingAXObjectCache())
+            cache->deferTypingNotificationForEditableTextReplacement(*this, textContent());
+    }
+#endif
 
     if (!text.contains([](char16_t c) { return c == '\n' || c == '\r'; })) {
         stringReplaceAll(WTF::move(text));
@@ -645,7 +671,7 @@ void HTMLElement::applyAlignmentAttributeToStyle(const AtomString& alignment, Mu
         addPropertyToPresentationalHintStyle(style, CSSPropertyID::Float, floatValue);
 
     if (verticalAlignValue != CSSValueID::Invalid)
-        addPropertyToPresentationalHintStyle(style, CSSPropertyID::VerticalAlign, verticalAlignValue);
+        addVerticalAlignToPresentationalHintStyle(style, verticalAlignValue);
 }
 
 bool HTMLElement::hasCustomFocusLogic() const
@@ -1160,7 +1186,8 @@ static ExceptionOr<bool> checkPopoverValidity(HTMLElement& element, PopoverVisib
     if (auto* dialog = dynamicDowncast<HTMLDialogElement>(element); dialog && dialog->isModal())
         return Exception { ExceptionCode::InvalidStateError, "Element is a modal <dialog> element"_s };
 
-    if (!protect(element.document())->isFullyActive())
+    // Hiding must still work after the document is deactivated; only showing is rejected.
+    if (expectedState == PopoverVisibilityState::Hidden && !protect(element.document())->isFullyActive())
         return Exception { ExceptionCode::InvalidStateError, "Invalid for popovers within documents that are not fully active"_s };
 
 #if ENABLE(FULLSCREEN_API)
@@ -1212,7 +1239,7 @@ ExceptionOr<void> HTMLElement::showPopover(const ShowPopoverOptions& options)
     // handler) is not allowed. See popover-open-in-beforetoggle.html.
     if (document().isRunningPopoverShowOrHide())
         return Exception { ExceptionCode::InvalidStateError, "Cannot show a popover while a popover is being shown or hidden"_s };
-    return showPopoverInternal(options.source.get());
+    return showPopoverInternal(protect(options.source).get());
 }
 
 ExceptionOr<void> HTMLElement::showPopoverInternal(HTMLElement* source)
@@ -1367,7 +1394,7 @@ ExceptionOr<void> HTMLElement::hidePopoverInternal(FocusPreviousElement focusPre
     if (popoverState() == PopoverState::Auto && !popoverData()->showingAsHint()) {
         document->hideAutoPopoversUntil(this, focusPreviousElement, fireEvents);
 
-        check = checkPopoverValidity(*this, PopoverVisibilityState::Showing);
+        check = checkPopoverValidity(*this, PopoverVisibilityState::Showing, document.ptr());
         if (check.hasException())
             return check.releaseException();
         if (!check.returnValue())
@@ -1403,7 +1430,7 @@ ExceptionOr<void> HTMLElement::hidePopoverInternal(FocusPreviousElement focusPre
             Event::IsCancelable::No));
     }
 
-    check = checkPopoverValidity(*this, PopoverVisibilityState::Showing);
+    check = checkPopoverValidity(*this, PopoverVisibilityState::Showing, document.ptr());
     if (check.hasException())
         return check.releaseException();
     if (!check.returnValue())
@@ -1598,7 +1625,7 @@ void dumpInnerHTML(WebCore::HTMLElement*);
 
 void dumpInnerHTML(WebCore::HTMLElement* element)
 {
-    SAFE_PRINTF("%s\n", makeUTF8CString(element->innerHTML()));
+    SAFE_PRINTF("%s\n", element->innerHTML());
 }
 
 #endif

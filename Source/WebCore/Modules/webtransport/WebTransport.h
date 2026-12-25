@@ -92,7 +92,7 @@ public:
     NODELETE void setAnticipatedConcurrentIncomingUnidirectionalStreams(std::optional<uint16_t>);
     NODELETE std::optional<uint16_t> anticipatedConcurrentIncomingBidirectionalStreams();
     NODELETE void setAnticipatedConcurrentIncomingBidirectionalStreams(std::optional<uint16_t>);
-    NODELETE String& protocol();
+    NODELETE String& protocol() LIFETIME_BOUND;
     NODELETE FetchHeaders* responseHeaders();
     NODELETE DOMPromise& closed();
     NODELETE DOMPromise& draining();
@@ -130,6 +130,7 @@ private:
     void streamSendError(WebTransportStreamIdentifier, uint64_t) final;
     void didFail(std::optional<uint32_t>&&, String&&) final;
     void didDrain() final;
+    void didUpdateMaxDatagramSize(uint32_t) final;
 
     ListHashSet<Ref<WritableStream>> m_sendStreams;
     ListHashSet<Ref<ReadableStream>> m_receiveStreams;

@@ -37,6 +37,7 @@
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderLineBreak.h"
 #include "RenderObjectInlines.h"
+#include "RenderObjectTypeSwitch.h"
 #include "RenderSVGInlineText.h"
 #include "RenderText.h"
 
@@ -200,25 +201,25 @@ static LayoutRect computeCaretRectForText(const InlineBoxAndOffset& boxAndOffset
         if (textBox->isLineBreak())
             return 0;
 
+        auto [textRun, selectableRange, textRect] = textBox->visibleContent(InlineIterator::TextRunMode::Editing);
         auto [startOffset, endOffset] = [&] {
             if (textBox->direction() == TextDirection::RTL)
-                return std::pair { textBox->selectableRange().clamp(offset), textBox->length() };
-            return std::pair { 0u, textBox->selectableRange().clamp(offset) };
+                return std::pair { selectableRange.clamp(offset), selectableRange.length };
+            return std::pair { 0u, selectableRange.clamp(offset) };
         }();
 
         LayoutRect selectionRect;
         // Get logical x coordinate relative to text run.
-        auto textRun = textBox->textRun(InlineIterator::TextRunMode::Editing);
         textBox->fontCascade().adjustSelectionRectForText(textBox->renderer().canUseSimplifiedTextMeasuring(), textRun, selectionRect, startOffset, endOffset);
         selectionRect.shiftXEdgeTo(selectionRect.maxX());
 
         // Convert to box coordinates.
         if (!textBox->writingMode().isLogicalLeftLineLeft())
-            selectionRect.setX(textBox->logicalWidth() - selectionRect.x());
-        selectionRect.move(textBox->logicalLeftIgnoringInlineDirection(), 0);
+            selectionRect.setX(textRect.width() - selectionRect.x());
+        selectionRect.move(textRect.x(), 0);
 
         // Finally, snap.
-        return snapRectToDevicePixelsWithWritingDirection(selectionRect, textBox->renderer().document().deviceScaleFactor(), textRun.ltr()).x();
+        return snapRectToDevicePixelsWithWritingDirection(selectionRect, textBox->renderer().documentState().deviceScaleFactor, textRun.ltr()).x();
     };
 
     return computeCaretRectForLinePosition(textBox->lineBox(), positionForOffset(boxAndOffset.offset), caretRectMode);
@@ -341,25 +342,28 @@ static LayoutRect computeCaretRectForInline(const RenderBoxModelObject& renderer
 
 LayoutRect computeLocalCaretRect(const RenderObject& renderer, const InlineBoxAndOffset& boxAndOffset, CaretRectMode caretRectMode)
 {
-    if (is<RenderSVGInlineText>(renderer))
-        return computeCaretRectForSVGInlineText(boxAndOffset, caretRectMode);
-
-    if (is<RenderText>(renderer))
-        return computeCaretRectForText(boxAndOffset, caretRectMode);
-
-    if (is<RenderLineBreak>(renderer))
-        return computeCaretRectForLineBreak(boxAndOffset, caretRectMode);
-
-    if (auto* block = dynamicDowncast<RenderBlock>(renderer))
-        return computeCaretRectForBlock(*block, boxAndOffset, caretRectMode);
-
-    if (auto* box = dynamicDowncast<RenderBox>(renderer))
-        return computeCaretRectForBox(*box, boxAndOffset, caretRectMode);
-
-    if (renderer.isInlineBox())
-        return computeCaretRectForInline(downcast<RenderBoxModelObject>(renderer));
-
-    return { };
+    return switchOnType(renderer,
+        [&](const RenderSVGInlineText&) {
+            return computeCaretRectForSVGInlineText(boxAndOffset, caretRectMode);
+        },
+        [&](const RenderText&) {
+            return computeCaretRectForText(boxAndOffset, caretRectMode);
+        },
+        [&](const RenderLineBreak&) {
+            return computeCaretRectForLineBreak(boxAndOffset, caretRectMode);
+        },
+        [&](const RenderBlock& block) {
+            return computeCaretRectForBlock(block, boxAndOffset, caretRectMode);
+        },
+        [&](const RenderBox& box) {
+            return computeCaretRectForBox(box, boxAndOffset, caretRectMode);
+        },
+        [](const RenderObject& renderer) -> LayoutRect {
+            if (renderer.isInlineBox())
+                return computeCaretRectForInline(downcast<RenderBoxModelObject>(renderer));
+            return { };
+        }
+    );
 }
 
 };

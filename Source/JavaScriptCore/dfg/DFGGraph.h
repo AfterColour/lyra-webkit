@@ -48,6 +48,7 @@
 #include <wtf/StackCheck.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/Vector.h>
+#include <wtf/text/AtomStringHash.h>
 #include <wtf/text/UTF8CStringView.h>
 
 namespace WTF {
@@ -64,6 +65,14 @@ class RegExp;
 enum class FirstCharacterFilterPosition : uint8_t;
 
 namespace DFG {
+
+struct RegExpTestFilter {
+    const WTF::BitSet<256>* bitmap;
+    FirstCharacterFilterPosition position;
+    std::optional<unsigned> constantMinimumSize;
+
+    bool checksMinimumSize() const { return !bitmap && (!constantMinimumSize || *constantMinimumSize); }
+};
 
 class BackwardsCFG;
 class BackwardsDominators;
@@ -191,6 +200,8 @@ private:
 // Nodes that are 'dead' remain in the vector with refCount 0.
 class Graph final : public Scannable {
 public:
+    static constexpr unsigned maxFoldedIdentifierLength = 1024;
+
     Graph(VM&, Plan&);
     ~Graph() final;
     
@@ -624,6 +635,19 @@ public:
             || (node->child2()->shouldSpeculateHeapBigInt() && isHeapBigIntOrOther(node->child1().node()));
     }
 
+    bool binaryArithShouldSpeculateUntyped(Node* node)
+    {
+        Node* left = node->child1().node();
+        Node* right = node->child2().node();
+        if (!Node::shouldSpeculateUntypedForArithmetic(left, right))
+            return false;
+
+        // Operands can be predicted as Other even if this node never sees undefined or null. For example,
+        //     function f(x, y = 2) { return x * y; }
+        // y is predicted as Int32|Other, but it is always a number at x * y.
+        return !Node::shouldSpeculateNumberOrBooleanExpectingDefined(left, right) || hasExitSite(node, BadType);
+    }
+
     bool unaryArithShouldSpeculateHeapBigInt(Node* node)
     {
         if (node->child1()->shouldSpeculateHeapBigInt())
@@ -651,6 +675,36 @@ public:
         });
 
         return result && node->canSpeculateInt32(source);
+    }
+
+    // Math.max(bound, x) is x for every Int32 x when the bound is at most INT32_MIN (Math.min: at least
+    // INT32_MAX), as in a clamp to the safe integer range. Such a bound is often a default parameter value
+    // that only constant folding reveals, so the Int32 result is speculated and checked by the conversion
+    // of the double result.
+    bool minMaxShouldSpeculateInt32BetweenDoubleBound(Node* node, PredictionPass pass)
+    {
+        ASSERT(node->op() == ArithMin || node->op() == ArithMax);
+        if (node->numChildren() != 2)
+            return false;
+        auto mayBeIrrelevantClampingBound = [](Node* child) {
+            SpeculatedType prediction = child->prediction();
+            return (prediction & SpecNonIntAsDouble) && isSubtypeSpeculation(prediction, SpecNonIntAsDouble | SpecOther);
+        };
+        Node* first = varArgChild(node, 0).node();
+        Node* second = varArgChild(node, 1).node();
+        if (!(first->shouldSpeculateInt32() && mayBeIrrelevantClampingBound(second)) && !(second->shouldSpeculateInt32() && mayBeIrrelevantClampingBound(first)))
+            return false;
+        if (hasExitSite(node, Overflow) || hasExitSite(node, NegativeZero))
+            return false;
+        return node->canSpeculateInt32(pass == PrimaryPass ? DFGRareCase : AllRareCases);
+    }
+
+    // The Math.min and Math.max host functions and thunks box an integral result as an Int32, and the
+    // profiles of the code using the result expect that.
+    static bool valueRepBoxesIntegralDoubleAsInt32(Node* valueRep)
+    {
+        ASSERT(valueRep->op() == ValueRep);
+        return valueRep->child1().useKind() == DoubleRepUse && valueRep->valueRepBoxesIntegralDoubleAsInt32();
     }
 
     bool canOptimizeStringObjectAccess(const CodeOrigin&);
@@ -1231,7 +1285,7 @@ public:
 
     const WTF::BitSet<256>* tryGetConstantRegExpFirstCharacterBitmap(Node*, FirstCharacterFilterPosition);
     const WTF::BitSet<256>* regExpFirstCharacterBitmap(RegExp*, FirstCharacterFilterPosition);
-    std::optional<unsigned> tryGetConstantRegExpTestMinimumSize(Node*);
+    RegExpTestFilter regExpTestFilter(Node* regExpObject);
 
     // Returns false if the key is already invalid or unwatchable. If this is a Presence condition,
     // this also makes it cheap to query if the condition holds. Also makes sure that the GC knows
@@ -1401,6 +1455,8 @@ public:
     JSValue tryGetConstantSetter(Node* getterSetter);
 
     ObjectPropertyConditionSet tryEnsureAbsence(JSGlobalObject*, const StructureSet&, CacheableIdentifier);
+    // Whether a named load on any number receiver yields undefined, kept true by watched conditions.
+    bool isPropertyAbsentFromNumbers(JSGlobalObject*, CacheableIdentifier);
 
     static constexpr IndexingType originalArrayShapesForSpread[] = {
         CopyOnWriteArrayWithContiguous, ArrayWithContiguous,
@@ -1487,8 +1543,8 @@ public:
 
     bool isNeverResizableOrGrowableSharedTypedArrayIncludingDataView(const AbstractValue&);
 
-    const BoyerMooreHorspoolTable<uint8_t>* tryAddStringSearchTable8(const String&);
-    const ConcatKeyAtomStringCache* tryAddConcatKeyAtomStringCache(const String&, const String&, ConcatKeyAtomStringCache::Mode);
+    const BoyerMooreHorspoolTable<uint8_t>* tryAddStringSearchTable8(StringImpl*);
+    const ConcatKeyAtomStringCache* tryAddConcatKeyAtomStringCache(StringImpl*, StringImpl*, ConcatKeyAtomStringCache::Mode);
 
     bool afterFixup() { return m_planStage >= PlanStage::AfterFixup; }
 
@@ -1519,7 +1575,7 @@ public:
     Vector<SimpleJumpTable> m_switchJumpTables;
     Vector<const UnlinkedStringJumpTable*> m_unlinkedStringSwitchJumpTables;
     Vector<StringJumpTable> m_stringSwitchJumpTables;
-    HashMap<String, std::unique_ptr<BoyerMooreHorspoolTable<uint8_t>>> m_stringSearchTable8;
+    HashMap<RefPtr<StringImpl>, std::unique_ptr<BoyerMooreHorspoolTable<uint8_t>>> m_stringSearchTable8;
     Vector<std::unique_ptr<ConcatKeyAtomStringCache>> m_concatKeyAtomStringCaches;
 
     HashMap<EncodedJSValue, FrozenValue*, EncodedJSValueHash, EncodedJSValueHashTraits> m_frozenValueMap;
@@ -1609,8 +1665,7 @@ public:
     HashMap<unsigned, BytecodeIndex> m_entrypointIndexToCatchBytecodeIndex;
     Vector<CatchEntrypointData> m_catchEntrypoints;
 
-    HashSet<String> m_localStrings;
-    HashSet<String> m_copiedStrings;
+    HashSet<AtomString> m_localStrings;
 
     Vector<LinkerIR::Value> m_constantPool;
     HashMap<LinkerIR::Value, LinkerIR::Constant, LinkerIR::ValueHash, LinkerIR::ValueTraits> m_constantPoolMap;
@@ -1639,6 +1694,8 @@ public:
 
 private:
     template<typename Visitor> void visitChildrenImpl(Visitor&);
+
+    std::optional<unsigned> tryGetConstantRegExpTestMinimumSize(Node*);
 
     void handleSuccessor(Vector<BasicBlock*, 16>& worklist, BasicBlock*, BasicBlock* successor);
     
@@ -1693,12 +1750,7 @@ private:
 
 inline FunctionAllowlist& ensureGlobalDumpAllowlist()
 {
-    static LazyNeverDestroyed<FunctionAllowlist> dumpGraphAllowlist;
-    static std::once_flag initializeAllowlistFlag;
-    std::call_once(initializeAllowlistFlag, [] {
-        const char8_t* allowlistFile = Options::dumpGraphAllowlist();
-        dumpGraphAllowlist.construct(allowlistFile);
-    });
+    static NeverDestroyed<FunctionAllowlist> dumpGraphAllowlist(Options::dumpGraphAllowlist());
     return dumpGraphAllowlist;
 }
 

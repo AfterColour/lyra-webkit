@@ -199,13 +199,13 @@ JSC_DEFINE_HOST_FUNCTION(uint8ArrayPrototypeToBase64, (JSGlobalObject* globalObj
 
     const uint8_t* data = uint8Array->typedVector();
     size_t length = uint8Array->length();
-    auto result = base64EncodeToStringReturnNullIfOverflow({ data, length }, options);
+    String result = base64EncodeToStringReturnNullIfOverflow({ data, length }, options);
     if (result.isNull()) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope, "generated stirng is too long"_s);
         return { };
     }
 
-    return JSValue::encode(jsString(vm, WTF::move(result)));
+    return JSValue::encode(jsString(vm, result.releaseImpl()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(uint8ArrayPrototypeToHex, (JSGlobalObject* globalObject, CallFrame* callFrame))

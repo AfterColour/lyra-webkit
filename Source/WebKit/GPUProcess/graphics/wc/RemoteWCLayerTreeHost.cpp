@@ -62,9 +62,10 @@ RemoteWCLayerTreeHost::RemoteWCLayerTreeHost(GPUConnectionToWebProcess& connecti
     : m_connectionToWebProcess(connectionToWebProcess)
     , m_webProcessIdentifier(connectionToWebProcess.webProcessIdentifier())
     , m_identifier(identifier)
+    , m_nativeWindow(nativeWindow)
     , m_sharedSceneContextHolder(connectionToWebProcess.gpuProcess().sharedSceneContext().ensureHolderForWindow(nativeWindow))
 {
-    m_connectionToWebProcess->messageReceiverMap().addMessageReceiver(Messages::RemoteWCLayerTreeHost::messageReceiverName(), m_identifier.toUInt64(), *this);
+    protect(m_connectionToWebProcess)->messageReceiverMap().addMessageReceiver(Messages::RemoteWCLayerTreeHost::messageReceiverName(), m_identifier.toUInt64(), *this);
     m_scene = makeUnique<WCScene>(m_webProcessIdentifier, usesOffscreenRendering);
 
     remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get(), sceneContextHolder = m_sharedSceneContextHolder.get(), nativeWindow] {
@@ -76,9 +77,10 @@ RemoteWCLayerTreeHost::RemoteWCLayerTreeHost(GPUConnectionToWebProcess& connecti
 
 RemoteWCLayerTreeHost::~RemoteWCLayerTreeHost()
 {
-    ASSERT(m_connectionToWebProcess);
-    m_connectionToWebProcess->messageReceiverMap().removeMessageReceiver(Messages::RemoteWCLayerTreeHost::messageReceiverName(), m_identifier.toUInt64());
-    auto sceneContextHolder = m_connectionToWebProcess->gpuProcess().sharedSceneContext().removeHolder(m_sharedSceneContextHolder.releaseNonNull());
+    RefPtr connectionToWebProcess = m_connectionToWebProcess;
+    ASSERT(connectionToWebProcess);
+    connectionToWebProcess->messageReceiverMap().removeMessageReceiver(Messages::RemoteWCLayerTreeHost::messageReceiverName(), m_identifier.toUInt64());
+    auto sceneContextHolder = connectionToWebProcess->gpuProcess().sharedSceneContext().removeHolder(m_sharedSceneContextHolder.releaseNonNull());
 
     remoteGraphicsStreamWorkQueue().dispatch([sceneContextHolder = WTF::move(sceneContextHolder), scene = WTF::move(m_scene)]() mutable {
         // Destroy scene on the StreamWorkQueue thread.
@@ -89,7 +91,7 @@ RemoteWCLayerTreeHost::~RemoteWCLayerTreeHost()
 
 IPC::Connection* RemoteWCLayerTreeHost::messageSenderConnection() const
 {
-    return &m_connectionToWebProcess->connection();
+    return &protect(m_connectionToWebProcess)->connection();
 }
 
 uint64_t RemoteWCLayerTreeHost::messageSenderDestinationID() const
@@ -112,6 +114,17 @@ void RemoteWCLayerTreeHost::updateScrollingLayers(uint64_t sequence, Vector<WCSc
     m_scene->willApplyScrollingLayerUpdates();
     remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get(), sequence, updates = WTF::move(updates)]() mutable {
         scene->applyScrollingLayerUpdates(sequence, WTF::move(updates));
+    });
+}
+
+// Lyra: the frame is no longer on the screen (WebView::CompositingWindowProc). Only the scene that the
+// window shows draws.
+void RemoteWCLayerTreeHost::presentWindowAgain(uint64_t nativeWindow)
+{
+    if (nativeWindow != m_nativeWindow)
+        return;
+    remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get()] {
+        scene->requestRecomposite();
     });
 }
 

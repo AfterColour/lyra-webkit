@@ -184,6 +184,7 @@ namespace WebCore {
     macro(DocumentPictureInPictureEvent) \
     macro(DocumentTimeline) \
     macro(DynamicsCompressorNode) \
+    macro(ElementGeometryUpdateEvent) \
     macro(ElementImage) \
     macro(ElementInternals) \
     macro(EncodedAudioChunk) \
@@ -463,6 +464,8 @@ namespace WebCore {
     macro(TextEncoderStreamEncoder) \
     macro(TextTrackCue) \
     macro(TextTrackCueGeneric) \
+    macro(TimelineTrigger) \
+    macro(TimelineTriggerRange) \
     macro(ToggleEvent) \
     macro(TransformStream) \
     macro(TransformStreamDefaultController) \

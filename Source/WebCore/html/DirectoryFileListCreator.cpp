@@ -45,17 +45,14 @@ struct FileInformation {
     String path;
     String relativePath;
     String displayName;
-
-    FileInformation isolatedCopy() const & { return { path.isolatedCopy(), relativePath.isolatedCopy(), displayName.isolatedCopy() }; }
-    FileInformation isolatedCopy() && { return { WTF::move(path).isolatedCopy(), relativePath.isolatedCopy(), WTF::move(displayName).isolatedCopy() }; }
 };
 
 static void appendDirectoryFiles(const String& directory, const String& relativePath, Vector<FileInformation>& files)
 {
     ASSERT(!isMainThread());
     for (auto& [childName, fileType] : UserFileProvider::children(directory)) {
-        auto childPath = FileSystem::pathByAppendingComponent(directory, childName);
-        if (FileSystem::isHiddenFile(childPath))
+        String childPath = FileSystem::pathByAppendingComponent(directory, childName);
+        if (FileSystem::isHiddenFile(childPath.impl()))
             continue;
 
         auto childRelativePath = makeString(relativePath, '/', childName);
@@ -72,7 +69,7 @@ static Vector<FileInformation> gatherFileInformation(const Vector<FileChooserFil
     Vector<FileInformation> files;
     for (auto& info : paths) {
         if (UserFileProvider::fileType(info.path) == FileSystem::FileType::Directory)
-            appendDirectoryFiles(info.path, FileSystem::pathFileName(info.path), files);
+            appendDirectoryFiles(info.path, FileSystem::pathFileName(info.path.impl()), files);
         else
             files.append(FileInformation { info.path, { }, info.displayName });
     }
@@ -99,9 +96,9 @@ DirectoryFileListCreator::DirectoryFileListCreator(CompletionHandler&& completio
 void DirectoryFileListCreator::start(Document* document, const Vector<FileChooserFileInfo>& paths)
 {
     // Resolve directories on a background thread to avoid blocking the main thread.
-    protect(m_workQueue)->dispatch([this, protectedThis = Ref { *this }, document = RefPtr { document }, paths = crossThreadCopy(paths)]() mutable {
+    protect(m_workQueue)->dispatch([this, protectedThis = Ref { *this }, document = RefPtr { document }, paths] mutable {
         auto files = gatherFileInformation(paths);
-        callOnMainThread([this, protectedThis = WTF::move(protectedThis), document = WTF::move(document), files = crossThreadCopy(files)]() mutable {
+        callOnMainThread([this, protectedThis = WTF::move(protectedThis), document = WTF::move(document), files = WTF::move(files)] mutable {
             if (auto completionHandler = std::exchange(m_completionHandler, nullptr))
                 completionHandler(toFileList(document.get(), files));
         });

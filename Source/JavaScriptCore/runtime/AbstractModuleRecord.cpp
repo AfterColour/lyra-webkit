@@ -629,7 +629,7 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
 
     auto cacheResolutionForQuery = [] (const ResolveQuery& query, const Resolution& resolution) {
         ASSERT(resolution.type == Resolution::Type::Resolved);
-        query.moduleRecord->cacheResolution(query.exportName.get(), resolution);
+        query.moduleRecord->cacheResolution(protect(query.exportName).get(), resolution);
     };
 
     pendingTasks.append(Task { root, Type::Query });
@@ -903,7 +903,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
         RETURN_IF_EXCEPTION(scope, nullptr);
         switch (resolution.type) {
         case Resolution::Type::NotFound:
-            throwSyntaxError(globalObject, scope, makeString("Exported binding name '"_s, StringView(name.get()), "' is not found."_s));
+            throwSyntaxError(globalObject, scope, makeString("Exported binding name '"_s, StringView(name.get()), "' is not found."_s).impl());
             return nullptr;
 
         case Resolution::Type::Error:

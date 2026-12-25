@@ -41,9 +41,6 @@
 #include <WebCore/InputMode.h>
 #include <WebCore/LayerHostingContextIdentifier.h>
 #include <WebCore/MediaControlsContextMenuItem.h>
-#if ENABLE(OFFSCREEN_CANVAS)
-#include <WebCore/PlaceholderRenderingContextSource.h>
-#endif
 #include <WebCore/PlatformLayerIdentifier.h>
 #include <WebCore/PlaybackTargetClientContextIdentifier.h>
 #include <WebCore/PointerCharacteristics.h>
@@ -336,6 +333,7 @@ public:
     virtual void exitVolumetricSceneForElement(Element&) { }
     // The element reloaded its content, which mints a new hosting context; rebind the existing scene to it.
     virtual void reconnectVolumetricSceneForElement(Element&) { }
+    virtual void volumetricSceneAsTextForTesting(Element&, CompletionHandler<void(String&&)>&& completionHandler) { completionHandler({ }); }
 #endif
 
     virtual PlatformPageClient platformPageClient() const = 0;
@@ -502,12 +500,6 @@ public:
     WEBCORE_EXPORT virtual RefPtr<WebCore::ImageBuffer> sinkIntoImageBuffer(std::unique_ptr<WebCore::SerializedImageBuffer>);
     virtual RefPtr<WebCore::ImageBuffer> createImageBufferFromTransferHandle(const ImageBufferTransferHandle&) { return nullptr; }
 
-#if ENABLE(OFFSCREEN_CANVAS)
-    virtual RefPtr<PlaceholderRenderingContextSource> createPlaceholderRenderingContextSource(const RemotePlaceholderRenderingContextIdentifier&) { return nullptr; }
-    // nullopt means frames from another process can no longer be applied to a layer directly.
-    virtual void offscreenCanvasPlaceholderLayerChanged(PlaceholderRenderingContextIdentifier, std::optional<PlatformLayerIdentifier>) { }
-#endif
-
     // Frames hosted elsewhere that are painted into the context record themselves into the same
     // rendering. Resolves, once every frame has recorded, to an image whose pixels this process
     // never sees, which only the compositor can display. Null when this page cannot record outside
@@ -584,6 +576,7 @@ public:
     virtual void setPlayerIdentifierForVideoElement(HTMLVideoElement&) { }
     virtual void enterVideoFullscreenForVideoElement(HTMLVideoElement&, HTMLMediaElementEnums::VideoFullscreenMode, bool standby) { UNUSED_PARAM(standby); }
     virtual void videoProjectionLayerChanged(HTMLVideoElement&, std::optional<PlatformLayerIdentifier>, bool rendererStopped) { UNUSED_PARAM(rendererStopped); }
+    virtual void videoSpatialCameraChanged(HTMLVideoElement&, double yaw, double pitch, double fieldOfView) { UNUSED_PARAM(yaw); UNUSED_PARAM(pitch); UNUSED_PARAM(fieldOfView); }
     virtual void setUpPlaybackControlsManager(HTMLMediaElement&) { }
     virtual void clearPlaybackControlsManager() { }
     virtual void mediaEngineChanged(HTMLMediaElement&) { }
@@ -715,7 +708,7 @@ public:
 
     virtual std::pair<URL, DidFilterLinkDecoration> applyLinkDecorationFilteringWithResult(const URL& url, LinkDecorationFilteringTrigger) const { return { url, DidFilterLinkDecoration::No }; };
     URL applyLinkDecorationFiltering(const URL& url, LinkDecorationFilteringTrigger trigger) const { return applyLinkDecorationFilteringWithResult(url, trigger).first; }
-    virtual URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url) const { return url; }
+    virtual URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url, const URL& /* navigationSourceURL */) const { return url; }
 
     virtual bool shouldDispatchFakeMouseMoveEvents() const { return true; }
     virtual void dispatchFakeMouseMoveEventInRemoteFrame(FrameIdentifier, const DoublePoint&, const DoublePoint&) { }
@@ -750,7 +743,7 @@ public:
     virtual void requestStorageAccess(RegistrableDomain&& subFrameDomain, RegistrableDomain&& topFrameDomain, LocalFrame&, StorageAccessScope scope, HasUserGestureOrNoUserGestureRequired, CompletionHandler<void(RequestStorageAccessResult)>&& completionHandler) { completionHandler({ StorageAccessWasGranted::No, StorageAccessPromptWasShown::No, scope, WTF::move(topFrameDomain), WTF::move(subFrameDomain) }); }
     virtual bool hasPageLevelStorageAccess(const RegistrableDomain& /*topLevelDomain*/, const RegistrableDomain& /*resourceDomain*/) const { return false; }
 
-    virtual void setLoginStatus(RegistrableDomain&&, IsLoggedIn, CompletionHandler<void()>&&) { }
+    virtual void setLoginStatus(LocalFrame&, RegistrableDomain&&, IsLoggedIn, CompletionHandler<void()>&&) { }
     virtual void isLoggedIn(RegistrableDomain&&, CompletionHandler<void(bool)>&&) { }
 
 #if ENABLE(DEVICE_ORIENTATION)
@@ -769,6 +762,7 @@ public:
     virtual HTMLFrameOwnerElement* frameOwnerElementForFrameID(FrameIdentifier) const { return nullptr; }
 
     virtual bool requiresScriptTrackingPrivacyProtections(const URL&, const SecurityOrigin& /* topOrigin */) const { return false; }
+    virtual bool requiresScriptTrackingPrivacyProtections(const Vector<String>& /* cnameChain */, const SecurityOrigin& /* topOrigin */) const { return false; }
     virtual bool shouldAllowScriptAccess(const URL&, const WebCore::SecurityOrigin&, ScriptTrackingPrivacyCategory) const { return true; }
     virtual bool requiresConsistentPrivacyQuirkForDomain(const URL&) const { return false; };
 
@@ -857,12 +851,14 @@ public:
     virtual void callAfterPendingSyntheticClick(CompletionHandler<void(SyntheticClickResult)>&& completion) { completion(SyntheticClickResult::Failed); }
 
     virtual void didDispatchClickEvent(const PlatformMouseEvent&, Node&) { }
+    virtual void mousePressWasNotHandledByPageOverlays(LocalFrame&, const PlatformMouseEvent&) { }
 
     virtual void didProgrammaticallyClearTextFormControl(const HTMLTextFormControlElement&) { }
 
 #if ENABLE(DAMAGE_TESTING)
     virtual void resetDamageHistoryForTesting() { }
     virtual void foreachRegionInDamageHistoryForTesting(Function<void(const Region&)>&&) const { }
+    virtual bool hasPendingRenderingUpdatesForTesting() const { return false; }
 #endif
 
     virtual bool usePluginRendererScrollableArea(LocalFrame&) const { return true; }

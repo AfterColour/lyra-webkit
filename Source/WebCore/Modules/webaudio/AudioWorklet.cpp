@@ -114,7 +114,7 @@ void AudioWorklet::releaseProcessors(AudioWorkletMessagingProxy& proxy)
     for (auto& node : m_nodes) {
         if (!node)
             continue;
-        RefPtr processor = node->takeProcessorForThreadShutdown();
+        RefPtr processor = protect(node.get())->takeProcessorForThreadShutdown();
         if (!processor)
             continue;
         proxy.postTaskForModeToWorkletGlobalScope([processor = WTF::move(processor)](ScriptExecutionContext& context) mutable {
@@ -130,7 +130,7 @@ void AudioWorklet::createProcessor(const String& name, TransferredMessagePort po
     if (!proxy)
         return;
 
-    proxy->postTaskForModeToWorkletGlobalScope([name = name.isolatedCopy(), port, options = WTF::move(options), node = Ref { node }](ScriptExecutionContext& context) mutable {
+    proxy->postTaskForModeToWorkletGlobalScope([name, port, options = WTF::move(options), node = Ref { node }](ScriptExecutionContext& context) mutable {
         node->setProcessor(downcast<AudioWorkletGlobalScope>(context).createProcessor(name, port, WTF::move(options)));
         callOnMainThread([node = WTF::move(node)] { });
     }, WorkerRunLoop::defaultMode());

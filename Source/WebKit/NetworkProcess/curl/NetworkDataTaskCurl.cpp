@@ -38,6 +38,7 @@
 #include "WebErrors.h"
 #include <WebCore/AuthenticationChallenge.h>
 #include <WebCore/CookieJar.h>
+#include <WebCore/CurlContext.h>
 #include <WebCore/CurlRequest.h>
 #include <WebCore/NetworkLoadMetrics.h>
 #include <WebCore/NotImplemented.h>
@@ -47,8 +48,8 @@
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
 #include <WebCore/TimingAllowOrigin.h>
-#include <pal/text/TextEncoding.h>
 #include <wtf/FileSystem.h>
+#include <wtf/URLEscapeSequences.h>
 
 namespace WebKit {
 
@@ -63,8 +64,8 @@ NetworkDataTaskCurl::NetworkDataTaskCurl(NetworkSession& session, NetworkDataTas
     auto request = parameters.request;
     auto url = request.url();
     if (m_storedCredentialsPolicy == StoredCredentialsPolicy::Use && url.protocolIsInHTTPFamily()) {
-        m_user = url.user();
-        m_password = url.password();
+        m_user = url.decodedUsername();
+        m_password = url.decodedPassword();
         request.removeCredentials();
         url = request.url();
 
@@ -117,7 +118,7 @@ bool NetworkDataTaskCurl::openLocalFileThroughUIProcessIfNeeded()
     if (!url.protocolIsFile() || !m_webPageProxyID || m_curlRequest->hasFileHandle())
         return false;
 
-    auto path = url.fileSystemPath();
+    String path = url.fileSystemPath();
     HANDLE file = ::CreateFileW(path.wideCharacters().span().data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
         ::CloseHandle(file);
@@ -270,7 +271,11 @@ void NetworkDataTaskCurl::curlDidFailWithError(CurlRequest& request, ResourceErr
     if (state() == State::Canceling || state() == State::Completed || (!m_client && !isDownload()))
         return;
 
-    if (resourceError.isCertificationVerificationError()) {
+    if (resourceError.isCertificationVerificationError() && m_client) {
+#if PLATFORM(WIN)
+        if (askUIProcessForIssuersIfNeeded(request, resourceError, certificateInfo))
+            return;
+#endif
         tryServerTrustEvaluation(AuthenticationChallenge(request.resourceRequest().url(), certificateInfo, resourceError));
         return;
     }
@@ -341,7 +346,7 @@ void NetworkDataTaskCurl::invokeDidReceiveResponse()
             invalidateAndCancel();
             break;
         case PolicyAction::Download: {
-            m_downloadDestinationFile = FileSystem::openFile(m_pendingDownloadLocation, FileSystem::FileOpenMode::Truncate, FileSystem::FileAccessPermission::All, { }, !m_allowOverwriteDownload);
+            m_downloadDestinationFile = FileSystem::openFile(m_pendingDownloadLocation.impl(), FileSystem::FileOpenMode::Truncate, FileSystem::FileAccessPermission::All, { }, !m_allowOverwriteDownload);
             if (!m_downloadDestinationFile) {
                 if (m_client)
                     m_client->didCompleteWithError(ResourceError(CURLE_WRITE_ERROR, m_response.url()));
@@ -373,7 +378,7 @@ void NetworkDataTaskCurl::willPerformHTTPRedirection()
         return;
     }
 
-    URL redirectedURL = URL(m_response.url(), m_response.httpHeaderField(HTTPHeaderName::Location));
+    URL redirectedURL = URL(m_response.url(), m_response.httpHeaderField(HTTPHeaderName::Location).impl());
     if (redirectedURL.protocolIsFile()) {
         m_client->didCompleteWithError(ResourceError(CURLE_FILE_COULDNT_READ_FILE, m_response.url()));
         return;
@@ -402,8 +407,8 @@ void NetworkDataTaskCurl::willPerformHTTPRedirection()
 
     bool didChangeCredential = false;
     const auto& url = request.url();
-    m_user = url.user();
-    m_password = url.password();
+    m_user = url.decodedUsername();
+    m_password = url.decodedPassword();
     m_lastHTTPMethod = request.httpMethod();
     request.removeCredentials();
 
@@ -535,6 +540,45 @@ void NetworkDataTaskCurl::tryProxyAuthentication(WebCore::AuthenticationChalleng
     });
 }
 
+#if PLATFORM(WIN)
+// The root store of Windows holds only the roots this computer has needed so far: the others are
+// fetched when Windows itself verifies a certificate they issued. Windows also fetches intermediate
+// certificates that a server forgot to send. So when curl does not know the issuer, the UI process
+// has Windows verify the chain, and the request is made again with the certificates that complete it.
+bool NetworkDataTaskCurl::askUIProcessForIssuersIfNeeded(CurlRequest& request, const ResourceError& error, const CertificateInfo& certificateInfo)
+{
+    auto url = request.resourceRequest().url();
+    if (certificateInfo.isEmpty() || !CurlSSLHandle::isUnknownIssuerError(certificateInfo.verificationError()) || m_hostAskedForIssuers == url.host())
+        return false;
+    m_hostAskedForIssuers = url.host().toString();
+
+    protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::FindIssuersOfServerCertificate(certificateInfo), [protectedThis = Ref { *this }, request = Ref { request }, error, certificateInfo](CertificateInfo&& issuers) {
+        if (!issuers.isEmpty())
+            CurlContext::singleton().sslHandle().addCACertData(issuers.certificateChain());
+
+        if (protectedThis->m_state == State::Canceling || protectedThis->m_state == State::Completed || protectedThis->m_curlRequest != request.ptr())
+            return;
+        if (issuers.isEmpty()) {
+            protectedThis->curlDidFailWithError(request, ResourceError { error }, CertificateInfo { certificateInfo });
+            return;
+        }
+
+        auto curlRequest = protectedThis->createCurlRequest(ResourceRequest { request->resourceRequest() }, RequestStatus::ReusedRequest);
+        if (!request->user().isEmpty() || !request->password().isEmpty()) {
+            curlRequest->setUserPass(request->user(), request->password());
+            curlRequest->setAuthenticationScheme(ProtectionSpace::AuthenticationScheme::HTTPBasic);
+        }
+        request->cancel();
+        protectedThis->m_curlRequest = WTF::move(curlRequest);
+        if (protectedThis->m_state != State::Suspended) {
+            protectedThis->m_state = State::Suspended;
+            protectedThis->resume();
+        }
+    });
+    return true;
+}
+#endif
+
 void NetworkDataTaskCurl::tryServerTrustEvaluation(AuthenticationChallenge&& challenge)
 {
     m_client->didReceiveChallenge(AuthenticationChallenge(challenge), NegotiatedLegacyTLS::No, [this, protectedThis = Ref { *this }, challenge](AuthenticationChallengeDisposition disposition, const Credential& credential) {
@@ -576,7 +620,7 @@ void NetworkDataTaskCurl::appendCookieHeader(WebCore::ResourceRequest& request)
 {
     if (CheckedPtr storageSession = m_session->networkStorageSession()) {
         auto includeSecureCookies = request.url().protocolIs("https"_s) ? IncludeSecureCookies::Yes : IncludeSecureCookies::No;
-        auto cookieHeaderField = storageSession->cookieRequestHeaderFieldValue(request.firstPartyForCookies(), WebCore::SameSiteInfo::create(request), request.url(), std::nullopt, std::nullopt, includeSecureCookies, ApplyTrackingPrevention::Yes, WebCore::ShouldRelaxThirdPartyCookieBlocking::No, WebCore::IsKnownCrossSiteTracker::No).first;
+        auto cookieHeaderField = storageSession->cookieRequestHeaderFieldValue(request.firstPartyForCookies(), WebCore::SameSiteInfo::create(request), request.url(), m_frameID, m_webPageProxyID, includeSecureCookies, ApplyTrackingPrevention::Yes, protect(NetworkProcess::singleton())->shouldRelaxThirdPartyCookieBlockingForPage(m_webPageProxyID), WebCore::IsKnownCrossSiteTracker::No).first;
         if (!cookieHeaderField.isEmpty())
             request.addHTTPHeaderField(HTTPHeaderName::Cookie, cookieHeaderField);
     }
@@ -584,6 +628,9 @@ void NetworkDataTaskCurl::appendCookieHeader(WebCore::ResourceRequest& request)
 
 void NetworkDataTaskCurl::handleCookieHeaders(const WebCore::ResourceRequest& request, const CurlResponse& response)
 {
+    if (m_blockingCookies)
+        return;
+
     static constexpr auto setCookieHeader = "set-cookie: "_s;
 
     if (auto* storageSession = m_session->networkStorageSession()) {
@@ -654,14 +701,14 @@ String NetworkDataTaskCurl::suggestedFilename() const
     if (!suggestedFilename.isEmpty())
         return suggestedFilename;
 
-    return PAL::decodeURLEscapeSequences(m_response.url().lastPathComponent());
+    return decodeURLEscapeSequences(m_response.url().lastPathComponent());
 }
 
 void NetworkDataTaskCurl::deleteDownloadFile()
 {
     if (m_downloadDestinationFile) {
         m_downloadDestinationFile = { };
-        FileSystem::deleteFile(m_pendingDownloadLocation);
+        FileSystem::deleteFile(m_pendingDownloadLocation.impl());
     }
 }
 

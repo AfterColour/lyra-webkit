@@ -19,11 +19,13 @@
 
 #pragma once
 
+#include <wtf/Vector.h>
+
 namespace WebCore {
 
 class GLContextWrapper {
 public:
-    GLContextWrapper() = default;
+    GLContextWrapper();
     ~GLContextWrapper();
 
     enum class Type : uint8_t { Native, Angle };
@@ -37,6 +39,18 @@ public:
     void didUnmakeContextCurrent();
 
     static GLContextWrapper* currentContext();
+
+    // Never used again for another context, unlike its address.
+    uint64_t identifier() const { return m_identifier; }
+
+    // Framebuffer objects are not shared between contexts, not even in a share group: each context counts
+    // their names on its own. One that is no longer needed while another context is current waits here
+    // until its own context is current. Nothing to do when that context is gone.
+    static void deleteFramebufferLater(uint64_t contextIdentifier, unsigned framebuffer);
+    Vector<unsigned> takeFramebuffersToDelete();
+
+private:
+    const uint64_t m_identifier;
 };
 
 } // namespace WebCore

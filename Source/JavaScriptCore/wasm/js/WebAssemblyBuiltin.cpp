@@ -91,7 +91,7 @@ JSFunction* WebAssemblyBuiltin::jsWrapper(JSGlobalObject* globalObject) const
     return JSFunction::create(globalObject->vm(), globalObject, 0, m_name, m_jsHostFunction, ImplementationVisibility::Public, JSC::NoIntrinsic);
 }
 
-const WebAssemblyBuiltin* WebAssemblyBuiltinSet::findBuiltin(const String& name) const
+const WebAssemblyBuiltin* WebAssemblyBuiltinSet::findBuiltin(StringImpl* name) const
 {
     auto it = m_builtinsByName.find(name);
     return it != m_builtinsByName.end() ? it->value : nullptr;
@@ -112,18 +112,13 @@ void WebAssemblyBuiltinSet::finalizeCreation()
     m_nameSection->functionNames.resize(builtinCount);
     for (size_t i = 0; i < builtinCount; i++) {
         auto& builtin = m_builtins[i];
-        String builtinName = String(builtin.name());
+        RefPtr<StringImpl> builtinName = StringImpl::create(builtin.name());
 
         // Enter the builtin into the lookup table
         m_builtinsByName.add(builtinName, &builtin);
 
         // Create a simulated wasm name section entry for the builtin
-        String fullName = makeString(String(m_qualifiedName), "."_s, builtinName);
-        auto span = fullName.span8();
-        Wasm::Name name;
-        name.grow(span.size());
-        memcpySpan(name.mutableSpan(), span);
-        m_nameSection->functionNames[i] = WTF::move(name);
+        m_nameSection->functionNames[i] = makeString(m_qualifiedName, '.', builtinName);
         builtin.m_wasmName = &m_nameSection->functionNames[i];
         builtin.m_nameSection = m_nameSection.ptr();
         // Effectively leaked, which is okay because builtins live forever
@@ -133,11 +128,7 @@ void WebAssemblyBuiltinSet::finalizeCreation()
 
 const WebAssemblyBuiltinRegistry& WebAssemblyBuiltinRegistry::singleton()
 {
-    static std::once_flag onceFlag;
-    static LazyNeverDestroyed<WebAssemblyBuiltinRegistry> registry;
-    std::call_once(onceFlag, [] {
-        registry.construct();
-    });
+    static NeverDestroyed<WebAssemblyBuiltinRegistry> registry;
     return registry.get();
 }
 
@@ -147,10 +138,10 @@ WebAssemblyBuiltinRegistry::WebAssemblyBuiltinRegistry()
 }
 
 // The registry is immutable once constructed so we don't worry about concurrency.
-const WebAssemblyBuiltinSet* WebAssemblyBuiltinRegistry::findByQualifiedName(const String& name) const
+const WebAssemblyBuiltinSet* WebAssemblyBuiltinRegistry::findByQualifiedName(StringImpl* name) const
 {
     size_t index = m_builtinSets.findIf([&](auto& builtinSet) {
-        return name == builtinSet.qualifiedName();
+        return equal(name, builtinSet.qualifiedName());
     });
     return index != notFound ? &m_builtinSets[index] : nullptr;
 }
@@ -603,7 +594,7 @@ DEFINE_BUILTIN_IMPLEMENTATION(jsstring, fromCodePoint, JSGlobalObject* globalObj
     auto codePoint = static_cast<char32_t>(arg);
     if (codePoint > 0x10ffff) [[unlikely]]
         THROW_ILLEGAL_ARGUMENT_EXCEPTION;
-    JSValue result = JSValue(jsString(globalObject->vm(), makeString(codePoint)));
+    JSValue result = JSValue(jsString(globalObject->vm(), makeString(codePoint).releaseImpl()));
     RELEASE_AND_RETURN(scope, JSValue::encode(result));
 }
 

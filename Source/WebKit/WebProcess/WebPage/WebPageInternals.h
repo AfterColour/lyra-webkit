@@ -62,6 +62,7 @@ struct WebPage::Internals {
     WebCore::HighlightRequestOriginatedInApp highlightRequestOriginatedInApp { WebCore::HighlightRequestOriginatedInApp::No };
 #endif
     std::optional<WebsitePoliciesData> pendingWebsitePolicies;
+    bool pendingContentExtensionsDisabledByReload { false };
     WebCore::ScrollPinningBehavior scrollPinningBehavior { WebCore::ScrollPinningBehavior::DoNotPin };
     mutable EditorStateIdentifier lastEditorStateIdentifier;
     HashMap<WebCore::RegistrableDomain, HashSet<WebCore::RegistrableDomain>> domainsWithPageLevelStorageAccess;
@@ -76,7 +77,7 @@ struct WebPage::Internals {
     };
     HashMap<String, LinkDecorationFilteringConditionals> linkDecorationFilteringData;
     HashMap<WebCore::RegistrableDomain, HashSet<String>> allowedQueryParametersForAdvancedPrivacyProtections;
-    Vector<WebCore::LinkComponentHidingData> linkComponentHidingData;
+    Vector<WebCore::DocumentURLMutationData> documentURLMutationData;
 #endif
 };
 

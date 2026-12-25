@@ -62,10 +62,6 @@
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
-#if ENABLE(SMART_IMAGE_RESIZER)
-#include <WebKitAdditions/StyleDocumentScopeAdditions.cpp>
-#endif
-
 namespace WebCore::Style {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DocumentScope);
@@ -91,7 +87,7 @@ void DocumentScope::createDocumentResolver()
     if (!m_dynamicViewTransitionsStyle)
         m_dynamicViewTransitionsStyle = RuleSet::create();
 
-    resolver->ruleSets().setDynamicViewTransitionsStyle(m_dynamicViewTransitionsStyle.get());
+    resolver->ruleSets().setDynamicViewTransitionsStyle(protect(m_dynamicViewTransitionsStyle).get());
 
     for (auto& keyframes : m_viewTransitionKeyframes)
         resolver->addKeyframeStyle(keyframes.copyRef());
@@ -261,11 +257,37 @@ bool DocumentScope::invalidateForLayoutDependencies(LayoutDependencyUpdateContex
     didInvalidate |= invalidateForContainerDependencies(context);
     didInvalidate |= invalidateForAnchorDependencies(context);
     didInvalidate |= invalidateForPositionTryFallbacks(context);
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     invalidateForSmartImageResizer(context, didInvalidate);
 #endif
     return didInvalidate;
 }
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+void DocumentScope::invalidateForSmartImageResizer(LayoutDependencyUpdateContext& context, bool& didInvalidate)
+{
+    // Tile detection depends on layout, but shouldn't ever *change* layout, so only
+    // invalidate once the dependencies above have finished since they will change geometry.
+    if (didInvalidate)
+        return;
+
+    auto shouldInvalidate = [&] {
+        if (m_document->inRenderTreeUpdate())
+            return false;
+
+        if (std::exchange(context.didUpdateForSmartImageResizer, true))
+            return false;
+
+        CheckedPtr renderView = m_document->renderView();
+        if (!renderView)
+            return false;
+
+        return renderView->updateForSmartImageResizer() == DidInvalidateStyle::Yes;
+    };
+
+    didInvalidate |= shouldInvalidate();
+}
+#endif
 
 bool DocumentScope::invalidateForContainerDependencies(LayoutDependencyUpdateContext& context)
 {

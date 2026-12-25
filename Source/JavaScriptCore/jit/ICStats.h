@@ -124,8 +124,18 @@ static constexpr bool traceHandlerChains = false;
     macro(GetByIdCustomValueHandler) \
     macro(GetByIdGetterHandler) \
     macro(GetByIdMegamorphicGetterHandler) \
+    macro(GetByIdLoadMegamorphicHandler) \
     macro(GetByIdProxyObjectLoadHandler) \
     macro(GetByIdModuleNamespaceLoadHandler) \
+    macro(GetByIdArrayLengthHandler) \
+    macro(GetByIdStringLengthHandler) \
+    macro(GetByIdDirectArgumentsLengthHandler) \
+    macro(GetByIdScopedArgumentsLengthHandler) \
+    macro(GetByIdRegExpLastIndexLoadHandler) \
+    macro(GetByIdLoadPolyProtoHandler) \
+    macro(GetByIdMissPolyProtoHandler) \
+    macro(GetByIdGetterPolyProtoHandler) \
+    macro(GetByIdIntrinsicGetterHandler) \
     /* PutById handlers */ \
     macro(PutByIdReplaceHandler) \
     macro(PutByIdTransitionHandler) \
@@ -134,9 +144,20 @@ static constexpr bool traceHandlerChains = false;
     macro(PutByIdCustomValueHandler) \
     macro(PutByIdStrictSetterHandler) \
     macro(PutByIdSloppySetterHandler) \
+    macro(PutByIdArrayLengthStoreHandler) \
+    macro(PutByIdRegExpLastIndexStoreHandler) \
+    macro(PutByIdStoreMegamorphicHandler) \
+    macro(PutByIdTransitionPolyProtoHandler) \
+    macro(PutByIdStrictSetterPolyProtoHandler) \
+    macro(PutByIdSloppySetterPolyProtoHandler) \
+    macro(PutByIdProxyObjectStoreHandler) \
     /* InById handlers */ \
     macro(InByIdHitHandler) \
     macro(InByIdMissHandler) \
+    macro(InByIdMegamorphicHandler) \
+    macro(InByIdHitPolyProtoHandler) \
+    macro(InByIdMissPolyProtoHandler) \
+    macro(InByIdProxyObjectInHandler) \
     /* DeleteById handlers */ \
     macro(DeleteByIdDeleteHandler) \
     macro(DeleteByIdMissHandler) \
@@ -144,6 +165,7 @@ static constexpr bool traceHandlerChains = false;
     /* InstanceOf handlers */ \
     macro(InstanceOfHitHandler) \
     macro(InstanceOfMissHandler) \
+    macro(InstanceOfMegamorphicHandler) \
     /* GetByVal handlers */ \
     macro(GetByValLoadOwnPropertyHandler) \
     macro(GetByValLoadPrototypePropertyHandler) \
@@ -151,21 +173,40 @@ static constexpr bool traceHandlerChains = false;
     macro(GetByValCustomAccessorHandler) \
     macro(GetByValCustomValueHandler) \
     macro(GetByValGetterHandler) \
+    macro(GetByValIndexedLoadHandler) \
+    macro(GetByValIndexedProxyObjectLoadHandler) \
+    macro(GetByValIndexedMegamorphicLoadHandler) \
+    macro(GetByValLoadPolyProtoHandler) \
+    macro(GetByValMissPolyProtoHandler) \
+    macro(GetByValGetterPolyProtoHandler) \
+    macro(GetByValIndexedNoIndexingMissHandler) \
     /* PutByVal handlers */ \
     macro(PutByValReplaceHandler) \
     macro(PutByValTransitionHandler) \
     macro(PutByValTransitionOutOfLineHandler) \
+    macro(PutByValTransitionPolyProtoHandler) \
+    macro(PutByValTransitionOutOfLinePolyProtoHandler) \
     macro(PutByValCustomAccessorHandler) \
     macro(PutByValCustomValueHandler) \
     macro(PutByValStrictSetterHandler) \
     macro(PutByValSloppySetterHandler) \
+    macro(PutByValIndexedStoreHandler) \
+    macro(PutByValIndexedProxyObjectStoreHandler) \
+    macro(PutByValIndexedMegamorphicStoreHandler) \
     /* InByVal handlers */ \
     macro(InByValHitHandler) \
     macro(InByValMissHandler) \
+    macro(InByValIndexedInHandler) \
+    macro(InByValIndexedProxyObjectInHandler) \
+    macro(InByValIndexedMegamorphicInHandler) \
+    macro(InByValHitPolyProtoHandler) \
+    macro(InByValMissPolyProtoHandler) \
+    macro(InByValIndexedNoIndexingInMissHandler) \
     /* DeleteByVal handlers */ \
     macro(DeleteByValDeleteHandler) \
     macro(DeleteByValMissHandler) \
     macro(DeleteByValNonConfigurableHandler) \
+    macro(DeleteByValIndexedDeleteHandler) \
     /* Other handlers */ \
     macro(CheckPrivateBrandHandler) \
     macro(SetPrivateBrandHandler) \

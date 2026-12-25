@@ -30,6 +30,7 @@
 #include "WebPage.h"
 #include <WebCore/FontCascadeInlines.h>
 #include <WebCore/FontSelector.h>
+#include <WebCore/GlyphPainter.h>
 #include <WebCore/PlatformRenderTheme.h>
 #include <WebCore/PopupMenuClient.h>
 #include <WebCore/ScrollbarTheme.h>
@@ -125,7 +126,7 @@ void WebPopupMenu::setUpPlatformData(const WebCore::IntRect& pageCoordinates, Pl
 
         String itemText = m_popupClient->itemText(index);
 
-        TextRun textRun(itemText, 0, 0, ExpansionBehavior::allowRightOnly(), itemStyle.textDirection(), itemStyle.hasTextDirectionOverride());
+        TextRun textRun { itemText, { .direction = itemStyle.textDirection(), .directionalOverride = itemStyle.hasTextDirectionOverride() } };
 
         notSelectedBackingStoreContext->setFillColor(optionTextColor);
         selectedBackingStoreContext->setFillColor(activeOptionTextColor);
@@ -150,8 +151,8 @@ void WebPopupMenu::setUpPlatformData(const WebCore::IntRect& pageCoordinates, Pl
             float textY = itemRect.y() + itemFontCascade.metricsOfPrimaryFont().intAscent() + (itemRect.height() - itemFontCascade.metricsOfPrimaryFont().intHeight()) / 2;
 
             FloatPoint textPoint = { textX, textY };
-            notSelectedBackingStoreContext->drawBidiText(itemFontCascade, textRun, textPoint);
-            selectedBackingStoreContext->drawBidiText(itemFontCascade, textRun, textPoint);
+            GlyphPainter::drawBidiText(*notSelectedBackingStoreContext, itemFontCascade, textRun, textPoint);
+            GlyphPainter::drawBidiText(*selectedBackingStoreContext, itemFontCascade, textRun, textPoint);
         }
     }
 }

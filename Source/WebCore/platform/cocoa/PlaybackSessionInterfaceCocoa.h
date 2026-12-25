@@ -66,8 +66,6 @@ public:
     virtual void invalidate();
     virtual ~PlaybackSessionInterfaceCocoa();
 
-    virtual WebAVPlayerController *playerController() const = 0;
-    virtual WKSLinearMediaPlayer *linearMediaPlayer() const = 0;
 #if HAVE(AVEXPERIENCECONTROLLER)
     virtual WKAVContentSource *contentSource() const;
 #endif
@@ -88,7 +86,7 @@ public:
 
     NODELETE std::optional<MediaPlayerIdentifier> playerIdentifier() const;
     virtual void setPlayerIdentifier(std::optional<MediaPlayerIdentifier>);
-    NODELETE void setVideoPresentationInterface(WeakPtr<VideoPresentationInterfaceCocoa>);
+    NODELETE void setVideoPresentationInterface(VideoPresentationInterfaceCocoa&);
 
     bool isInWindowFullscreenActive() const;
     void enterInWindowFullscreen();
@@ -99,7 +97,14 @@ public:
 
     virtual void swapFullscreenModesWith(PlaybackSessionInterfaceCocoa&) { }
 
-    virtual bool isPlaybackSessionInterfaceMac() const { return false; }
+    enum class Type : uint8_t {
+        AVKit,
+        AVKitLegacy,
+        LinearMediaKit,
+        Mac,
+        TVOS,
+    };
+    virtual Type type() const = 0;
 
 #if !RELEASE_LOG_DISABLED
     uint64_t logIdentifier() const;
@@ -123,7 +128,7 @@ protected:
     void decrementCheckedPtrCount() const final { CanMakeCheckedPtr::decrementCheckedPtrCount(); }
     void setDidBeginCheckedPtrDeletion() final { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
 
-    WeakPtr<VideoPresentationInterfaceCocoa> m_videoPresentationInterface;
+    ThreadSafeWeakPtr<VideoPresentationInterfaceCocoa> m_videoPresentationInterface;
 
 private:
     std::optional<MediaPlayerIdentifier> m_playerIdentifier;

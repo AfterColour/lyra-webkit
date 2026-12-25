@@ -35,6 +35,7 @@
 #include "DataListButtonElement.h"
 #include "DeprecatedGlobalSettings.h"
 #include "Document.h"
+#include "Element.h"
 #include "FileList.h"
 #include "FloatConversion.h"
 #include "FloatRoundedRect.h"
@@ -61,6 +62,7 @@
 #include "MenuListPart.h"
 #include "MeterPart.h"
 #include "NativeImage.h"
+#include "NodeInlinesLight.h"
 #include "Page.h"
 #include "PaintInfo.h"
 #include "PlatformRenderTheme.h"
@@ -69,6 +71,7 @@
 #include "RenderElementInlines.h"
 #include "RenderObjectInlines.h"
 #include "RenderProgress.h"
+#include "RenderSlider.h"
 #include "RenderText.h"
 #include "RenderView.h"
 #include "SearchFieldCancelButtonPart.h"
@@ -207,12 +210,16 @@ StyleAppearance RenderTheme::adjustAppearanceForElement(Style::ComputedStyle& st
     }
 
 #if ENABLE(APPLE_PAY)
-    // Only apply `appearance: -apple-pay-button` on buttons and non-form controls.
+    // Only apply `appearance: -apple-pay-button` on buttons (excluding buttons with UA parts) and non-form controls.
     if (appearance == StyleAppearance::ApplePayButton) {
-        if (autoAppearance == StyleAppearance::Button)
-            return appearance;
+        bool allowsApplePayButtonAppearance = [&] {
+            if (element->isInUserAgentShadowTree() && !element->userAgentPart().isNull())
+                return false;
 
-        if (!inputElement && autoAppearance == StyleAppearance::None)
+            return (autoAppearance == StyleAppearance::Button) || (!inputElement && autoAppearance == StyleAppearance::None);
+        }();
+
+        if (allowsApplePayButtonAppearance)
             return appearance;
 
         style.setUsedAppearance(autoAppearance);
@@ -547,25 +554,11 @@ static void updateApplePayButtonPartForRenderer(ApplePayButtonPart& applePayButt
 
 static void updateMeterPartForRenderer(MeterPart& meterPart, const RenderMeter& renderMeter)
 {
-    Ref element = *renderMeter.meterElement();
-    MeterPart::GaugeRegion gaugeRegion;
-
-    switch (element->gaugeRegion()) {
-    case HTMLMeterElement::GaugeRegion::Optimum:
-        gaugeRegion = MeterPart::GaugeRegion::Optimum;
-        break;
-    case HTMLMeterElement::GaugeRegion::Suboptimal:
-        gaugeRegion = MeterPart::GaugeRegion::Suboptimal;
-        break;
-    case HTMLMeterElement::GaugeRegion::EvenLessGood:
-        gaugeRegion = MeterPart::GaugeRegion::EvenLessGood;
-        break;
-    }
-
-    meterPart.setGaugeRegion(gaugeRegion);
-    meterPart.setValue(element->value());
-    meterPart.setMinimum(element->min());
-    meterPart.setMaximum(element->max());
+    auto& values = renderMeter.values();
+    meterPart.setGaugeRegion(values.gaugeRegion);
+    meterPart.setValue(values.value);
+    meterPart.setMinimum(values.minimum);
+    meterPart.setMaximum(values.maximum);
 }
 
 NODELETE static void updateProgressBarPartForRenderer(ProgressBarPart& progressBarPart, const RenderProgress& renderProgress)
@@ -574,13 +567,10 @@ NODELETE static void updateProgressBarPartForRenderer(ProgressBarPart& progressB
     progressBarPart.setAnimationStartTime(renderProgress.animationStartTime().secondsSinceEpoch());
 }
 
-static void updateSliderTrackPartForRenderer(SliderTrackPart& sliderTrackPart, const RenderElement& renderer)
+static void updateSliderTrackPartForRenderer(SliderTrackPart& sliderTrackPart, const RenderSlider& slider)
 {
-    Ref input = downcast<HTMLInputElement>(*renderer.element());
-    ASSERT(input->isRangeControl());
-
     IntSize thumbSize;
-    if (CheckedPtr thumbRenderer = input->sliderThumbElement()->renderer()) {
+    if (CheckedPtr thumbRenderer = slider.thumbRenderer()) {
         const auto& thumbStyle = thumbRenderer->style();
         auto zoom = thumbStyle.usedZoomForLength();
 
@@ -593,33 +583,25 @@ static void updateSliderTrackPartForRenderer(SliderTrackPart& sliderTrackPart, c
     }
 
     IntRect trackBounds;
-    if (CheckedPtr trackRenderer = input->sliderTrackElement()->renderer()) {
+    if (CheckedPtr trackRenderer = slider.trackRenderer()) {
         trackBounds = trackRenderer->absoluteBoundingBoxRectIgnoringTransforms();
 
         // We can ignoring transforms because transform is handled by the graphics context.
-        auto sliderBounds = renderer.absoluteBoundingBoxRectIgnoringTransforms();
+        auto sliderBounds = slider.absoluteBoundingBoxRectIgnoringTransforms();
 
         // Make position relative to the transformed ancestor element.
         trackBounds.moveBy(-sliderBounds.location());
     }
 
-    double minimum = input->minimum();
-    double maximum = input->maximum();
-    double thumbPosition = 0;
-    if (maximum > minimum)
-        thumbPosition = (input->valueAsNumber() - minimum) / (maximum - minimum);
+    auto& values = slider.values();
+    double minimum = values.minimum;
+    double maximum = values.maximum;
+    double thumbPosition = slider.valueRatio();
 
     Vector<double> tickRatios;
     if (maximum > minimum) {
-        if (auto dataList = input->dataList()) {
-            for (Ref optionElement : dataList->suggestions()) {
-                auto optionValue = input->listOptionValueAsDouble(optionElement.get());
-                if (!optionValue)
-                    continue;
-                double tickRatio = (*optionValue - minimum) / (maximum - minimum);
-                tickRatios.append(tickRatio);
-            }
-        }
+        for (auto optionValue : values.dataListValues)
+            tickRatios.append((optionValue - minimum) / (maximum - minimum));
     }
 
     sliderTrackPart.setThumbSize(thumbSize);
@@ -630,11 +612,11 @@ static void updateSliderTrackPartForRenderer(SliderTrackPart& sliderTrackPart, c
 
 static void updateSwitchPartForRenderer(SwitchPart& switchPart, const RenderElement& renderer)
 {
-    Ref input = downcast<HTMLInputElement>(*renderer.element());
-    ASSERT(input->isSwitch());
-
-    switchPart.setIsOn(input->isSwitchVisuallyOn());
-    switchPart.setProgress(input->switchAnimationVisuallyOnProgress());
+    auto* values = renderer.switchValues();
+    if (!values)
+        return;
+    switchPart.setIsOn(values->isVisuallyOn);
+    switchPart.setProgress(values->visuallyOnProgress);
 }
 
 RefPtr<ControlPart> RenderTheme::createControlPart(const RenderElement& renderer) const
@@ -748,7 +730,7 @@ void RenderTheme::updateControlPartForRenderer(ControlPart& part, const RenderEl
     }
 
     if (auto* sliderTrackPart = dynamicDowncast<SliderTrackPart>(part)) {
-        updateSliderTrackPartForRenderer(*sliderTrackPart, renderer);
+        updateSliderTrackPartForRenderer(*sliderTrackPart, downcast<RenderSlider>(renderer));
         return;
     }
 
@@ -862,7 +844,7 @@ ControlStyle RenderTheme::extractControlStyleForRenderer(const RenderElement& re
         style->usedZoom(),
         style->usedAccentColor(renderObject.styleColorOptions(StyleColorOptionsPurpose::Rendering)),
         style->visitedDependentColorApplyingColorFilter(),
-        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), renderer->document().deviceScaleFactor())
+        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), renderer->documentState().deviceScaleFactor)
     };
 }
 
@@ -882,7 +864,7 @@ bool RenderTheme::paint(const RenderBox& box, ControlPart& part, const PaintInfo
 
     updateControlPartForRenderer(part, box);
 
-    float deviceScaleFactor = box.document().deviceScaleFactor();
+    float deviceScaleFactor = box.documentState().deviceScaleFactor;
     auto zoomedRect = snapRectToDevicePixels(rect, deviceScaleFactor);
     auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(box.usedStyle(), LayoutRect(zoomedRect));
     auto controlStyle = extractControlStyleForRenderer(box);
@@ -910,7 +892,7 @@ bool RenderTheme::paint(const RenderBox& box, const PaintInfo& paintInfo, const 
     if (!canPaint(paintInfo, protect(box.settings()), appearance)) [[unlikely]]
         return false;
 
-    float deviceScaleFactor = box.document().deviceScaleFactor();
+    float deviceScaleFactor = box.documentState().deviceScaleFactor;
     FloatRect devicePixelSnappedRect = snapRectToDevicePixels(rect, deviceScaleFactor);
 
     switch (appearance) {
@@ -1029,7 +1011,7 @@ void RenderTheme::paintDecorations(const RenderBox& box, const PaintInfo& paintI
     if (paintInfo.context().paintingDisabled())
         return;
 
-    FloatRect devicePixelSnappedRect = snapRectToDevicePixels(rect, box.document().deviceScaleFactor());
+    FloatRect devicePixelSnappedRect = snapRectToDevicePixels(rect, box.documentState().deviceScaleFactor);
 
     // Call the appropriate paint method based off the appearance value.
     switch (box.style().usedAppearance()) {
@@ -1234,80 +1216,52 @@ bool RenderTheme::isWindowActive(const RenderElement& renderer) const
 
 bool RenderTheme::isChecked(const RenderElement& renderer) const
 {
-    auto* element = dynamicDowncast<HTMLInputElement>(renderer.element());
-    return element && element->matchesCheckedPseudoClass();
+    return renderer.controlStates().contains(RenderElement::ControlState::Checked);
 }
 
 bool RenderTheme::isIndeterminate(const RenderElement& renderer) const
 {
-    // This does not currently support multiple elements and therefore radio buttons are excluded.
-    // FIXME: However, what about <progress>?
-    RefPtr input = dynamicDowncast<HTMLInputElement>(renderer.element());
-    return input && input->isCheckbox() && input->matchesIndeterminatePseudoClass();
+    return renderer.controlStates().contains(RenderElement::ControlState::Indeterminate);
 }
 
 bool RenderTheme::isEnabled(const RenderElement& renderer) const
 {
-    RefPtr element = renderer.element();
-    return element && !element->isDisabledFormControl();
+    return renderer.controlStates().contains(RenderElement::ControlState::Enabled);
 }
 
 bool RenderTheme::isFocused(const RenderElement& renderer) const
 {
-    RefPtr element = renderer.element();
-    if (!element)
-        return false;
-
-    // FIXME: This should be part of RenderTheme::extractControlStyleForRenderer().
-    RefPtr delegate = element;
-    if (RefPtr sliderThumb = dynamicDowncast<SliderThumbElement>(element))
-        delegate = sliderThumb->hostInput();
-
-    Ref document = delegate->document();
-    RefPtr frame = document->frame();
-    return delegate == document->focusedElement() && frame && frame->selection().isFocusedAndActive();
+    return renderer.controlStates().contains(RenderElement::ControlState::Focused);
 }
 
 bool RenderTheme::isPressed(const RenderElement& renderer) const
 {
-    RefPtr element = renderer.element();
-    return element && element->active();
+    return renderer.controlStates().contains(RenderElement::ControlState::Pressed);
 }
 
 bool RenderTheme::isSpinUpButtonPartPressed(const RenderElement& renderer) const
 {
-    if (auto* spinButton = dynamicDowncast<SpinButtonElement>(renderer.element()))
-        return spinButton->active() && spinButton->upDownState() == SpinButtonElement::Up;
-    return false;
+    return renderer.controlStates().containsAll({ RenderElement::ControlState::Pressed, RenderElement::ControlState::SpinUp });
 }
 
 bool RenderTheme::isReadOnlyControl(const RenderElement& renderer) const
 {
-    if (RefPtr element = renderer.element())
-        return is<HTMLFormControlElement>(*element) && !element->matchesReadWritePseudoClass();
-    return false;
+    return renderer.controlStates().contains(RenderElement::ControlState::ReadOnly);
 }
 
 bool RenderTheme::isHovered(const RenderElement& renderer) const
 {
-    if (auto* spinButton = dynamicDowncast<SpinButtonElement>(renderer.element()))
-        return spinButton->hovered() && spinButton->upDownState() != SpinButtonElement::Indeterminate;
-    if (auto* element = renderer.element())
-        return element->hovered();
-    return false;
+    return renderer.controlStates().contains(RenderElement::ControlState::Hovered);
 }
 
 bool RenderTheme::isSpinUpButtonPartHovered(const RenderElement& renderer) const
 {
-    if (auto* spinButton = dynamicDowncast<SpinButtonElement>(renderer.element()))
-        return spinButton->upDownState() == SpinButtonElement::Up;
-    return false;
+    return renderer.controlStates().contains(RenderElement::ControlState::SpinUp);
 }
 
 bool RenderTheme::isPresenting(const RenderElement& renderer) const
 {
-    auto* input = dynamicDowncast<HTMLInputElement>(renderer.element());
-    return input && input->isPresentingAttachedView();
+    return renderer.controlStates().contains(RenderElement::ControlState::Presenting);
 }
 
 bool RenderTheme::isDefault(const RenderElement& renderer) const
@@ -1321,18 +1275,12 @@ bool RenderTheme::isDefault(const RenderElement& renderer) const
 
 bool RenderTheme::hasListButton(const RenderElement& renderer) const
 {
-    RefPtr input = dynamicDowncast<HTMLInputElement>(renderer.generatingElement());
-    return input && input->hasDataList();
+    return renderer.controlStates().contains(RenderElement::ControlState::ListButton);
 }
 
 bool RenderTheme::hasListButtonPressed(const RenderElement& renderer) const
 {
-    RefPtr input = dynamicDowncast<HTMLInputElement>(renderer.generatingElement());
-    if (!input)
-        return false;
-
-    RefPtr dataListButton = input->dataListButtonElement();
-    return dataListButton && dataListButton->active();
+    return renderer.controlStates().contains(RenderElement::ControlState::ListButtonPressed);
 }
 
 std::optional<FontCascadeDescription> RenderTheme::controlFont(StyleAppearance, const FontCascade&, float) const
@@ -1584,16 +1532,12 @@ String RenderTheme::attachmentStyleSheet() const
 
 void RenderTheme::paintSliderTicks(const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect)
 {
-    RefPtr input = dynamicDowncast<HTMLInputElement>(renderer.element());
-    if (!input || !input->isRangeControl())
+    CheckedPtr slider = dynamicDowncast<RenderSlider>(renderer);
+    if (!slider || !slider->values().hasDataList)
         return;
 
-    auto dataList = input->dataList();
-    if (!dataList)
-        return;
-
-    double min = input->minimum();
-    double max = input->maximum();
+    double min = slider->values().minimum;
+    double max = slider->values().maximum;
     CheckedRef style = renderer.style();
     auto appearance = style->usedAppearance();
     // We don't support ticks on alternate sliders like MediaVolumeSliders.
@@ -1602,7 +1546,7 @@ void RenderTheme::paintSliderTicks(const RenderElement& renderer, const PaintInf
     bool isHorizontal = appearance == StyleAppearance::SliderHorizontal;
 
     IntSize thumbSize;
-    if (CheckedPtr thumbRenderer = input->sliderThumbElement()->renderer()) {
+    if (CheckedPtr thumbRenderer = slider->thumbRenderer()) {
         auto& thumbStyle = thumbRenderer->style();
 
         int thumbWidth = 0;
@@ -1625,7 +1569,7 @@ void RenderTheme::paintSliderTicks(const RenderElement& renderer, const PaintInf
     int tickRegionWidth = 0;
     IntRect trackBounds;
     // We can ignoring transforms because transform is handled by the graphics context.
-    if (CheckedPtr trackRenderer = input->sliderTrackElement()->renderer())
+    if (CheckedPtr trackRenderer = slider->trackRenderer())
         trackBounds = trackRenderer->absoluteBoundingBoxRectIgnoringTransforms();
     IntRect sliderBounds = renderer.absoluteBoundingBoxRectIgnoringTransforms();
 
@@ -1649,24 +1593,22 @@ void RenderTheme::paintSliderTicks(const RenderElement& renderer, const PaintInf
     GraphicsContextStateSaver stateSaver(paintInfo.context());
     paintInfo.context().setFillColor(style->visitedDependentColorApplyingColorFilter());
     bool isInlineFlipped = (!isHorizontal && renderer.writingMode().isHorizontal()) || renderer.writingMode().isInlineFlipped();
-    for (Ref optionElement : dataList->suggestions()) {
-        if (auto optionValue = input->listOptionValueAsDouble(optionElement.get())) {
-            double tickFraction = (*optionValue - min) / (max - min);
-            double tickRatio = isInlineFlipped ? 1.0 - tickFraction : tickFraction;
-            double tickPosition = round(tickRegionSideMargin + tickRegionWidth * tickRatio);
-            if (isHorizontal)
-                tickRect.setX(tickPosition);
-            else
-                tickRect.setY(tickPosition);
-            paintInfo.context().fillRect(tickRect);
-        }
+    for (auto optionValue : slider->values().dataListValues) {
+        double tickFraction = (optionValue - min) / (max - min);
+        double tickRatio = isInlineFlipped ? 1.0 - tickFraction : tickFraction;
+        double tickPosition = round(tickRegionSideMargin + tickRegionWidth * tickRatio);
+        if (isHorizontal)
+            tickRect.setX(tickPosition);
+        else
+            tickRect.setY(tickPosition);
+        paintInfo.context().fillRect(tickRect);
     }
 }
 
 void RenderTheme::paintPlatformResizer(const RenderLayerModelObject& renderer, GraphicsContext& context, const LayoutRect& resizerCornerRect)
 {
     RefPtr<NativeImage> resizeCornerImage;
-    auto deviceScaleFactor = renderer.document().deviceScaleFactor();
+    auto deviceScaleFactor = renderer.documentState().deviceScaleFactor;
     if (deviceScaleFactor >= 2) {
         static NeverDestroyed<RefPtr<NativeImage>> resizeCornerImageHiRes = NativeImage::createFromPlatformResource("textAreaResizeCorner@2x"_s);
         resizeCornerImage = resizeCornerImageHiRes.get();

@@ -129,15 +129,17 @@ BidiSessionAgent::BidiSessionAgent(WebAutomationSession& session, BackendDispatc
 
 BidiSessionAgent::~BidiSessionAgent() = default;
 
-void BidiSessionAgent::subscribe(Ref<JSON::Array>&& events, RefPtr<JSON::Array>&& contexts, RefPtr<JSON::Array>&& userContexts, Inspector::CommandCallback<Inspector::Protocol::BidiSession::SubscriptionID>&& callback)
+void BidiSessionAgent::subscribe(Ref<JSON::Array>&& eventsMoveIn, RefPtr<JSON::Array>&& contextsMoveIn, RefPtr<JSON::Array>&& userContexts, Inspector::CommandCallback<Inspector::Protocol::BidiSession::SubscriptionID>&& callback)
 {
+    const Ref events = WTF::move(eventsMoveIn);
+    const RefPtr contexts = WTF::move(contextsMoveIn);
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!events->length(), InvalidParameter, "At least one event name must be provided."_s);
 
-    auto subscriptionID = WTF::createVersion4UUIDString();
+    String subscriptionID = WTF::createVersion4UUIDString();
 
     HashSet<AtomString> atomEventNames;
     for (const auto& event : events.get()) {
-        auto eventName = event->asString();
+        String eventName = event->asString();
 
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(eventName.isEmpty(), InvalidParameter, "Event name must be a valid string."_s);
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!addExpandedEventNames(eventName, atomEventNames), InvalidParameter, "Unknown event or module name."_s);
@@ -151,10 +153,10 @@ void BidiSessionAgent::subscribe(Ref<JSON::Array>&& events, RefPtr<JSON::Array>&
         RefPtr session = m_session;
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 
-        for (const auto& userContextValue : *userContexts) {
-            String userContext;
+        for (Ref userContextValue : *userContexts) {
+            RefPtr<StringImpl> userContext;
             ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!userContextValue->asString(userContext), InvalidParameter, "User context must be a valid string."_s);
-            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session->isValidUserContext(userContext), NoSuchUserContext);
+            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session->isValidUserContext(userContext.get()), NoSuchUserContext);
         }
     }
 
@@ -170,7 +172,7 @@ void BidiSessionAgent::subscribe(Ref<JSON::Array>&& events, RefPtr<JSON::Array>&
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 
         for (const auto& context : *contexts) {
-            auto browsingContext = context->asString();
+            String browsingContext = context->asString();
             ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(browsingContext.isEmpty(), InvalidParameter, "Browsing context must be a valid non-empty string."_s);
 
             auto pageAndFrameHandles = session->extractBrowsingContextHandles(browsingContext);
@@ -194,8 +196,9 @@ void BidiSessionAgent::subscribe(Ref<JSON::Array>&& events, RefPtr<JSON::Array>&
     callback({ subscriptionID });
 }
 
-void BidiSessionAgent::unsubscribeByEventName(RefPtr<JSON::Array>&& events, Inspector::CommandCallback<void>&& callback)
+void BidiSessionAgent::unsubscribeByEventName(RefPtr<JSON::Array>&& eventsMoveIn, Inspector::CommandCallback<void>&& callback)
 {
+    const RefPtr events = WTF::move(eventsMoveIn);
 IGNORE_GCC_WARNINGS_BEGIN("format-overflow")
     LOG_WITH_STREAM(Automation, stream << "BidiSessionAgent::unsubscribeByEventName: events="_s << (events ? events->toJSONString() : "null"_s));
 IGNORE_GCC_WARNINGS_END
@@ -206,7 +209,7 @@ IGNORE_GCC_WARNINGS_END
     HashSet<String> matchedEvents;
     HashSet<AtomString> eventNames;
     for (const auto& event : *events) {
-        auto eventName = event->asString();
+        String eventName = event->asString();
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(eventName.isEmpty(), InvalidParameter, "Event name must be a valid non-empty string."_s);
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!addExpandedEventNames(eventName, eventNames), InvalidParameter, "Unknown event or module name."_s);
     }
@@ -214,7 +217,7 @@ IGNORE_GCC_WARNINGS_END
     // https://w3c.github.io/webdriver-bidi/#command-session-unsubscribe
     // Unsubscribing by event name only removes events from global subscriptions. Subscriptions
     // to specific browsing contexts or user contexts can only be removed by their ID.
-    for (const auto& subscription : m_eventSubscriptions) {
+    for (const auto& subscription : borrow(m_eventSubscriptions)) {
         auto commonEventNames = eventNames.intersectionWith(subscription.value.events);
         if (commonEventNames.isEmpty() || !subscription.value.isGlobal()) {
             subscriptionsToKeep.add(subscription.value.id, subscription.value);
@@ -243,8 +246,9 @@ IGNORE_GCC_WARNINGS_END
     callback({ });
 }
 
-void BidiSessionAgent::unsubscribe(RefPtr<JSON::Array>&& subscriptions, RefPtr<JSON::Array>&& events, Inspector::CommandCallback<void>&& callback)
+void BidiSessionAgent::unsubscribe(RefPtr<JSON::Array>&& subscriptionsMoveIn, RefPtr<JSON::Array>&& events, Inspector::CommandCallback<void>&& callback)
 {
+    const RefPtr subscriptions = WTF::move(subscriptionsMoveIn);
 IGNORE_GCC_WARNINGS_BEGIN("format-overflow")
     LOG_WITH_STREAM(Automation, stream << "BidiSessionAgent::unsubscribe: subscriptions="_s << (subscriptions ? subscriptions->toJSONString() : "null"_s) << ", events="_s << (events ? events->toJSONString() : "null"_s));
 IGNORE_GCC_WARNINGS_END
@@ -258,7 +262,7 @@ IGNORE_GCC_WARNINGS_END
 
     Vector<String> subscriptionIDs;
     for (auto& subscription : *subscriptions) {
-        auto subscriptionID = subscription->asString();
+        String subscriptionID = subscription->asString();
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!subscriptionID, InvalidParameter, "Subscription ID must be a valid string."_s);
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!m_knownSubscriptionIDs.contains(subscriptionID), InvalidParameter, "At least one subscription ID is unknown."_s);
         subscriptionIDs.append(subscriptionID);
@@ -276,7 +280,7 @@ IGNORE_GCC_WARNINGS_END
 void BidiSessionAgent::subscriptionsDidChange()
 {
     m_subscribedEventNames.clear();
-    for (const auto& subscription : m_eventSubscriptions.values())
+    for (const auto& subscription : borrow(m_eventSubscriptions).values())
         m_subscribedEventNames.addAll(subscription.events);
 
     if (RefPtr session = m_session)
@@ -291,7 +295,7 @@ bool BidiSessionAgent::eventIsEnabled(const String& eventName, const HashSet<Str
     if (!m_subscribedEventNames.contains(atomEventName))
         return false;
 
-    for (const auto& subscription : m_eventSubscriptions) {
+    for (const auto& subscription : borrow(m_eventSubscriptions)) {
         if (subscription.value.events.contains(atomEventName) && subscriptionMatchesScope(subscription.value, browsingContexts))
             return true;
     }

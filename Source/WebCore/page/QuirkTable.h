@@ -50,17 +50,11 @@ struct Quirk {
     friend bool operator==(const Quirk&, const Quirk&) = default;
 };
 
-// The contents of QuirkTable.json, parsed at runtime; what quirkTable() and setQuirkTable() hold.
 struct QuirkTable {
     Vector<Quirk> quirks;
 };
 
 enum class QuirkTableParseErrorKind : uint8_t {
-    InvalidDocument,
-    InvalidConstant,
-    InvalidConstantName,
-    UnknownConstant,
-    NamespaceReference,
     InvalidRow,
     InvalidBehavior,
     UnknownField,
@@ -73,6 +67,7 @@ enum class QuirkTableParseErrorKind : uint8_t {
     InvalidEnvironment,
     InvalidAvailableExpression,
     InvalidOSVersion,
+    InvalidWebKitVersion,
     InvalidBehaviors,
     UnknownBehavior,
     DuplicateBehavior,

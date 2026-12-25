@@ -21,7 +21,6 @@
 #include "config.h"
 #include "WebViewTest.h"
 
-#include <WebKitWebViewInternal.h>
 #include <wtf/URL.h>
 #include <wtf/glib/GLibExtras.h>
 
@@ -84,7 +83,7 @@ gboolean WebViewTest::webProcessTerminated(WebKitWebView*, WebKitWebProcessTermi
 
 void WebViewTest::loadURI(const char* uri)
 {
-    m_activeURI = makeUTF8CString(URL { String::fromUTF8(uri) }.string());
+    m_activeURI = makeUTF8CString(URL { String::fromUTF8(uri).releaseImpl() }.string());
     webkit_web_view_load_uri(m_webView.get(), uri);
     g_assert_true(webkit_web_view_is_loading(m_webView.get()));
     ASSERT_CMP_CSTRING(webkit_web_view_get_uri(m_webView.get()), ==, m_activeURI);
@@ -95,7 +94,7 @@ void WebViewTest::loadHtml(const char* html, const char* baseURI, WebKitWebView*
     if (!baseURI)
         m_activeURI = "about:blank"_s;
     else
-        m_activeURI = makeUTF8CString(URL { String::fromUTF8(baseURI) }.string());
+        m_activeURI = makeUTF8CString(URL { String::fromUTF8(baseURI).releaseImpl() }.string());
 
     if (!webView)
         webView = m_webView.get();
@@ -118,7 +117,7 @@ void WebViewTest::loadBytes(GBytes* bytes, const char* mimeType, const char* enc
     if (!baseURI)
         m_activeURI = "about:blank"_s;
     else
-        m_activeURI = makeUTF8CString(URL { String::fromUTF8(baseURI) }.string());
+        m_activeURI = makeUTF8CString(URL { String::fromUTF8(baseURI).releaseImpl() }.string());
     webkit_web_view_load_bytes(m_webView.get(), bytes, mimeType, encoding, baseURI);
     g_assert_true(webkit_web_view_is_loading(m_webView.get()));
     ASSERT_CMP_CSTRING(webkit_web_view_get_uri(m_webView.get()), ==, m_activeURI);
@@ -126,7 +125,7 @@ void WebViewTest::loadBytes(GBytes* bytes, const char* mimeType, const char* enc
 
 void WebViewTest::loadRequest(WebKitURIRequest* request)
 {
-    m_activeURI = makeUTF8CString(URL { String::fromUTF8(webkit_uri_request_get_uri(request)) }.string());
+    m_activeURI = makeUTF8CString(URL { String::fromUTF8(webkit_uri_request_get_uri(request)).releaseImpl() }.string());
     webkit_web_view_load_request(m_webView.get(), request);
     g_assert_true(webkit_web_view_is_loading(m_webView.get()));
     ASSERT_CMP_CSTRING(webkit_web_view_get_uri(m_webView.get()), ==, m_activeURI);
@@ -134,7 +133,7 @@ void WebViewTest::loadRequest(WebKitURIRequest* request)
 
 void WebViewTest::loadAlternateHTML(const char* html, const char* contentURI, const char* baseURI)
 {
-    m_activeURI = makeUTF8CString(URL { String::fromUTF8(contentURI) }.string());
+    m_activeURI = makeUTF8CString(URL { String::fromUTF8(contentURI).releaseImpl() }.string());
     webkit_web_view_load_alternate_html(m_webView.get(), html, contentURI, baseURI);
     g_assert_true(webkit_web_view_is_loading(m_webView.get()));
     ASSERT_CMP_CSTRING(webkit_web_view_get_uri(m_webView.get()), ==, m_activeURI);
@@ -397,11 +396,20 @@ JSCValue* WebViewTest::runAsyncJavaScriptFunctionInWorldAndWaitUntilFinished(con
     return m_javascriptResult.get();
 }
 
-JSCValue* WebViewTest::runJavaScriptWithoutForcedUserGesturesAndWaitUntilFinished(const char* javascript, GError** error)
+JSCValue* WebViewTest::runJavaScriptWithoutUserGestureAndWaitUntilFinished(const char* javascript, GError** error)
 {
     m_javascriptResult = nullptr;
     m_javascriptError = error;
-    webkitWebViewRunJavascriptWithoutForcedUserGestures(m_webView.get(), javascript, nullptr, reinterpret_cast<GAsyncReadyCallback>(runJavaScriptReadyCallback), this);
+    webkit_web_view_evaluate_javascript_without_user_gesture(m_webView.get(), javascript, -1, nullptr, nullptr, nullptr, reinterpret_cast<GAsyncReadyCallback>(runJavaScriptReadyCallback), this);
+    g_main_loop_run(m_mainLoop);
+    return m_javascriptResult.get();
+}
+
+JSCValue* WebViewTest::runAsyncJavaScriptFunctionWithoutUserGestureAndWaitUntilFinished(const char* body, GVariant* arguments, const char* world, GError** error)
+{
+    m_javascriptResult = nullptr;
+    m_javascriptError = error;
+    webkit_web_view_call_async_javascript_function_without_user_gesture(m_webView.get(), body, -1, arguments, world, nullptr, nullptr, reinterpret_cast<GAsyncReadyCallback>(runAsyncJavaScriptFunctionInWorldReadyCallback), this);
     g_main_loop_run(m_mainLoop);
     return m_javascriptResult.get();
 }

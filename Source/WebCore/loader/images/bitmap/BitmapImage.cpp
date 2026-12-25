@@ -92,12 +92,28 @@ void BitmapImage::destroyDecodedData(bool destroyAll)
     invalidateAdapter();
 }
 
-NaturalDimensions BitmapImage::unorientedNaturalDimensions() const
+NaturalDimensions BitmapImage::unorientedNaturalDimensions(const ImageRenditionOptions&) const
 {
     auto size = m_source->size(ImageOrientation::Orientation::None);
     if (size.isEmpty())
         return NaturalDimensions::none();
     return NaturalDimensions::fixed(size);
+}
+
+bool BitmapImage::canUseNativeImageAsIs(ImageOrientation orientation) const
+{
+    // The native image is not rotated or flipped to match the orientation.
+    if (orientation == ImageOrientation::Orientation::FromImage)
+        orientation = this->orientation();
+    if (orientation != ImageOrientation::Orientation::None)
+        return false;
+
+    auto size = m_source->size(ImageOrientation::Orientation::None);
+    auto sourceSize = m_source->sourceSize(ImageOrientation::Orientation::None);
+
+    // The native image can have more or fewer pixels than the natural size, but must have the same aspect ratio. Uses
+    // cross-multiplication to avoid dividing by zero.
+    return static_cast<int64_t>(sourceSize.width()) * size.height() == static_cast<int64_t>(sourceSize.height()) * size.width();
 }
 
 ImageDrawResult BitmapImage::draw(GraphicsContext& context, FloatPoint destination)

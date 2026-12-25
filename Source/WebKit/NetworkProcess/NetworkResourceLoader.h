@@ -209,12 +209,15 @@ public:
     std::optional<WebCore::ResourceError> doCrossOriginOpenerHandlingOfResponse(const WebCore::ResourceResponse&);
     std::optional<WebCore::ResourceError> doCrossOriginEmbedderPolicyHandlingOfNavigationResponse(const WebCore::ResourceResponse&);
     void recordLocalNetworkAccessFrame(NetworkConnectionToWebProcess&, const WebCore::ResourceResponse&);
+    void addPendingClientSettings(NetworkConnectionToWebProcess&, const WebCore::ResourceResponse&);
     void checkLocalNetworkAccess(const WebCore::ResourceRequest&, const URL& currentURL, WebCore::IPAddressSpace connectionAddressSpace, CompletionHandler<void(std::optional<WebCore::ResourceError>)>&&);
     void continueDidReceiveResponseAfterLocalNetworkAccessCheck(PrivateRelayed, ResourceLoadInfo&&, ResponseCompletionHandler&&);
     void continueDidRetrieveCacheEntryAfterLocalNetworkAccessCheck(std::unique_ptr<NetworkCache::Entry>);
     void sendDidReceiveResponseWithPotentialProcessSwap(const WebCore::ResourceResponse&, PrivateRelayed, bool needsContinueDidReceiveResponseMessage);
     bool shouldConsiderProcessSwapForDocumentIsolationPolicy(const WebCore::ResourceResponse&) const;
     void failWhileHandlingResponse(const WebCore::ResourceError&);
+    void setResolvedCNAMEChainIfNeeded(WebCore::ResourceResponse&) const;
+    void removeResolvedCNAMEChainIfNotNeeded(WebCore::ResourceResponse&) const;
 
     NODELETE bool isAppInitiated();
 
@@ -321,6 +324,9 @@ private:
     std::optional<Seconds> validateCacheEntryForMaxAgeCapValidation(const WebCore::ResourceRequest&, const WebCore::ResourceRequest& redirectRequest, const WebCore::ResourceResponse&);
 
     ResourceLoadInfo resourceLoadInfo();
+#if ENABLE(WK_WEB_EXTENSIONS)
+    String directConnectionIPAddressForWebExtensions(const WebCore::ResourceResponse&) const;
+#endif
 
 #if ENABLE(CONTENT_FILTERING)
     void startContentFiltering(WebCore::ResourceRequest&&, CompletionHandler<void(WebCore::ResourceRequest)>&&);
@@ -357,8 +363,10 @@ private:
     bool isLocalFileLoadAllowed(const URL&);
 #endif
 
-#if USE(QUICK_LOOK)
+#if USE(QUICK_LOOK) && ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
     void removeQuickLookTemporaryFilesIfNeeded(const String& folder);
+    void sendDidFinishQuickLookResourceLoadMessage();
+    void writeTemporaryQuickLookData(const WebCore::FragmentedSharedBuffer&);
 #endif
 
     NetworkResourceLoadParameters m_parameters;

@@ -45,8 +45,6 @@
 
 namespace WebKit {
 
-static bool isFullWebBrowserOrRunningTest(const String&);
-
 static bool treatAsNonBrowser(const String& bundleID)
 {
     return bundleID == "inAppBrowserPrivacyTestIdentifier"_s;
@@ -151,7 +149,7 @@ void determineTrackingPreventionState()
 
     Ref queue = WorkQueue::create("com.apple.WebKit.itpCheckQueue"_s);
     itpQueue() = queue.copyRef();
-    queue->dispatch([appWasLinkedOnOrAfter, bundleIdentifier = applicationBundleIdentifier().isolatedCopy()] {
+    queue->dispatch([appWasLinkedOnOrAfter, bundleIdentifier = String { applicationBundleIdentifier() }] {
         currentTrackingPreventionState = determineTrackingPreventionStateInternal(appWasLinkedOnOrAfter, bundleIdentifier) ? TrackingPreventionState::Enabled : TrackingPreventionState::Disabled;
         RunLoop::mainSingleton().dispatch([] {
             itpQueue() = nullptr;
@@ -232,7 +230,7 @@ bool hasProhibitedUsageStrings()
     for (NSString *prohibitedString : prohibitedStrings) {
         if ([infoDictionary objectForKey:prohibitedString]) {
             String message = adoptNS([[NSString alloc] initWithFormat:@"[In-App Browser Privacy] %@ used prohibited usage string %@.", retainPtr([[NSBundle mainBundle] bundleIdentifier]).get(), prohibitedString]).get();
-            SAFE_WTFLOGALWAYS("%s", makeUTF8CString(message));
+            SAFE_WTFLOGALWAYS("%s", message);
             hasProhibitedUsageStrings = true;
             break;
         }
@@ -263,7 +261,7 @@ bool isParentProcessAFullWebBrowser(AuxiliaryProcess& auxiliaryProcess)
         return WTF::hasEntitlement(*auditToken, "com.apple.developer.web-browser"_s);
     }();
 
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
 
     if (isRunningTest(bundleID))
         return true;
@@ -317,13 +315,13 @@ bool isFullWebBrowserOrRunningTest()
     return isFullWebBrowserOrRunningTest(applicationBundleIdentifier());
 }
 
-bool isSystemApplicationOrRunningTest()
+bool isSystemApplication()
 {
     ASSERT(!isInWebKitChildProcess());
 
-    static bool staticIsSystemApplicationOrRunningTest = isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get())
-        || (WTF::CocoaApplication::isAppleApplication() && currentProcessIsPlatformBinary());
-    return staticIsSystemApplicationOrRunningTest;
+    static bool staticIsSystemApplication = !isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get())
+        && WTF::CocoaApplication::isAppleApplication() && currentProcessIsPlatformBinary();
+    return staticIsSystemApplication;
 }
 
 } // namespace WebKit

@@ -40,14 +40,15 @@
 namespace WebKit {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebSocketTask);
 
-Ref<WebSocketTask> WebSocketTask::create(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin)
+Ref<WebSocketTask> WebSocketTask::create(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<WebCore::FrameIdentifier> frameID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin)
 {
-    return adoptRef(*new WebSocketTask(channel, webProxyPageID, request, protocol, clientOrigin));
+    return adoptRef(*new WebSocketTask(channel, webProxyPageID, frameID, request, protocol, clientOrigin));
 }
 
-WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin)
+WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<WebCore::FrameIdentifier> frameID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin)
     : m_channel(channel)
     , m_webProxyPageID(webProxyPageID)
+    , m_frameID(frameID)
     , m_request(request.isolatedCopy())
     , m_protocol(protocol)
     , m_scheduler(WebCore::CurlContext::singleton().streamScheduler())
@@ -115,6 +116,12 @@ NetworkSessionCurl* WebSocketTask::networkSession()
     return static_cast<NetworkSessionCurl*>(protect(m_channel)->session());
 }
 
+bool WebSocketTask::shouldBlockCookies()
+{
+    CheckedPtr storageSession = networkSession() ? networkSession()->networkStorageSession() : nullptr;
+    return storageSession && storageSession->shouldBlockCookies(m_request, m_frameID, m_webProxyPageID, protect(NetworkProcess::singleton())->shouldRelaxThirdPartyCookieBlockingForPage(m_webProxyPageID), WebCore::IsKnownCrossSiteTracker::No);
+}
+
 void WebSocketTask::didOpen(WebCore::CurlStreamID)
 {
     if (m_state != State::Connecting)
@@ -128,10 +135,10 @@ void WebSocketTask::didOpen(WebCore::CurlStreamID)
     m_handshake->setClientHandshakeRequestHeaders(m_request.httpHeaderFields());
 
     String cookieHeaderField;
-    if (m_request.allowCookies()) {
+    if (m_request.allowCookies() && !shouldBlockCookies()) {
         if (CheckedPtr storageSession = networkSession() ? networkSession()->networkStorageSession() : nullptr) {
             auto includeSecureCookies = m_request.url().protocolIs("wss"_s) ? WebCore::IncludeSecureCookies::Yes : WebCore::IncludeSecureCookies::No;
-            cookieHeaderField = storageSession->cookieRequestHeaderFieldValue(m_request.firstPartyForCookies(), WebCore::SameSiteInfo::create(m_request), m_request.url(), std::nullopt, std::nullopt, includeSecureCookies, WebCore::ApplyTrackingPrevention::Yes, WebCore::ShouldRelaxThirdPartyCookieBlocking::No, WebCore::IsKnownCrossSiteTracker::No).first;
+            cookieHeaderField = storageSession->cookieRequestHeaderFieldValue(m_request.firstPartyForCookies(), WebCore::SameSiteInfo::create(m_request), m_request.url(), m_frameID, m_webProxyPageID, includeSecureCookies, WebCore::ApplyTrackingPrevention::Yes, protect(NetworkProcess::singleton())->shouldRelaxThirdPartyCookieBlockingForPage(m_webProxyPageID), WebCore::IsKnownCrossSiteTracker::No).first;
         }
     }
 
@@ -326,7 +333,7 @@ std::expected<bool, String> WebSocketTask::validateOpeningHandshake()
     }
 
     auto serverSetCookie = m_handshake->serverSetCookie();
-    if (!serverSetCookie.isEmpty()) {
+    if (!serverSetCookie.isEmpty() && !shouldBlockCookies()) {
         if (CheckedPtr storageSession = networkSession() ? networkSession()->networkStorageSession() : nullptr)
             storageSession->setCookiesFromHTTPResponse(m_request.firstPartyForCookies(), m_request.url(), serverSetCookie);
     }

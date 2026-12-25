@@ -52,33 +52,16 @@ static std::optional<uint64_t> getFileSizeFromByHandleFileInformationStructure(c
     return fileSize.QuadPart;
 }
 
-static OVERLAPPED overlappedForPosition(std::optional<uint64_t> position)
-{
-    OVERLAPPED overlapped { };
-    if (position) {
-        overlapped.Offset = static_cast<DWORD>(*position);
-        overlapped.OffsetHigh = static_cast<DWORD>(*position >> 32);
-    }
-    return overlapped;
-}
-
 std::optional<uint64_t> FileHandle::read(std::span<uint8_t> data)
 {
     if (!m_handle)
         return { };
 
     DWORD bytesRead;
-    auto overlapped = overlappedForPosition(m_position);
-    bool success = ::ReadFile(*m_handle, data.data(), data.size(), &bytesRead, m_position ? &overlapped : nullptr);
+    bool success = ::ReadFile(*m_handle, data.data(), data.size(), &bytesRead, nullptr);
 
-    if (!success) {
-        // A read at an offset past the end fails rather than reading nothing.
-        if (m_position && ::GetLastError() == ERROR_HANDLE_EOF)
-            return 0;
+    if (!success)
         return { };
-    }
-    if (m_position)
-        *m_position += bytesRead;
     return static_cast<uint64_t>(bytesRead);
 }
 
@@ -88,13 +71,10 @@ std::optional<uint64_t> FileHandle::write(std::span<const uint8_t> data)
         return { };
 
     DWORD bytesWritten;
-    auto overlapped = overlappedForPosition(m_position);
-    bool success = WriteFile(*m_handle, data.data(), data.size(), &bytesWritten, m_position ? &overlapped : nullptr);
+    bool success = WriteFile(*m_handle, data.data(), data.size(), &bytesWritten, nullptr);
 
     if (!success)
         return { };
-    if (m_position)
-        *m_position += bytesWritten;
     return static_cast<uint64_t>(bytesWritten);
 }
 
@@ -119,18 +99,6 @@ std::optional<uint64_t> FileHandle::seek(int64_t offset, FileSeekOrigin origin)
 {
     if (!m_handle)
         return { };
-
-    if (m_position) {
-        std::optional<uint64_t> base = 0;
-        if (origin == FileSeekOrigin::Current)
-            base = *m_position;
-        else if (origin == FileSeekOrigin::End)
-            base = size();
-        if (!base || (offset < 0 && static_cast<uint64_t>(-offset) > *base))
-            return { };
-        m_position = *base + offset;
-        return *m_position;
-    }
 
     DWORD moveMethod = FILE_BEGIN;
 

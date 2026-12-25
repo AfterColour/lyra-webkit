@@ -48,12 +48,14 @@
 
 #if USE(GRAPHICS_LAYER_WC) && USE(SKIA)
 #include "GPUConnectionToWebProcess.h"
+#include "WCSceneContext.h"
 #include "WCTileTextureRegistry.h"
 #include <WebCore/MediaTraceWin.h>
 #include <WebCore/NativeImage.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkSurface.h>
 #include <skia/gpu/ganesh/GrBackendSurface.h>
+#include <skia/gpu/ganesh/GrDirectContext.h>
 #include <skia/gpu/ganesh/SkSurfaceGanesh.h>
 #include <skia/gpu/ganesh/gl/GrGLBackendSurface.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
@@ -95,7 +97,14 @@ void RemoteImageBuffer::getBackendHandle(CompletionHandler<void(std::optional<Im
         completionHandler(std::nullopt);
         return;
     }
-    completionHandler(downcast<ImageBufferBackendHandleSharing>(*sharing).createBackendHandle());
+    auto& handleSharing = downcast<ImageBufferBackendHandleSharing>(*sharing);
+    auto handle = handleSharing.createBackendHandle();
+    if (handle) {
+        // Once a send right leaves the GPU process, external holders may still display the surface
+        // after this buffer is released, so it must not be marked volatile or recycled into a pool.
+        handleSharing.detachFromSurfacePool();
+    }
+    completionHandler(WTF::move(handle));
 }
 
 #if PLATFORM(COCOA)
@@ -265,6 +274,10 @@ void RemoteImageBuffer::publishTileForWCScene()
             GrGLTextureInfo info;
             if (texture.isValid() && GrBackendTextures::GetGLTextureInfo(texture, &info))
                 entry.textureID = info.fID;
+            auto* recordingContext = surface->recordingContext();
+            auto* directContext = recordingContext ? recordingContext->asDirectContext() : nullptr;
+            if (directContext && directContext->oomed())
+                WCSceneContext::didRunOutOfVideoMemory("painting");
         }
     }
     if (!entry.textureID) {

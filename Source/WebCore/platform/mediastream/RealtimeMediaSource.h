@@ -234,7 +234,6 @@ public:
     struct ApplyConstraintsError {
         MediaConstraintType invalidConstraint;
         String message;
-        ApplyConstraintsError isolatedCopy() && { return { invalidConstraint, WTF::move(message).isolatedCopy() }; }
     };
     using ApplyConstraintsHandler = CompletionHandler<void(std::optional<ApplyConstraintsError>&&)>;
     virtual void applyConstraints(const MediaConstraints&, ApplyConstraintsHandler&&);
@@ -521,12 +520,14 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::RealtimeMediaSource::Type> {
-    static String toString(const WebCore::RealtimeMediaSource::Type type)
+    static RefPtr<StringImpl> toString(const WebCore::RealtimeMediaSource::Type type)
     {
-        return convertEnumerationToString(type);
+        return convertEnumerationToString(type).releaseImpl();
     }
 };
 
 }; // namespace WTF
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::RealtimeMediaSource::ApplyConstraintsError> = true;
 
 #endif // ENABLE(MEDIA_STREAM)

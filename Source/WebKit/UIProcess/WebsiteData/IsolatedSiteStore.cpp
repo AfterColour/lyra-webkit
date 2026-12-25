@@ -91,7 +91,7 @@ IsolatedSiteStore::IsolatedSiteStore(const String& databaseDirectoryPath, UserIn
         return;
     }
 
-    sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, path = crossThreadCopy(databaseDirectoryPath)] mutable {
+    sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, path = databaseDirectoryPath] mutable {
         assertIsCurrent(sharedWorkQueueSingleton());
 
         RefPtr protectedThis = weakThis.get();
@@ -133,7 +133,7 @@ void IsolatedSiteStore::didLoadSites(HashMap<WebCore::RegistrableDomain, Entry>&
     RELEASE_ASSERT(isMainRunLoop());
     ASSERT(!m_isReady);
 
-    for (auto& [domain, loadedEntry] : sites) {
+    for (auto& [domain, loadedEntry] : borrow(sites)) {
         auto addResult = m_sites.add(domain, loadedEntry);
         if (addResult.isNewEntry)
             continue;
@@ -210,7 +210,7 @@ void IsolatedSiteStore::importUserInteractions()
         auto now = today();
         {
             SetForScope isImporting(protectedThis->m_isImportingUserInteractions, true);
-            for (auto& [domain, interactionTime] : *domains) {
+            for (auto& [domain, interactionTime] : borrow(*domains)) {
                 if (domain.isEmpty())
                     continue;
                 auto lastUpdated = roundDownToDay(interactionTime);
@@ -267,7 +267,7 @@ void IsolatedSiteStore::saveSite(const WebCore::RegistrableDomain& domain, const
     if (!m_isPersistent)
         return;
 
-    sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, domain = crossThreadCopy(domain), record = IsolatedSitePersistence::SiteRecord { entry.signals.toRaw(), entry.lastUpdated }] {
+    sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, domain, record = IsolatedSitePersistence::SiteRecord { entry.signals.toRaw(), entry.lastUpdated }] {
         assertIsCurrent(sharedWorkQueueSingleton());
 
         RefPtr protectedThis = weakThis.get();
@@ -298,7 +298,7 @@ void IsolatedSiteStore::recordSignals(const WebCore::RegistrableDomain& domain, 
 
 auto IsolatedSiteStore::evictionTier(OptionSet<Signal> signals) -> EvictionTier
 {
-    if (!firstPartySignals.containsAll(signals))
+    if (signals.containsAny(credentialSignals))
         return EvictionTier::CredentialEvidence;
 
     if (signals.contains(Signal::FirstPartyUserGesture))
@@ -354,7 +354,7 @@ void IsolatedSiteStore::evictSitesIfNeeded()
     if (!m_isPersistent)
         return;
 
-    sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, domains = crossThreadCopy(WTF::move(evictedDomains))] {
+    sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, domains = WTF::move(evictedDomains)] {
         assertIsCurrent(sharedWorkQueueSingleton());
 
         if (RefPtr protectedThis = weakThis.get(); protectedThis && protectedThis->m_persistence)
@@ -372,6 +372,7 @@ void IsolatedSiteStore::setMaximumSiteCountForTesting(uint32_t maximumSiteCount)
 
 void IsolatedSiteStore::addSite(const WebCore::Site& site, Signal signal)
 {
+    ASSERT(!site.isEmpty());
     recordSignals(site.domain(), signal, today());
 }
 
@@ -380,7 +381,8 @@ void IsolatedSiteStore::allDomains(CompletionHandler<void(Vector<WebCore::Regist
     ASSERT(isMainRunLoop());
 
     whenLoaded([protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] mutable {
-        completionHandler(copyToVector(protectedThis->m_sites.keys()));
+        auto domains = copyToVector(protectedThis->m_sites.keys());
+        completionHandler(WTF::move(domains));
     });
 }
 
@@ -447,7 +449,7 @@ void IsolatedSiteStore::removeSites(Vector<WebCore::RegistrableDomain>&& domains
         if (!protectedThis->m_isPersistent)
             return completionHandler();
 
-        sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { protectedThis.get() }, domains = crossThreadCopy(WTF::move(domains)), completionHandler = WTF::move(completionHandler)] mutable {
+        sharedWorkQueueSingleton().dispatch([weakThis = ThreadSafeWeakPtr { protectedThis.get() }, domains = WTF::move(domains), completionHandler = WTF::move(completionHandler)] mutable {
             assertIsCurrent(sharedWorkQueueSingleton());
 
             if (RefPtr protectedThis = weakThis.get(); protectedThis && protectedThis->m_persistence)
@@ -463,8 +465,8 @@ OptionSet<IsolatedSiteStore::Signal> IsolatedSiteStore::reasonsFor(const WebCore
     RELEASE_ASSERT(isMainRunLoop());
 
     OptionSet<Signal> signals;
-    if (auto it = m_sites.find(site.domain()); it != m_sites.end())
-        signals = it->value.signals;
+    if (auto entry = m_sites.getOptional(site.domain()))
+        signals = entry->signals;
 
     if (isHighValueFraudTargetDomain(site.domain()))
         signals.add(Signal::HighValueFraudTarget);

@@ -101,22 +101,6 @@
 
 #endif
 
-@protocol WKIntelligenceTextEffectCoordinating;
-
-@protocol WKIntelligenceTextEffectCoordinatorDelegate <NSObject>
-
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator textPreviewsForRange:(NSRange)range completion:(void (^)(UITargetedPreview *))completion;
-#else
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator textPreviewsForRange:(NSRange)range completion:(void (^)(NSArray<_WKTextPreview *> *))completion;
-#endif
-
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator rectsForProofreadingSuggestionsInRange:(NSRange)range completion:(void (^)(NSArray<NSValue *> *))completion;
-
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator updateTextVisibilityForRange:(NSRange)range visible:(BOOL)visible identifier:(NSUUID *)identifier completion:(void (^)(void))completion;
-
-@end
-
 @interface NSString (Extras)
 - (NSString *)_withVisibleReplacementCharacters;
 @end
@@ -165,7 +149,15 @@ using PlatformTextPlaceholder = UITextPlaceholder;
 using PlatformTextPlaceholder = NSTextPlaceholder;
 #endif
 
-#if PLATFORM(MAC)
+#if PLATFORM(MAC) && HAVE(NSWRITINGTOOLSCOORDINATOR)
+#define FORCE_WRITING_TOOLS_AVAILABLE() \
+ClassMethodSwizzler availabilitySwizzler(PAL::getWTWritingToolsViewControllerClassSingleton(), @selector(isAvailable), imp_implementationWithBlock(^{ \
+    return YES; \
+})); \
+ClassMethodSwizzler coordinatorAvailabilitySwizzler(NSWritingToolsCoordinator.class, @selector(isWritingToolsAvailable), imp_implementationWithBlock(^{ \
+    return YES; \
+}));
+#elif PLATFORM(MAC)
 #define FORCE_WRITING_TOOLS_AVAILABLE() \
 ClassMethodSwizzler availabilitySwizzler(PAL::getWTWritingToolsViewControllerClassSingleton(), @selector(isAvailable), imp_implementationWithBlock(^{ \
     return YES; \
@@ -1475,11 +1467,12 @@ TEST(WritingTools, CompositionWithAttemptedEditing)
         RetainPtr attributedText = adoptNS([[NSAttributedString alloc] initWithString:@"NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string."]);
 
         [[webView writingToolsDelegate] compositionSession:session.get() didReceiveText:attributedText.get() replacementRange:NSMakeRange(0, 476) inContext:contexts.firstObject finished:NO];
-        // FIXME: Remove this, and all other delays, once there is testing infrastructure in place to be able to wait for animations to finish.
-        TestWebKitAPI::Util::runFor(1_s);
+
+        NSString *partiallyRewrittenText = @"NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string.\nAn attributed string identifies attributes by name, using an NSDictionary object to store a value under the specified name. You can assign any attribute name/value pair you wish to a range of characters—it is up to your application to interpret custom attributes (see Attributed String Programming Guide). If you are using attributed strings with the Core Text framework, you can also use the attribute keys defined by that framework";
+        [webView waitForContentValue:partiallyRewrittenText];
 
         [webView attemptEditingForTesting];
-        EXPECT_WK_STREQ("NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string.\nAn attributed string identifies attributes by name, using an NSDictionary object to store a value under the specified name. You can assign any attribute name/value pair you wish to a range of characters—it is up to your application to interpret custom attributes (see Attributed String Programming Guide). If you are using attributed strings with the Core Text framework, you can also use the attribute keys defined by that framework", [webView contentsAsStringWithoutNBSP]);
+        EXPECT_WK_STREQ(partiallyRewrittenText, [webView contentsAsStringWithoutNBSP]);
 
         NSString *result = @"NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string.\n\nAn attributed string is a type of string that can contain attributes. Attributes are properties that can be set on a string and can be accessed and manipulated by other code. The attributes can be used to add custom information to a string, such as colors, fonts, or images. The Core Text framework provides a set of attribute keys that can be used to define the attributes that can be used in attributed strings.";
 
@@ -1881,6 +1874,44 @@ TEST(WritingTools, Composition)
     }];
 
     TestWebKitAPI::Util::run(&finished);
+}
+
+static void beginCompositionWithPartialReplacement(WritingToolsWKWebView *webView, WTSession *session, void (^completion)(WTContext *))
+{
+    __block bool done = false;
+    [[webView writingToolsDelegate] willBeginWritingToolsSession:session requestContexts:^(NSArray<WTContext *> *contexts) {
+        EXPECT_EQ(1UL, contexts.count);
+
+        [[webView writingToolsDelegate] didBeginWritingToolsSession:session contexts:contexts];
+
+        RetainPtr partialText = adoptNS([[NSAttributedString alloc] initWithString:@"ZZZZ"]);
+        [[webView writingToolsDelegate] compositionSession:session didReceiveText:partialText.get() replacementRange:NSMakeRange(5, 4) inContext:contexts.firstObject finished:NO];
+
+        [webView waitForContentValue:@"AAAA ZZZZ CCCC"];
+        [webView waitForNextPresentationUpdate];
+
+        completion(contexts.firstObject);
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+}
+
+TEST(WritingTools, TextAnimationIndicatorsReleasedWhenWebProcessTerminates)
+{
+    RetainPtr session = adoptNS([[WTSession alloc] initWithType:WTSessionTypeComposition textViewDelegate:nil]);
+    RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<body id='p' contenteditable><p id='first'>AAAA BBBB CCCC</p></body>"]);
+    [webView focusDocumentBodyAndSelectAll];
+    [webView waitForNextPresentationUpdate];
+
+    beginCompositionWithPartialReplacement(webView.get(), session.get(), ^(WTContext *) { });
+    EXPECT_GT([webView _textAnimationIndicatorCountForTesting], 0U);
+
+    [webView _killWebContentProcessAndResetState];
+
+    TestWebKitAPI::Util::waitForConditionWithLogging([&] {
+        return ![webView _textAnimationIndicatorCountForTesting];
+    }, 2, @"Expected text animation indicators to be released after the web process terminated.");
+    EXPECT_EQ(0U, [webView _textAnimationIndicatorCountForTesting]);
 }
 
 TEST(WritingTools, CompositionWithSelectionStartingAtNonEditableElement)
@@ -2903,6 +2934,8 @@ static bool didInvokeUpdateState = false;
     _writingToolsDelegate = writingToolsDelegate;
     _suggestions = suggestions;
     _expectedRects = expectedRects;
+
+    didInvokeShowDetailsForSuggestionWithUUID = false;
 
     return self;
 }
@@ -4211,6 +4244,42 @@ TEST(WritingTools, ContextMenuItemsEditableEmpty)
     }
 #endif
 }
+
+#if HAVE(NSWRITINGTOOLSCOORDINATOR)
+TEST(WritingTools, ContextMenuItemsHiddenWhenWritingToolsUnavailable)
+{
+    FORCE_WRITING_TOOLS_AVAILABLE()
+    FORCE_ENHANCED_SIRI_UNAVAILABLE()
+
+    ClassMethodSwizzler unavailableSwizzler(NSWritingToolsCoordinator.class, @selector(isWritingToolsAvailable), imp_implementationWithBlock(^{
+        return NO;
+    }));
+
+    RetainPtr delegate = adoptNS([[TestUIDelegate alloc] init]);
+
+    __block RetainPtr<NSMenu> proposedMenu;
+    __block bool gotProposedMenu = false;
+    [delegate setGetContextMenuFromProposedMenu:^(NSMenu *menu, _WKContextMenuElementInfo *, id<NSSecureCoding>, void (^completion)(NSMenu *)) {
+        proposedMenu = menu;
+        completion(nil);
+        gotProposedMenu = true;
+    }];
+
+    RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<body contenteditable><p>AAAA BBBB CCCC</p></body>" writingToolsBehavior:CocoaWritingToolsBehaviorComplete]);
+    [webView setUIDelegate:delegate.get()];
+
+    [webView focusDocumentBodyAndSelectAll];
+
+    [webView rightClickAtPoint:NSMakePoint(10, [webView frame].size.height - 10)];
+    TestWebKitAPI::Util::run(&gotProposedMenu);
+
+    EXPECT_NULL([proposedMenu itemWithIdentifier:_WKMenuItemIdentifierWritingTools]);
+#if ENABLE(TOP_LEVEL_WRITING_TOOLS_CONTEXT_MENU_ITEMS)
+    EXPECT_NULL([proposedMenu itemWithIdentifier:_WKMenuItemIdentifierProofread]);
+    EXPECT_NULL([proposedMenu itemWithIdentifier:_WKMenuItemIdentifierRewrite]);
+#endif
+}
+#endif
 
 TEST(WritingTools, AppMenuNonEditable)
 {

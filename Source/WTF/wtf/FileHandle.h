@@ -76,17 +76,6 @@ public:
         return FileHandle { handle, lockMode };
     }
 
-#if OS(WINDOWS)
-    // For a handle that shares its file pointer with other handles, such as a duplicate:
-    // reads, writes and seeks then keep a position of their own.
-    static FileHandle adoptWithOwnPosition(PlatformFileHandle handle)
-    {
-        FileHandle file { handle, { } };
-        file.m_position = 0;
-        return file;
-    }
-#endif
-
     NODELETE WTF_EXPORT_PRIVATE FileHandle(FileHandle&&);
     WTF_EXPORT_PRIVATE FileHandle& operator=(FileHandle&&);
 
@@ -109,7 +98,7 @@ public:
 
     // Appends the contents of the file found at 'path' to the FileHandle.
     // Returns true if the write was successful, false if it was not.
-    WTF_EXPORT_PRIVATE bool appendFileContents(const String& path);
+    WTF_EXPORT_PRIVATE bool appendFileContents(StringImpl* path);
 
     WTF_EXPORT_PRIVATE std::optional<MappedFileData> map(MappedFileMode);
     WTF_EXPORT_PRIVATE std::optional<MappedFileData> map(MappedFileMode, FileOpenMode);
@@ -123,9 +112,6 @@ private:
     void close();
 
     Markable<PlatformFileHandle, PlatformHandleTraits> m_handle;
-#if OS(WINDOWS)
-    std::optional<uint64_t> m_position;
-#endif
 };
 
 } // namespace WTF::FileSystemImpl

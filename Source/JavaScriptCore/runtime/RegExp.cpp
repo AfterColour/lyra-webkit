@@ -32,6 +32,7 @@
 #include <wtf/Assertions.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
+#include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
 
 namespace JSC {
@@ -152,7 +153,7 @@ void RegExpFunctionalTestCollector::outputEscapedString(StringView s, bool escap
 }
 #endif
 
-RegExp::RegExp(VM& vm, const String& patternString, OptionSet<Yarr::Flags> flags)
+RegExp::RegExp(VM& vm, StringImpl* patternString, OptionSet<Yarr::Flags> flags)
     : JSCell(vm, vm.regExpStructure.get())
     , m_patternString(patternString)
     , m_flags(flags)
@@ -170,30 +171,46 @@ void RegExp::finishCreation(VM& vm)
     }
 
     updateMetadataFromPattern(pattern);
-
-    unsigned offsetVectorSize = offsetVectorBaseForNamedCaptures();
-    if (hasNamedCaptures())
-        offsetVectorSize += m_rareData->m_numDuplicateNamedCaptureGroups;
-    m_ovector = FixedVector<int>(offsetVectorSize);
 }
 
 void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
 {
+    // We don't need to rebuild the metadata because m_patternString and m_flags never
+    // change and all the YarrPatterns that end up here are constructed from them.
+    if (m_hasMetadata) {
+        ASSERT(equal(m_atom.get(), pattern.m_atom.get()));
+        ASSERT(m_specificPattern == pattern.m_specificPattern);
+        ASSERT(m_numSubpatterns == pattern.m_numSubpatterns);
+        ASSERT(!!m_rareData == (!pattern.m_captureGroupNames.isEmpty() || !pattern.m_namedGroupToParenIndices.isEmpty()));
+        ASSERT(!m_rareData || m_rareData->m_captureGroupNames.size() == pattern.m_captureGroupNames.size());
+        ASSERT(!m_rareData || m_rareData->m_numDuplicateNamedCaptureGroups == pattern.m_numDuplicateNamedCaptureGroups);
+        return;
+    }
+
     m_atom = WTF::move(pattern.m_atom);
     m_specificPattern = pattern.m_specificPattern;
-
     m_numSubpatterns = pattern.m_numSubpatterns;
+
     if (!pattern.m_captureGroupNames.isEmpty() || !pattern.m_namedGroupToParenIndices.isEmpty()) {
         auto rareData = makeUnique<RareData>();
         rareData->m_numDuplicateNamedCaptureGroups = pattern.m_numDuplicateNamedCaptureGroups;
-        rareData->m_captureGroupNames = FixedVector<AtomString>::map(pattern.m_captureGroupNames, [](auto& name) {
-            return AtomString { name };
+        rareData->m_captureGroupNames = FixedVector<RefPtr<AtomStringImpl>>::map(pattern.m_captureGroupNames, [](auto& name) {
+            return AtomStringImpl::add(name);
+
         });
         rareData->m_namedGroupToParenIndices.swap(pattern.m_namedGroupToParenIndices);
         // The concurrent GC thread reads m_rareData in visitChildren, so it must observe a fully initialized RareData.
         WTF::storeStoreFence();
         m_rareData = WTF::move(rareData);
     }
+
+    unsigned offsetVectorSize = offsetVectorBaseForNamedCaptures();
+    if (hasNamedCaptures())
+        offsetVectorSize += m_rareData->m_numDuplicateNamedCaptureGroups;
+    if (m_ovector.size() != offsetVectorSize)
+        m_ovector = FixedVector<int>(offsetVectorSize);
+
+    m_hasMetadata = true;
 }
 
 void RegExp::destroy(JSCell* cell)
@@ -247,7 +264,7 @@ Structure* RegExp::ensureGroupsStructure(VM& vm, JSGlobalObject* globalObject)
     PropertyOffset offset = invalidOffset;
     PropertyOffset expectedOffset = 0;
     for (auto& name : m_rareData->m_captureGroupNames) {
-        if (name.isEmpty())
+        if (isEmpty(name))
             continue;
         structure = Structure::addPropertyTransition(vm, structure, Identifier::fromString(vm, name), 0, offset);
         // Callers store via putDirectOffset assuming sequential inline offsets.
@@ -260,14 +277,14 @@ Structure* RegExp::ensureGroupsStructure(VM& vm, JSGlobalObject* globalObject)
     return structure;
 }
 
-RegExp* RegExp::createWithoutCaching(VM& vm, const String& patternString, OptionSet<Yarr::Flags> flags)
+RegExp* RegExp::createWithoutCaching(VM& vm, StringImpl* patternString, OptionSet<Yarr::Flags> flags)
 {
     RegExp* regExp = new (NotNull, allocateCell<RegExp>(vm)) RegExp(vm, patternString, flags);
     regExp->finishCreation(vm);
     return regExp;
 }
 
-RegExp* RegExp::create(VM& vm, const String& patternString, OptionSet<Yarr::Flags> flags)
+RegExp* RegExp::create(VM& vm, StringImpl* patternString, OptionSet<Yarr::Flags> flags)
 {
     return vm.regExpCache()->lookupOrCreate(vm, patternString, flags);
 }
@@ -278,12 +295,27 @@ static std::unique_ptr<Yarr::BytecodePattern> byteCodeCompilePattern(VM* vm, Yar
     return Yarr::byteCompile(pattern, &vm->m_regExpAllocator, errorCode, &vm->m_regExpAllocatorLock);
 }
 
+void RegExp::updateDirectMatchOnly8BitJITCode()
+{
+#if ENABLE(YARR_JIT)
+    if (m_state == JITCode && !hasValidAtom() && m_regExpJITCode && m_regExpJITCode->has8BitCodeMatchOnly()) {
+        m_directMatchOnly8BitJITCode = m_regExpJITCode->matchOnly8BitCode();
+        return;
+    }
+#endif
+    m_directMatchOnly8BitJITCode = nullptr;
+}
+
 void RegExp::byteCodeCompileIfNecessary(VM* vm)
 {
     Locker locker { cellLock() };
 
     if (m_regExpBytecode)
         return;
+
+    auto updateDirectCode = makeScopeExit([&] {
+        updateDirectMatchOnly8BitJITCode();
+    });
 
     Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode);
     if (hasError(m_constructionErrorCode)) {
@@ -302,6 +334,9 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm)
 void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
 {
     Locker locker { cellLock() };
+    auto updateDirectCode = makeScopeExit([&] {
+        updateDirectMatchOnly8BitJITCode();
+    });
     
     Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode);
     if (hasError(m_constructionErrorCode)) {
@@ -385,6 +420,9 @@ bool RegExp::matchConcurrently(
 void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
 {
     Locker locker { cellLock() };
+    auto updateDirectCode = makeScopeExit([&] {
+        updateDirectMatchOnly8BitJITCode();
+    });
 
     Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::MatchOnly);
     if (hasError(m_constructionErrorCode)) {
@@ -466,6 +504,7 @@ void RegExp::deleteCode()
         m_regExpJITCode->clear(locker);
 #endif
     m_regExpBytecode = nullptr;
+    updateDirectMatchOnly8BitJITCode();
 }
 
 #if ENABLE(YARR_JIT)
@@ -509,7 +548,7 @@ void RegExp::matchCompareWithInterpreter(StringView s, int startOffset, int* off
         dataLog("RegExp Discrepency for ", toSourceString(), "\n    string input ");
         unsigned segmentLen = s.length() - static_cast<unsigned>(startOffset);
 
-        SAFE_DATALOGF((segmentLen < 150) ? "\"%s\"\n" : "\"%148s...\"\n", makeUTF8CString(s) + startOffset);
+        SAFE_DATALOGF((segmentLen < 150) ? "\"%s\"\n" : "\"%148s...\"\n", s.substring(startOffset));
 
         if (jitResult != interpreterResult) {
             dataLogF("    JIT result = %d, interpreted result = %d\n", jitResult, interpreterResult);
@@ -552,11 +591,11 @@ void RegExp::printTraceData()
 {
     UTF8CString formattedRegExp = ""_s;
     char rawPatternBuffer[SameLineFormatedRegExpnWidth + 1];
-    String rawPattern;
+    RefPtr<StringImpl> rawPattern;
 
     auto patternCStr = makeUTF8CString(pattern()); // Hold a reference so it doesn't get destroyed.
     auto patternStr = patternCStr.legacyCStringPointer();
-    auto patternLength = pattern().length();
+    auto patternLength = WTF::length(pattern());
 
     auto appendRawPatternBuffer = [&] (size_t& index) {
         if (!index)
@@ -587,10 +626,10 @@ void RegExp::printTraceData()
 
     appendRawPatternBuffer(dstIdx);
 
-    if (rawPattern.length() + Yarr::flagsString(flags()).span().size() + 2 <= SameLineFormatedRegExpnWidth)
+    if (WTF::length(rawPattern) + Yarr::flagsString(flags()).span().size() + 2 <= SameLineFormatedRegExpnWidth)
         formattedRegExp = makeUTF8CString(makeString('/', rawPattern, '/', Yarr::flagsString(flags()).span()));
     else
-        SAFE_DATALOGF("/%s/%s\n", makeUTF8CString(rawPattern), Yarr::flagsString(flags()));
+        SAFE_DATALOGF("/%s/%s\n", rawPattern, Yarr::flagsString(flags()));
 
     constexpr int addrWidth = 12;
 #if ENABLE(YARR_JIT)
@@ -598,19 +637,19 @@ void RegExp::printTraceData()
     constexpr char fallback[] = "fallback  ";
     constexpr char dashes[] = "----    ";
 
-    String jit8BitMatchOnlyAddr;
-    String jit16BitMatchOnlyAddr;
-    String jit8BitMatchAddr;
-    String jit16BitMatchAddr;
+    RefPtr<StringImpl> jit8BitMatchOnlyAddr;
+    RefPtr<StringImpl> jit16BitMatchOnlyAddr;
+    RefPtr<StringImpl> jit8BitMatchAddr;
+    RefPtr<StringImpl> jit16BitMatchAddr;
 
     auto formatAddress = [&] (void* addr) {
         constexpr int jitAddrSignificantWidth = addrWidth - 2;
         uintptr_t addrAsUint = reinterpret_cast<uintptr_t>(addr);
 
-        String formatResult;
+        RefPtr<StringImpl> formatResult;
         for (int digit = jitAddrSignificantWidth; digit; --digit) {
             auto nibble = (addrAsUint >> ((digit - 1) * 4)) & 0xf;
-            if (!formatResult.length()) {
+            if (!WTF::length(formatResult)) {
                 if (!nibble && digit > 8)
                     continue;
 
@@ -643,26 +682,25 @@ void RegExp::printTraceData()
     }
 #else
     constexpr char jitOff[] = "JIT Off";
-    String jit8BitMatchOnlyAddr = makeString(jitOff);
-    String jit16BitMatchOnlyAddr;
-    String jit8BitMatchAddr = makeString(jitOff);
-    String jit16BitMatchAddr;
+    RefPtr<StringImpl> jit8BitMatchOnlyAddr = makeString(jitOff);
+    RefPtr<StringImpl> jit16BitMatchOnlyAddr;
+    RefPtr<StringImpl> jit8BitMatchAddr = makeString(jitOff);
+    RefPtr<StringImpl> jit16BitMatchAddr;
 #endif
     unsigned averageMatchOnlyStringLen = (unsigned)(m_rtMatchOnlyTotalSubjectStringLen / m_rtMatchOnlyCallCount);
     unsigned averageMatchStringLen = (unsigned)(m_rtMatchTotalSubjectStringLen / m_rtMatchCallCount);
 
-    SAFE_DATALOGF("%-*.*s %*.*s %*.*s %10d %10d %10u\n", SameLineFormatedRegExpnWidth, SameLineFormatedRegExpnWidth, formattedRegExp, addrWidth, addrWidth, makeUTF8CString(jit8BitMatchOnlyAddr), addrWidth, addrWidth, makeUTF8CString(jit16BitMatchOnlyAddr), m_rtMatchOnlyCallCount, m_rtMatchOnlyFoundCount, averageMatchOnlyStringLen);
+    SAFE_DATALOGF("%-*.*s %*.*s %*.*s %10d %10d %10u\n", SameLineFormatedRegExpnWidth, SameLineFormatedRegExpnWidth, formattedRegExp, addrWidth, addrWidth, jit8BitMatchOnlyAddr, addrWidth, addrWidth, jit16BitMatchOnlyAddr, m_rtMatchOnlyCallCount, m_rtMatchOnlyFoundCount, averageMatchOnlyStringLen);
     for (unsigned i = 0; i < SameLineFormatedRegExpnWidth; ++i)
         dataLog(" ");
-    SAFE_DATALOGF(" %*.*s %*.*s %10d %10d %10u\n", addrWidth, addrWidth, makeUTF8CString(jit8BitMatchAddr), addrWidth, addrWidth, makeUTF8CString(jit16BitMatchAddr), m_rtMatchCallCount, m_rtMatchFoundCount, averageMatchStringLen);
+    SAFE_DATALOGF(" %*.*s %*.*s %10d %10d %10u\n", addrWidth, addrWidth, jit8BitMatchAddr, addrWidth, addrWidth, jit16BitMatchAddr, m_rtMatchCallCount, m_rtMatchFoundCount, averageMatchStringLen);
 }
 #endif
 
 void RegExp::dumpToStream(const JSCell* cell, PrintStream& out)
 {
-    // This function can be called concurrently. So we must not ref m_pattern.
     auto* regExp = uncheckedDowncast<RegExp>(cell);
-    out.print(toUTF8CString("/", regExp->pattern().impl(), "/", StringView { Yarr::flagsString(regExp->flags()).span() }));
+    out.print(toUTF8CString("/", regExp->pattern(), "/", StringView { Yarr::flagsString(regExp->flags()).span() }));
 }
 
 template <typename CharacterType>
@@ -691,7 +729,7 @@ inline void appendLineTerminatorEscape<char16_t>(StringBuilder& builder, char16_
 }
 
 template <typename CharacterType>
-static inline String escapePattern(const String& pattern, std::span<const CharacterType> characters)
+static inline RefPtr<StringImpl> escapePattern(StringImpl* pattern, std::span<const CharacterType> characters)
 {
     bool previousCharacterWasBackslash = false;
     bool inBrackets = false;
@@ -766,22 +804,22 @@ static inline String escapePattern(const String& pattern, std::span<const Charac
             previousCharacterWasBackslash = ch == '\\';
     }
 
-    return WTF::move(result).toString();
+    return result.releaseStringImpl();
 }
 
-String RegExp::escapedPattern() const
+RefPtr<StringImpl> RegExp::escapedPattern() const
 {
     if (m_sourceIsKnownToBePattern)
         return m_patternString;
-    String source = m_patternString.is8Bit() ? escapePattern(m_patternString, m_patternString.span8()) : escapePattern(m_patternString, m_patternString.span16());
-    if (source.impl() == m_patternString.impl())
+    RefPtr<StringImpl> source = is8Bit(m_patternString) ? escapePattern(m_patternString.get(), span8(m_patternString)) : escapePattern(m_patternString.get(), span16(m_patternString));
+    if (source.get() == m_patternString.get())
         m_sourceIsKnownToBePattern = true;
     return source;
 }
 
-String RegExp::toSourceString() const
+RefPtr<StringImpl> RegExp::toSourceString() const
 {
-    return makeString('/', escapedPattern(), '/', Yarr::flagsString(flags()).span());
+    return makeString('/', escapedPattern(), '/', Yarr::flagsString(flags()).span()).releaseImpl();
 }
 
 } // namespace JSC

@@ -49,6 +49,7 @@
 #include "CSSNamedImageValue.h"
 #include "CSSPaintImageValue.h"
 #include "CSSParserIdioms.h"
+#include "CSSValueTypeSwitch.h"
 #include "DocumentInlines.h"
 #include "DocumentView.h"
 #include "ElementInlines.h"
@@ -135,33 +136,50 @@ bool BuilderState::useSVGZoomRulesForLength() const
 
 RefPtr<Image> BuilderState::createStyleImage(const CSSValue& value) const
 {
-    if (auto* imageValue = dynamicDowncast<CSSImageValue>(value))
-        return imageValue->createStyleImage(*this);
-    if (auto* imageSetValue = dynamicDowncast<CSSImageSetValue>(value))
-        return imageSetValue->createStyleImage(*this);
-    if (auto* imageValue = dynamicDowncast<CSSCursorImageValue>(value))
-        return imageValue->createStyleImage(*this);
-    if (auto* imageValue = dynamicDowncast<CSSNamedImageValue>(value))
-        return imageValue->createStyleImage(*this);
-    if (auto* cssCanvasValue = dynamicDowncast<CSSCanvasValue>(value))
-        return cssCanvasValue->createStyleImage(*this);
-    if (auto* crossfadeValue = dynamicDowncast<CSSCrossfadeValue>(value))
-        return crossfadeValue->createStyleImage(*this);
-    if (auto* filterImageValue = dynamicDowncast<CSSFilterImageValue>(value))
-        return filterImageValue->createStyleImage(*this);
-    if (auto* gradientValue = dynamicDowncast<CSSGradientValue>(value))
-        return gradientValue->createStyleImage(*this);
-    if (auto* meshGradientValue = dynamicDowncast<CSSMeshGradientValue>(value))
-        return meshGradientValue->createStyleImage(*this);
-    if (auto* freeformGradientValue = dynamicDowncast<CSSFreeformGradientValue>(value))
-        return freeformGradientValue->createStyleImage(*this);
-    if (auto* colorImageValue = dynamicDowncast<CSSColorImageValue>(value))
-        return colorImageValue->createStyleImage(*this);
-    if (auto* lightDarkImageValue = dynamicDowncast<CSSLightDarkImageValue>(value))
-        return lightDarkImageValue->createStyleImage(*this);
-    if (auto* paintImageValue = dynamicDowncast<CSSPaintImageValue>(value))
-        return paintImageValue->createStyleImage(*this);
-    return nullptr;
+    return switchOnType(value,
+        [&](const CSSImageValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSImageSetValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSCursorImageValue& value) -> RefPtr<Image> {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSNamedImageValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSCanvasValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSCrossfadeValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSFilterImageValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSGradientValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSMeshGradientValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSFreeformGradientValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSColorImageValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSLightDarkImageValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [&](const CSSPaintImageValue& value) {
+            return value.createStyleImage(*this);
+        },
+        [](const CSSValue&) -> RefPtr<Image> {
+            return nullptr;
+        }
+    );
 }
 
 void BuilderState::registerSubstitutionAttribute(const AtomString& attributeLocalName, const Scope* targetScope)
@@ -190,7 +208,6 @@ void BuilderState::updateFont()
     if (!needsUpdate())
         return;
 
-    updateFontForGenericFamilyChange();
     updateFontForTextSizeAdjust();
     updateFontForZoomChange();
     updateFontForOrientationChange();
@@ -235,36 +252,6 @@ void BuilderState::updateFontForZoomChange()
         return;
 
     setFontDescriptionFontSize(m_style->fontDescription().computedSize());
-}
-
-void BuilderState::updateFontForGenericFamilyChange()
-{
-    const auto& childFont = m_style->fontDescription();
-
-    if (childFont.isAbsoluteSize())
-        return;
-
-    const auto& parentFont = parentStyle().fontDescription();
-    if (childFont.useFixedDefaultSize() == parentFont.useFixedDefaultSize())
-        return;
-
-    // We know the parent is monospace or the child is monospace, and that font
-    // size was unspecified. We want to scale our font size as appropriate.
-    // If the font uses a keyword size, then we refetch from the table rather than
-    // multiplying by our scale factor.
-    float size = [&] {
-        if (auto sizeIdentifier = childFont.keywordSizeAsIdentifier(); sizeIdentifier != CSSValueID::Invalid)
-            return Style::fontSizeForKeyword(sizeIdentifier, childFont.useFixedDefaultSize(), protect(document()));
-
-        auto fixedSize =  document().settings().defaultFixedFontSize();
-        auto defaultSize =  document().settings().defaultFontSize();
-        float fixedScaleFactor = (fixedSize && defaultSize) ? static_cast<float>(fixedSize) / defaultSize : 1;
-        return parentFont.useFixedDefaultSize() ? childFont.computedSize() / fixedScaleFactor : childFont.computedSize() * fixedScaleFactor;
-    }();
-
-    auto newFontDescription = childFont;
-    setFontSize(newFontDescription, size);
-    m_style->setFontDescriptionWithoutUpdate(WTF::move(newFontDescription));
 }
 
 void BuilderState::updateFontForOrientationChange()
@@ -319,16 +306,6 @@ void BuilderState::setCurrentPropertyInvalidAtComputedValueTime()
     m_invalidAtComputedValueTimeProperties.set(std::to_underlying(cssPropertyID()));
 }
 
-void BuilderState::setUsesViewportUnits()
-{
-    m_style->setUsesViewportUnits();
-}
-
-void BuilderState::setIsContainerDependent()
-{
-    m_style->setIsContainerDependent();
-}
-
 double BuilderState::lookupCSSRandomBaseValue(const CSSCalc::RandomCachingKey& key, std::optional<CSS::Keyword::ElementScoped> elementScoped) const
 {
     if (elementScoped)
@@ -339,12 +316,12 @@ double BuilderState::lookupCSSRandomBaseValue(const CSSCalc::RandomCachingKey& k
 
 // MARK: - Tree Counting Functions
 
-NODELETE static void markTreeCountingFunctionUsed(const Element& element, ComputedStyle& style)
+void BuilderState::setUsesTreeCountingFunctions()
 {
-    style.setUsesTreeCountingFunctions();
+    m_usesTreeCountingFunctions = true;
 
-    auto* parent = element.parentElement();
-    if (!parent)
+    auto* parent = element()->parentNode();
+    if (!parent || !parent->isElementOrShadowRoot())
         return;
 
     // FIXME: This should mark through Style::Relations.
@@ -368,7 +345,7 @@ unsigned BuilderState::siblingCount()
     if (isLooselyMatchedTreeScopedReference(m_currentProperty))
         return 0;
 
-    markTreeCountingFunctionUsed(*element(), m_style);
+    setUsesTreeCountingFunctions();
 
     unsigned count = 1;
     for (const auto* sibling = ElementTraversal::previousSibling(*element()); sibling; sibling = ElementTraversal::previousSibling(*sibling))
@@ -387,7 +364,7 @@ unsigned BuilderState::siblingIndex()
     if (isLooselyMatchedTreeScopedReference(m_currentProperty))
         return 0;
 
-    markTreeCountingFunctionUsed(*element(), m_style);
+    setUsesTreeCountingFunctions();
 
     unsigned count = 1;
     for (const auto* sibling = ElementTraversal::previousSibling(*element()); sibling; sibling = ElementTraversal::previousSibling(*sibling))

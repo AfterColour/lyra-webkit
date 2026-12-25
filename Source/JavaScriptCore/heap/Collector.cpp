@@ -197,11 +197,7 @@ Collector& Collector::globalCollector()
 {
     RELEASE_ASSERT(Options::useGlobalGC());
     // Never destroyed, since it outlives every heap.
-    static Collector* collector;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        collector = new Collector;
-    });
+    static Collector* collector = new Collector;
     return *collector;
 }
 
@@ -784,6 +780,7 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
         heap.reconcileCodeBlockOwnDataInParallel();
         heap.reconcileWeakReferencesInParallel();
         heap.destroyRetainedStringsInParallel();
+        heap.sweepArrayBuffersInParallel();
     });
 
     // Stop dispatching helpers first, so that one which returns below is not handed this client again.

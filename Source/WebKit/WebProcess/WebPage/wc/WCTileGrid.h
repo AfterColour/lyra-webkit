@@ -29,6 +29,7 @@
 
 #include <WebCore/IntRect.h>
 #include <WebCore/TextureMapperSparseBackingStore.h>
+#include <wtf/Function.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebKit {
@@ -49,25 +50,38 @@ public:
         bool hasDirtyRect() const;
         WebCore::IntRect& dirtyRect() LIFETIME_BOUND { return m_dirtyRect; }
         const WebCore::IntRect& tileRect() const LIFETIME_BOUND { return m_tileRect; }
+        // The tile at the layer's edge got another size: the compositor starts it over.
+        bool wasResized() const { return m_wasResized; }
+        void resize(const WebCore::IntRect&);
 
     private:
         bool m_willRemove { false };
+        bool m_wasResized { false };
         WebCore::IntRect m_tileRect;
         WebCore::IntRect m_dirtyRect;
     };
 
+    // Forgets all tiles: the compositor has none of them (any more).
+    void reset(const WebCore::IntSize&);
+    // Keeps the tiles the new size does not change, if only the height is different.
     void setSize(const WebCore::IntSize&);
     void addDirtyRect(const WebCore::IntRect&);
     void clearDirtyRects();
-    bool setCoverageRect(const WebCore::IntRect&);
+    // Tiles for `visible` are made at once, those for the rest of `coverage` while `mayPaintAhead()`
+    // returns true, the nearest first.
+    bool setCoverageRect(const WebCore::IntRect& visible, const WebCore::IntRect& coverage, NOESCAPE const Function<bool()>& mayPaintAhead);
+    // Whether all tiles were dropped since the last call.
+    bool takeWasReset() { return std::exchange(m_wasReset, false); }
     auto& tiles() LIFETIME_BOUND { return m_tiles; }
     WebCore::IntSize tilePixelSize() const;
 
 private:
     bool ensureTile(TileIndex);
+    WebCore::IntRect rectForTile(TileIndex) const;
     WebCore::IntRect tileRectFromPixelRect(const WebCore::IntRect&);
     WebCore::IntSize tileSizeFromPixelSize(const WebCore::IntSize&);
     
+    bool m_wasReset { true };
     WebCore::IntSize m_size;
     HashMap<TileIndex, std::unique_ptr<Tile>> m_tiles;
 };

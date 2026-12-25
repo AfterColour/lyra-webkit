@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "WebKitSharedExportMacros.h"
 #include <WebCore/ScriptTrackingPrivacyCategory.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/OptionSet.h>
@@ -34,6 +35,7 @@
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
+class RegistrableDomain;
 class SecurityOrigin;
 }
 
@@ -62,10 +64,11 @@ class ScriptTrackingPrivacyFilter {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ScriptTrackingPrivacyFilter);
     WTF_MAKE_NONCOPYABLE(ScriptTrackingPrivacyFilter);
 public:
-    ScriptTrackingPrivacyFilter(ScriptTrackingPrivacyRules&&);
+    WEBKIT_SHARED_EXPORT ScriptTrackingPrivacyFilter(ScriptTrackingPrivacyRules&&);
 
-    bool matches(const URL&, const WebCore::SecurityOrigin& topOrigin);
-    bool shouldAllowAccess(const URL&, const WebCore::SecurityOrigin& topOrigin, WebCore::ScriptTrackingPrivacyCategory);
+    WEBKIT_SHARED_EXPORT bool matches(const URL&, const WebCore::SecurityOrigin& topOrigin);
+    WEBKIT_SHARED_EXPORT bool matches(const String& host, const WebCore::SecurityOrigin& topOrigin);
+    WEBKIT_SHARED_EXPORT bool shouldAllowAccess(const URL&, const WebCore::SecurityOrigin& topOrigin, WebCore::ScriptTrackingPrivacyCategory);
 
 private:
     struct LookupResult {
@@ -73,6 +76,7 @@ private:
         WebCore::ScriptTrackingPrivacyFlags allowedCategories;
     };
     LookupResult lookup(const URL&, const WebCore::SecurityOrigin& topOrigin);
+    LookupResult lookup(const String& host, const WebCore::RegistrableDomain& scriptTopDomain, const WebCore::SecurityOrigin& topOrigin);
 
     HostToAllowedCategoriesMap m_thirdPartyHosts;
     HostToAllowedCategoriesMap m_thirdPartyTopDomains;

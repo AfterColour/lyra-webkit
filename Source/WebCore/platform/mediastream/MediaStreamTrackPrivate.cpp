@@ -27,6 +27,7 @@
 
 #include "config.h"
 #include "MediaStreamTrackPrivate.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(MEDIA_STREAM)
 
@@ -187,14 +188,14 @@ private:
 
     void sourceSettingsChanged() final
     {
-        sendToMediaStreamTrackPrivate([settings = crossThreadCopy(m_source->settings()), capabilities = crossThreadCopy(m_source->capabilities()), settingsCapabilitiesUpdateCount = m_source->settingsCapabilitiesUpdateCount()] (auto& privateTrack) mutable {
+        sendToMediaStreamTrackPrivate([settings = m_source->settings(), capabilities = m_source->capabilities(), settingsCapabilitiesUpdateCount = m_source->settingsCapabilitiesUpdateCount()](auto& privateTrack) mutable {
             privateTrack.sourceSettingsChanged(WTF::move(settings), WTF::move(capabilities), settingsCapabilitiesUpdateCount);
         });
     }
 
     void sourceConfigurationChanged() final
     {
-        sendToMediaStreamTrackPrivate([name = crossThreadCopy(m_source->name()), settings = crossThreadCopy(m_source->settings()), capabilities = crossThreadCopy(m_source->capabilities()), settingsCapabilitiesUpdateCount = m_source->settingsCapabilitiesUpdateCount()] (auto& privateTrack) mutable {
+        sendToMediaStreamTrackPrivate([name = m_source->name(), settings = m_source->settings(), capabilities = m_source->capabilities(), settingsCapabilitiesUpdateCount = m_source->settingsCapabilitiesUpdateCount()](auto& privateTrack) mutable {
             privateTrack.sourceConfigurationChanged(WTF::move(name), WTF::move(settings), WTF::move(capabilities), settingsCapabilitiesUpdateCount);
         });
     }
@@ -273,19 +274,19 @@ void MediaStreamTrackPrivateSourceObserver::setMuted(bool muted)
 void MediaStreamTrackPrivateSourceObserver::close()
 {
     auto callbacks = std::exchange(m_applyConstraintsCallbacks, { });
-    for (auto& callback : callbacks.values())
+    for (auto& callback : borrow(callbacks).values())
         callback(RealtimeMediaSource::ApplyConstraintsError { MediaConstraintType::Unknown, "applyConstraint cancelled"_s }, { }, { });
 }
 
 void MediaStreamTrackPrivateSourceObserver::applyConstraints(const MediaConstraints& constraints, ApplyConstraintsHandler&& completionHandler)
 {
     m_applyConstraintsCallbacks.add(++m_applyConstraintsCallbacksIdentifier, WTF::move(completionHandler));
-    ensureOnMainThread([this, protectedThis = Ref { *this }, constraints = crossThreadCopy(constraints), identifier = m_applyConstraintsCallbacksIdentifier] () mutable {
+    ensureOnMainThread([this, protectedThis = Ref { *this }, constraints, identifier = m_applyConstraintsCallbacksIdentifier] mutable {
         m_sourceProxy->applyConstraints(constraints, [weakObserver = WeakPtr { *m_sourceProxy }, protectedThis = WTF::move(protectedThis), identifier] (auto&& result) mutable {
             CheckedPtr observer = weakObserver;
             if (!observer)
                 return;
-            observer->postTask([protectedThis = WTF::move(protectedThis), result = crossThreadCopy(WTF::move(result)), settings = crossThreadCopy(observer->settings()), capabilities = crossThreadCopy(observer->capabilities()), identifier] mutable {
+            observer->postTask([protectedThis = WTF::move(protectedThis), result = WTF::move(result), settings = observer->settings(), capabilities = observer->capabilities(), identifier] mutable {
                 if (auto callback = protectedThis->m_applyConstraintsCallbacks.take(identifier))
                     callback(WTF::move(result), WTF::move(settings), WTF::move(capabilities));
             });
@@ -657,7 +658,7 @@ void MediaStreamTrackPrivate::updateReadyState()
 
 UniqueRef<MediaStreamTrackDataHolder> MediaStreamTrackPrivate::toDataHolder(ShouldClone shouldClone)
 {
-    return makeUniqueRef<MediaStreamTrackDataHolder>(m_data.isolatedCopy(shouldClone), shouldClone == ShouldClone::Yes ? m_sourceObserver->source().clone() : Ref { m_sourceObserver->source() });
+    return makeUniqueRef<MediaStreamTrackDataHolder>(m_data.clone(shouldClone), shouldClone == ShouldClone::Yes ? m_sourceObserver->source().clone() : Ref { m_sourceObserver->source() });
 }
 
 #if !RELEASE_LOG_DISABLED

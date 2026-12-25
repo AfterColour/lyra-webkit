@@ -26,7 +26,7 @@
 #include "config.h"
 #include "FontGenericFamilies.h"
 
-#include <wtf/CrossThreadCopier.h>
+#include <wtf/Borrow.h>
 #include <wtf/Language.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -50,14 +50,15 @@ static bool setGenericFontFamilyForScript(ScriptFontFamilyMap& fontMap, const St
 
 static const String& genericFontFamilyForScript(const ScriptFontFamilyMap& fontMap, UScriptCode script)
 {
-    ScriptFontFamilyMap::const_iterator it = fontMap.find(static_cast<int>(script));
-    if (it != fontMap.end())
+    Borrow borrowedFontMap { fontMap };
+    ScriptFontFamilyMap::const_iterator it = borrowedFontMap->find(static_cast<int>(script));
+    if (it != borrowedFontMap->end())
         return it->value;
     // Content using USCRIPT_HAN doesn't tell us if we should be using Simplified Chinese or Traditional Chinese. In the
     // absence of all other signals, we consult with the user's system preferences.
     if (script == USCRIPT_HAN) {
-        it = fontMap.find(static_cast<int>(userPrefersSimplifiedChinese() ? USCRIPT_SIMPLIFIED_HAN : USCRIPT_TRADITIONAL_HAN));
-        if (it != fontMap.end())
+        it = borrowedFontMap->find(static_cast<int>(userPrefersSimplifiedChinese() ? USCRIPT_SIMPLIFIED_HAN : USCRIPT_TRADITIONAL_HAN));
+        if (it != borrowedFontMap->end())
             return it->value;
     }
     if (script != USCRIPT_COMMON)
@@ -68,37 +69,6 @@ static const String& genericFontFamilyForScript(const ScriptFontFamilyMap& fontM
 FontGenericFamilies::FontGenericFamilies()
     : m_families(Families::create())
 {
-}
-
-FontGenericFamilies FontGenericFamilies::isolatedCopy() const &
-{
-    FontGenericFamilies copy;
-    Ref copyFamilies = copy.m_families.access();
-    copyFamilies->standardFontFamilyMap = crossThreadCopy(m_families->standardFontFamilyMap);
-    copyFamilies->serifFontFamilyMap = crossThreadCopy(m_families->serifFontFamilyMap);
-    copyFamilies->fixedFontFamilyMap = crossThreadCopy(m_families->fixedFontFamilyMap);
-    copyFamilies->sansSerifFontFamilyMap = crossThreadCopy(m_families->sansSerifFontFamilyMap);
-    copyFamilies->cursiveFontFamilyMap = crossThreadCopy(m_families->cursiveFontFamilyMap);
-    copyFamilies->fantasyFontFamilyMap = crossThreadCopy(m_families->fantasyFontFamilyMap);
-    copyFamilies->pictographFontFamilyMap = crossThreadCopy(m_families->pictographFontFamilyMap);
-    copyFamilies->mathFontFamilyMap = crossThreadCopy(m_families->mathFontFamilyMap);
-    return copy;
-}
-
-FontGenericFamilies FontGenericFamilies::isolatedCopy() &&
-{
-    Ref families = m_families.access();
-    FontGenericFamilies copy;
-    Ref copyFamilies = copy.m_families.access();
-    copyFamilies->standardFontFamilyMap = crossThreadCopy(WTF::move(families->standardFontFamilyMap));
-    copyFamilies->serifFontFamilyMap = crossThreadCopy(WTF::move(families->serifFontFamilyMap));
-    copyFamilies->fixedFontFamilyMap = crossThreadCopy(WTF::move(families->fixedFontFamilyMap));
-    copyFamilies->sansSerifFontFamilyMap = crossThreadCopy(WTF::move(families->sansSerifFontFamilyMap));
-    copyFamilies->cursiveFontFamilyMap = crossThreadCopy(WTF::move(families->cursiveFontFamilyMap));
-    copyFamilies->fantasyFontFamilyMap = crossThreadCopy(WTF::move(families->fantasyFontFamilyMap));
-    copyFamilies->pictographFontFamilyMap = crossThreadCopy(WTF::move(families->pictographFontFamilyMap));
-    copyFamilies->mathFontFamilyMap = crossThreadCopy(WTF::move(families->mathFontFamilyMap));
-    return copy;
 }
 
 const String& FontGenericFamilies::standardFontFamily(UScriptCode script) const

@@ -26,6 +26,7 @@
 #include "JSCInlines.h"
 #include "NumberPrototype.h"
 #include "ParseInt.h"
+#include "RegExpCache.h"
 #include "RegExpConstructorInlines.h"
 #include "RegExpGlobalDataInlines.h"
 #include "RegExpPrototype.h"
@@ -176,7 +177,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpConstructorEscape, (JSGlobalObject* globalObject,
         throwOutOfMemoryError(globalObject, scope);
         return { };
     }
-    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, WTF::move(builder).toString())));
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, WTF::move(builder).toString().releaseImpl())));
 }
 
 JSC_DEFINE_CUSTOM_GETTER(regExpConstructorDollar, (JSGlobalObject* globalObject, EncodedJSValue thisValue, PropertyName propertyName))
@@ -310,12 +311,11 @@ inline OptionSet<Yarr::Flags> toFlags(JSGlobalObject* globalObject, JSValue flag
     return result.value();
 }
 
-RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, const String& pattern, OptionSet<Yarr::Flags> flags)
+static inline RegExpObject* createRegExpObject(JSGlobalObject* globalObject, JSValue newTarget, RegExp* regExp)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    RegExp* regExp = RegExp::create(vm, pattern, flags);
     if (!regExp->isValid()) [[unlikely]] {
         throwException(globalObject, scope, regExp->errorToThrow(globalObject));
         return nullptr;
@@ -326,17 +326,64 @@ RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, cons
     return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget));
 }
 
+RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, StringImpl* pattern, OptionSet<Yarr::Flags> flags)
+{
+    VM& vm = globalObject->vm();
+    RegExp* regExp = RegExp::create(vm, pattern, flags);
+    return createRegExpObject(globalObject, newTarget, regExp);
+}
+
+template<typename CharacterType>
+static NEVER_INLINE RegExp* lookUpRegExpForRopeOnStack(VM& vm, JSString* rope, OptionSet<Yarr::Flags> flags)
+{
+    std::array<CharacterType, JSString::maxLengthForOnStackResolve> buffer;
+    auto characters = std::span { buffer }.first(rope->length());
+    rope->resolveToBuffer(characters);
+    return vm.regExpCache()->lookup(StringView { std::span<const CharacterType> { characters } }, flags);
+}
+
 RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, JSValue patternArg, JSValue flagsArg)
 {
-    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
 
-    String pattern = patternArg.isUndefined() ? emptyString() : patternArg.toWTFString(globalObject);
+    // A pattern built by concatenation or slicing is usually garbage right after this, so look up a cached RegExp
+    // from the rope's characters without flattening it. Converting a string pattern has no side effects, so
+    // converting the flags first is not observable.
+    if (patternArg.isString()) {
+        JSString* patternString = asString(patternArg);
+        if (patternString->isRope() && (patternString->isSubstring() || patternString->length() <= JSString::maxLengthForOnStackResolve)) {
+            auto flags = toFlags(globalObject, flagsArg);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            // Converting the flags can run code that resolves the pattern.
+            if (patternString->isRope()) {
+                auto* rope = uncheckedDowncast<JSRopeString>(patternString);
+                RegExp* regExp = nullptr;
+                if (rope->isSubstring())
+                    regExp = vm.regExpCache()->lookup(rope->tryGetView(), flags);
+                else if (rope->is8Bit())
+                    regExp = lookUpRegExpForRopeOnStack<Latin1Character>(vm, rope, flags);
+                else
+                    regExp = lookUpRegExpForRopeOnStack<char16_t>(vm, rope, flags);
+                if (regExp) {
+                    // Share the cached pattern, so a pattern string that is used again is not copied again.
+                    rope->convertToNonRope(regExp->pattern());
+                    RELEASE_AND_RETURN(scope, createRegExpObject(globalObject, newTarget, regExp));
+                }
+            }
+            RefPtr<StringImpl> pattern = patternArg.toWTFString(globalObject);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            RELEASE_AND_RETURN(scope, regExpCreate(globalObject, newTarget, pattern.get(), flags));
+        }
+    }
+
+    RefPtr<StringImpl> pattern = patternArg.isUndefined() ? RefPtr { StringImpl::empty() } : patternArg.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     auto flags = toFlags(globalObject, flagsArg);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    RELEASE_AND_RETURN(scope, regExpCreate(globalObject, newTarget, pattern, flags));
+    RELEASE_AND_RETURN(scope, regExpCreate(globalObject, newTarget, pattern.get(), flags));
 }
 
 JSObject* constructRegExp(JSGlobalObject* globalObject, const ArgList& args,  JSObject* callee, JSValue newTarget)
@@ -368,7 +415,7 @@ JSObject* constructRegExp(JSGlobalObject* globalObject, const ArgList& args,  JS
             auto flags = toFlags(globalObject, flagsArg);
             RETURN_IF_EXCEPTION(scope, nullptr);
 
-            regExp = RegExp::create(vm, regExp->pattern(), flags);
+            regExp = RegExp::create(vm, protect(regExp->pattern()), flags);
             if (!regExp->isValid()) [[unlikely]] {
                 throwException(globalObject, scope, regExp->errorToThrow(globalObject));
                 return nullptr;

@@ -248,7 +248,7 @@ void ComputePassEncoder::executePreDispatchCommands(const Buffer* indirectBuffer
         m_isDeferringEncoding = true;
         m_deferredState = makeUnique<DeferredState>();
         for (auto& kvp : m_bindGroups)
-            m_deferredState->appendBindGroupResources(kvp.value);
+            m_deferredState->appendBindGroupResources(protect(kvp.value));
     }
 
     if (m_isDeferringEncoding) {
@@ -288,6 +288,8 @@ void ComputePassEncoder::executePreDispatchCommands(const Buffer* indirectBuffer
             }
             group->validatedSuccessfully(bindGroupIndex, pipelineIdentifier, m_maxDynamicOffsetAtIndex[bindGroupIndex]);
         }
+        if (bindGroupIndex >= pipelineLayoutCount)
+            continue;
         if (m_isDeferringEncoding) {
             if (!m_parentEncoder->submitWillBeInvalid())
                 m_deferredState->commands.append(DeferredState::SetBuffer { group->computeArgumentBuffer(), group->computeArgumentBufferOffset(), bindGroupIndex });
@@ -308,8 +310,9 @@ void ComputePassEncoder::executePreDispatchCommands(const Buffer* indirectBuffer
 
             Ref bindGroupLayout = pipelineLayout->bindGroupLayout(bindGroupIndex);
             for (auto* bindGroupResources : borrow(kvp.value)) {
+                Borrow resourceUsages { bindGroupResources->resourceUsages };
                 for (size_t i = 0, sz = bindGroupResources->mtlResources.size(); i < sz; ++i) {
-                    auto& usageData = bindGroupResources->resourceUsages[i];
+                    auto& usageData = resourceUsages[i];
                     constexpr ShaderStage shaderStages[] = { ShaderStage::Compute, ShaderStage::Vertex, ShaderStage::Fragment, ShaderStage::Undefined };
                     std::optional<BindGroupLayout::StageMapValue> bindingAccess;
                     for (auto shaderStage : shaderStages) {
@@ -385,7 +388,7 @@ void ComputePassEncoder::flushDeferredStateToMetalEncoder()
     if (!deferredState)
         return;
 
-    for (auto& command : deferredState->commands) {
+    for (auto& command : borrow(deferredState->commands)) {
         bool failed = false;
         WTF::switchOn(command,
             [&](DeferredState::UseResources& cmd) {
@@ -467,6 +470,8 @@ id<MTLBuffer> ComputePassEncoder::runPredispatchIndirectCallValidation(const Buf
     [computeCommandEncoder() setBuffer:dispatchCallBuffer offset:0 atIndex:1];
     [computeCommandEncoder() setBytes:&maxLinearWorkgroups length:sizeof(maxLinearWorkgroups) atIndex:2];
     [computeCommandEncoder() dispatchThreads:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(3, 1, 1)];
+    m_priorComputeDynamicOffsets.shrink(0);
+    m_immediatesDirty = true;
     return dispatchCallBuffer;
 }
 
@@ -551,7 +556,7 @@ void ComputePassEncoder::endPass()
         auto deferredState = std::exchange(m_deferredState, nullptr);
         m_isDeferringEncoding = false;
         parentEncoder->addDeferredPassReplay([deferredState = WTF::move(deferredState), encoderLabel = WTF::move(encoderLabel)](id<MTLCommandBuffer> deferredCommandBuffer) mutable {
-            for (auto& command : deferredState->commands) {
+            for (auto& command : borrow(deferredState->commands)) {
                 if (auto* setPipeline = std::get_if<DeferredState::SetPipeline>(&command)) {
                     if (!setPipeline->readyPSO && setPipeline->pending) {
                         setPipeline->readyPSO = setPipeline->pending->wait();
@@ -569,7 +574,7 @@ void ComputePassEncoder::endPass()
             if (encoderLabel)
                 enc.label = encoderLabel.get();
 
-            for (auto& command : deferredState->commands) {
+            for (auto& command : borrow(deferredState->commands)) {
                 WTF::switchOn(command,
                     [&](DeferredState::UseResources& cmd) {
                         if (cmd.rawResources.size())
@@ -781,8 +786,9 @@ void ComputePassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* grou
         ASSERT(resource.mtlResources.size() == resource.resourceUsages.size());
         resourceList.append(&resource);
         ASSERT(resource.mtlResources.size() == resource.resourceUsages.size());
+        Borrow resourceUsages { resource.resourceUsages };
         for (size_t i = 0, sz = resource.mtlResources.size(); i < sz; ++i) {
-            auto& resourceUsage = resource.resourceUsages[i];
+            auto& resourceUsage = resourceUsages[i];
             m_parentEncoder->addResidentResource(resource.mtlResources[i]);
             setCommandEncoder(resourceUsage.resource, m_parentEncoder);
         }

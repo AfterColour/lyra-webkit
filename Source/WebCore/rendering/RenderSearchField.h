@@ -35,6 +35,14 @@ public:
     RenderSearchField(HTMLInputElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSearchField();
 
+    RenderBox* resultsButtonRenderer() const;
+    RenderBox* cancelButtonRenderer() const;
+    void setResultsButtonRenderer(RenderBox&);
+    void setCancelButtonRenderer(RenderBox&);
+
+    bool hasResultsDropdown() const { return m_hasResultsDropdown; }
+    void setHasResultsDropdown(bool);
+
 #if PLATFORM(WIN)
     int clientInsetRight() const;
     int clientInsetLeft() const;
@@ -44,6 +52,11 @@ public:
 
 private:
     LayoutUnit computeControlLogicalHeight(LayoutUnit lineHeight, LayoutUnit nonContentHeight) const override;
+    LayoutUnit decorationWidth(LayoutUnit inputWidth) const override;
+
+    SingleThreadWeakPtr<RenderBox> m_resultsButtonRenderer;
+    SingleThreadWeakPtr<RenderBox> m_cancelButtonRenderer;
+    bool m_hasResultsDropdown { false };
 };
 
 } // namespace WebCore

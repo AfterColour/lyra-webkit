@@ -160,12 +160,12 @@ public:
     }
 
 
-    NODELETE const Fields& fields() const
+    NODELETE const Fields& fields() const LIFETIME_BOUND
     {
         return m_fields;
     }
 
-    NODELETE Fields& fields()
+    NODELETE Fields& fields() LIFETIME_BOUND
     {
         return m_fields;
     }
@@ -258,12 +258,12 @@ public:
         return *this;
     }
 
-    NODELETE const RegisteredStructureSet& structures() const
+    NODELETE const RegisteredStructureSet& structures() const LIFETIME_BOUND
     {
         return m_structures;
     }
 
-    NODELETE const RegisteredStructureSet& structuresForMaterialization() const
+    NODELETE const RegisteredStructureSet& structuresForMaterialization() const LIFETIME_BOUND
     {
         return m_structuresForMaterialization;
     }
@@ -668,7 +668,7 @@ public:
             && m_pointers == other.m_pointers;
     }
 
-    NODELETE const HashMap<Node*, Allocation>& allocations() const
+    NODELETE const HashMap<Node*, Allocation>& allocations() const LIFETIME_BOUND
     {
         return m_allocations;
     }
@@ -3112,8 +3112,10 @@ escapeChildren:
                     if (node->phi()->hasJSResult()) {
                         Node* result = nullptr;
                         if (edge->hasDoubleResult()) {
+                            bool boxesIntegralDoubleAsInt32 = edge->nodeOperationBoxesIntegralResultAsInt32();
+                            SpeculatedType prediction = boxesIntegralDoubleAsInt32 ? (SpecInt32Only | SpecBytecodeDouble) : SpecBytecodeDouble;
                             // We'd like to use DoubleRepRealUse but we'll insert a bottom value for every local. Since the value could be conditionally set we default to the hole value so storing it becomes non-observable.
-                            result = m_insertionSet.insertNode(indexInBlock, SpecBytecodeDouble, ValueRep, node->origin, Edge(edge.node(), DoubleRepUse));
+                            result = m_insertionSet.insertNode(indexInBlock, prediction, ValueRep, node->origin, OpInfo(boxesIntegralDoubleAsInt32), Edge(edge.node(), DoubleRepUse));
                         } else if (edge->hasInt52Result())
                             result = m_insertionSet.insertNode(indexInBlock, SpecInt32Only | SpecAnyIntAsDouble, ValueRep, node->origin, Edge(edge.node(), Int52RepUse));
 

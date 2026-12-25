@@ -28,10 +28,12 @@
 #include "NetworkSessionCurl.h"
 #include "WebSocketTask.h"
 #include <WebCore/CurlStream.h>
+#include <WebCore/FrameIdentifier.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ThreadableWebSocketChannel.h>
 #include <WebCore/WebSocketDeflateFramer.h>
 #include <WebCore/WebSocketFrame.h>
+#include <wtf/Markable.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/ThreadSafeWeakPtr.h>
 
@@ -55,7 +57,7 @@ struct SessionSet;
 class WebSocketTask : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<WebSocketTask>, public WebCore::CurlStream::Client {
     WTF_MAKE_TZONE_ALLOCATED(WebSocketTask);
 public:
-    static Ref<WebSocketTask> create(NetworkSocketChannel&, WebPageProxyIdentifier, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&);
+    static Ref<WebSocketTask> create(NetworkSocketChannel&, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&);
     virtual ~WebSocketTask();
 
     void sendString(std::span<const uint8_t>, CompletionHandler<void()>&&);
@@ -73,7 +75,7 @@ public:
     const WebCore::SecurityOriginData& topOrigin() const LIFETIME_BOUND { return m_topOrigin; }
 
 private:
-    WebSocketTask(NetworkSocketChannel&, WebPageProxyIdentifier, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&);
+    WebSocketTask(NetworkSocketChannel&, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&);
 
     enum class State : uint8_t {
         Connecting,
@@ -97,6 +99,8 @@ private:
     std::optional<String> receiveFrames(NOESCAPE const Function<void(WebCore::WebSocketFrame::OpCode, std::span<const uint8_t>)>&);
     std::optional<String> validateFrame(const WebCore::WebSocketFrame&);
 
+    bool shouldBlockCookies();
+
     bool sendFrame(WebCore::WebSocketFrame::OpCode, std::span<const uint8_t> data);
     void sendClosingHandshakeIfNeeded(int32_t, const String& reason);
 
@@ -108,6 +112,7 @@ private:
 
     WeakPtr<NetworkSocketChannel> m_channel;
     WebPageProxyIdentifier m_webProxyPageID;
+    Markable<WebCore::FrameIdentifier> m_frameID;
     WebCore::ResourceRequest m_request;
     String m_protocol;
     WebCore::SecurityOriginData m_topOrigin;

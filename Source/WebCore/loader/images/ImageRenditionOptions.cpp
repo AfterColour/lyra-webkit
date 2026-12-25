@@ -27,12 +27,16 @@
 #include "ImageRenditionOptions.h"
 
 #include "CSSPropertyParserConsumer+LinkParameters.h"
+#include "Document.h"
 #include "DocumentPage.h"
+#include "Page.h"
+#include "StyleComputedStyle.h"
 
 namespace WebCore {
 
-ImageRenditionOptions ImageRenditionOptions::forDocument(const Document& document, ImageRenditionOptions options)
+static ImageRenditionOptions optionsWithDocumentAppearanceAndSettings(const Document& document)
 {
+    ImageRenditionOptions options;
     if (RefPtr page = document.page()) {
         options.useDarkAppearance = page->useDarkAppearance() ? UseDarkAppearance::Yes : UseDarkAppearance::No;
         options.useElevatedUserInterfaceLevel = page->useElevatedUserInterfaceLevel() ? UseElevatedUserInterfaceLevel::Yes : UseElevatedUserInterfaceLevel::No;
@@ -41,9 +45,40 @@ ImageRenditionOptions ImageRenditionOptions::forDocument(const Document& documen
     return options;
 }
 
-void ImageRenditionOptions::setImageURL(const Document& document, URL url, std::span<const CSS::ParamFunction> urlLinkParameters, const Style::LinkParameters& linkParametersProperty)
+ImageRenditionOptions ImageRenditionOptions::forDocument(const Document& document, URL url, std::span<const CSS::ParamFunction> urlLinkParameters)
 {
-    setImageURL(document.cssParserContext(), WTF::move(url), urlLinkParameters, linkParametersProperty);
+    auto options = optionsWithDocumentAppearanceAndSettings(document);
+    options.setImageURL(document.cssParserContext(), WTF::move(url), urlLinkParameters);
+    return options;
+}
+
+static UseDarkAppearance resolveUseDarkAppearance(const Document& document, [[maybe_unused]] const Style::ComputedStyle* style)
+{
+#if ENABLE(DARK_MODE_CSS)
+    // When the element or the document (via <meta name="color-scheme">) has a used color-scheme, SVG images follow it. Otherwise keep following the page appearance.
+    if (!document.resolvedColorScheme(style).isEmpty())
+        return document.useDarkAppearance(style) ? UseDarkAppearance::Yes : UseDarkAppearance::No;
+#endif
+    RefPtr page = document.page();
+    return page && page->useDarkAppearance() ? UseDarkAppearance::Yes : UseDarkAppearance::No;
+}
+
+ImageRenditionOptions ImageRenditionOptions::forStyle(const Document& document, const Style::ComputedStyle* style, URL url, std::span<const CSS::ParamFunction> urlLinkParameters)
+{
+    auto options = optionsWithDocumentAppearanceAndSettings(document);
+    options.useDarkAppearance = resolveUseDarkAppearance(document, style);
+    if (style)
+        options.setImageURL(document.cssParserContext(), WTF::move(url), urlLinkParameters, style->linkParametersOutOfLine());
+    else
+        options.setImageURL(document.cssParserContext(), WTF::move(url), urlLinkParameters);
+    return options;
+}
+
+ImageRenditionOptions ImageRenditionOptions::forParserContext(const CSSParserContext& context, URL url, std::span<const CSS::ParamFunction> urlLinkParameters)
+{
+    ImageRenditionOptions options;
+    options.setImageURL(context, WTF::move(url), urlLinkParameters);
+    return options;
 }
 
 void ImageRenditionOptions::setImageURL(const CSSParserContext& context, URL url, std::span<const CSS::ParamFunction> urlLinkParameters, const Style::LinkParameters& linkParametersProperty)

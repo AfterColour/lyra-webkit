@@ -30,6 +30,7 @@
 #include "BorderEdge.h"
 #include "BorderShapePainter.h"
 #include "CachedImage.h"
+#include "DisplayIteratorBox.h"
 #include "FloatRoundedRect.h"
 #include "GeometryUtilities.h"
 #include "GraphicsContext.h"
@@ -178,6 +179,11 @@ NODELETE static bool decorationHasAllSimpleEdges(const RectEdges<BorderEdge>& ed
     return true;
 }
 
+BorderPainter::BorderPainter(const DisplayIterator::Box& box, const PaintInfo& paintInfo)
+    : BorderPainter(box.renderer(), paintInfo)
+{
+}
+
 BorderPainter::BorderPainter(const RenderElement& renderer, const PaintInfo& paintInfo)
     : m_renderer(renderer)
     , m_paintInfo(paintInfo)
@@ -280,7 +286,7 @@ void BorderPainter::paintBorder(const LayoutRect& rect, const UsedStyle& usedSty
             return false;
 
         auto rectWithOutsets = rect;
-        rectWithOutsets.expand(style.imageOutsets(borderImage, protect(document())->deviceScaleFactor()));
+        rectWithOutsets.expand(style.imageOutsets(borderImage, documentState().deviceScaleFactor));
         return !rectWithOutsets.isEmpty();
     };
 
@@ -292,7 +298,7 @@ void BorderPainter::paintBorder(const LayoutRect& rect, const UsedStyle& usedSty
     bool appliedClipAlready = !rectToClipOut.isEmpty();
     GraphicsContextStateSaver stateSave(graphicsContext, appliedClipAlready);
     if (!rectToClipOut.isEmpty())
-        graphicsContext.clipOut(snapRectToDevicePixels(rectToClipOut, document().deviceScaleFactor()));
+        graphicsContext.clipOut(snapRectToDevicePixels(rectToClipOut, documentState().deviceScaleFactor));
 
     // border-image is not affected by border-radius.
     if (paintNinePieceImage(rect, usedStyle, style.borderImage()))
@@ -305,13 +311,13 @@ void BorderPainter::paintBorder(const LayoutRect& rect, const UsedStyle& usedSty
         case BleedAvoidance::UseTransparencyLayer:
             return std::tuple<BorderShapePainter, BorderEdges> {
                 BorderShapePainter::shapeForBorderRect(usedStyle, rect, closedEdges),
-                borderEdges(usedStyle, document().deviceScaleFactor(), closedEdges, { }, m_paintInfo.paintBehavior.contains(PaintBehavior::ForceBlackBorder))
+                borderEdges(usedStyle, documentState().deviceScaleFactor, closedEdges, { }, m_paintInfo.paintBehavior.contains(PaintBehavior::ForceBlackBorder))
             };
 
         case BleedAvoidance::BackgroundOverBorder: {
             // Shrink the inner edge so there's no gap between the border and the background, which will be painted atop.
-            auto shrinkAmount = sizeForDevicePixel(m_paintInfo.context(), document().deviceScaleFactor());
-            auto edges = borderEdges(usedStyle, document().deviceScaleFactor(), closedEdges, shrinkAmount, m_paintInfo.paintBehavior.contains(PaintBehavior::ForceBlackBorder));
+            auto shrinkAmount = sizeForDevicePixel(m_paintInfo.context(), documentState().deviceScaleFactor);
+            auto edges = borderEdges(usedStyle, documentState().deviceScaleFactor, closedEdges, shrinkAmount, m_paintInfo.paintBehavior.contains(PaintBehavior::ForceBlackBorder));
             auto borderWidths = RectEdges<LayoutUnit> {
                 edges.top().width(),
                 edges.right().width(),
@@ -356,7 +362,7 @@ void BorderPainter::paintBorderShape(const BorderShapePainter& borderShape, cons
     // This has to snap the same way as the shadow and background painters, which also use the pixel snapping scale factor
     // (it includes the page scale on platforms where that is applied by the UI process). Otherwise the inner edge of the
     // border and the edge of the inner shadow's clip don't line up, leaving a seam when the page is pinch zoomed.
-    auto deviceScaleFactor = document().pixelSnappingScaleFactor();
+    auto deviceScaleFactor = documentState().pixelSnappingScaleFactor;
 
     // When the outer edge is going to be clipped (see BleedAvoidance::UseTransparencyLayer), the border has to extend beyond it, so that antialiasing
     // of the clip is the only thing that produces a partially covered edge.
@@ -382,6 +388,17 @@ void BorderPainter::paintBorderShape(const BorderShapePainter& borderShape, cons
 
     // Fill mode: fill the area between the outer and inner shapes with the relevant side's color.
     auto path = extendsBeyondOuterEdge ? borderShape.pathForOuterShapeExpandedForBleed(2 / deviceScaleFactor, deviceScaleFactor) : borderShape.pathForOuterShape(deviceScaleFactor);
+
+    // A double offset shape (an outline) is two stripes with a gap between them. With the even-odd rule, the edges of the stripes are
+    // the outer edge, the two edges of the gap, and the inner edge.
+    if (borderShape.isOffsetBorderShape() && edge.style() == BorderStyle::Double) {
+        LayoutUnit outerThirdInset;
+        LayoutUnit innerThirdInset;
+        edge.getDoubleBorderStripeWidths(outerThirdInset, innerThirdInset);
+        borderShape.addOuterEdgeInsetToPath(path, outerThirdInset.toFloat(), deviceScaleFactor);
+        borderShape.addOuterEdgeInsetToPath(path, innerThirdInset.toFloat(), deviceScaleFactor);
+    }
+
     borderShape.addInnerShapeToPath(path, deviceScaleFactor);
 
     GraphicsContextStateSaver stateSaver(graphicsContext);
@@ -405,7 +422,7 @@ void BorderPainter::paintSides(const BorderShapePainter& borderShape, const Side
     if (borderShape.innerShapeContains(m_paintInfo.rect))
         return;
 
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     bool haveAlphaColor = false;
     bool haveAllDoubleEdges = true;
     int numEdgesVisible = 4;
@@ -550,9 +567,12 @@ bool BorderPainter::paintNinePieceImageImpl(const LayoutRect& rect, const UsedSt
     if (!modelObject)
         return false;
 
+    if (m_paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !image->isOriginClean(protect(protect(m_renderer->document())->securityOrigin())))
+        return true;
+
     // FIXME: border-image is broken with full page zooming when tiling has to happen, since the tiling function
     // doesn't have any understanding of the zoom that is in effect on the tile.
-    float deviceScaleFactor = document().deviceScaleFactor();
+    float deviceScaleFactor = documentState().deviceScaleFactor;
 
     LayoutRect rectWithOutsets = rect;
     rectWithOutsets.expand(style.imageOutsets(ninePieceImage, deviceScaleFactor));
@@ -740,7 +760,7 @@ void BorderPainter::paintBorderSides(const BorderShapePainter& borderShape, cons
 {
     Path roundedPath;
     if (!sides.outerEdgeIsRectangular) {
-        float deviceScaleFactor = document().deviceScaleFactor();
+        float deviceScaleFactor = documentState().deviceScaleFactor;
         roundedPath = borderShape.pathForOuterShape(deviceScaleFactor);
     }
 
@@ -836,7 +856,7 @@ void BorderPainter::paintOneBorderSide(const BorderShapePainter& borderShape, co
             mitreAdjacentSide1 = false;
             mitreAdjacentSide2 = false;
         }
-        drawLineForBoxSide(graphicsContext, protect(document()), sideRect, side, colorToPaint, edgeToRender.style(), mitreAdjacentSide1 ? adjacentEdge1.widthForPainting() : 0, mitreAdjacentSide2 ? adjacentEdge2.widthForPainting() : 0, antialias);
+        drawLineForBoxSide(graphicsContext, documentState().deviceScaleFactor, sideRect, side, colorToPaint, edgeToRender.style(), mitreAdjacentSide1 ? adjacentEdge1.widthForPainting() : 0, mitreAdjacentSide2 ? adjacentEdge2.widthForPainting() : 0, antialias);
     }
 }
 
@@ -846,7 +866,7 @@ void BorderPainter::drawBoxSideFromPath(const BorderShapePainter& borderShape, c
         return;
 
     auto& graphicsContext = m_paintInfo.context();
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
 
     if (borderStyle == BorderStyle::Double && thickness < 3)
         borderStyle = BorderStyle::Solid;
@@ -972,7 +992,7 @@ void BorderPainter::clipBorderSidePolygon(const BorderShapePainter& borderShape,
 {
     auto& graphicsContext = m_paintInfo.context();
 
-    float deviceScaleFactor = document().deviceScaleFactor();
+    float deviceScaleFactor = documentState().deviceScaleFactor;
     auto outerRect = borderShape.snappedOuterRect(deviceScaleFactor);
 
     auto innerRect = borderShape.snappedInnerRect(deviceScaleFactor);
@@ -1071,7 +1091,7 @@ void BorderPainter::clipBorderSidePolygon(const BorderShapePainter& borderShape,
     graphicsContext.setShouldAntialias(wasAntialiased);
 }
 
-void BorderPainter::drawLineForBoxSide(GraphicsContext& graphicsContext, const Document& document, const FloatRect& rect, BoxSide side, Color color, BorderStyle borderStyle, float adjacentWidth1, float adjacentWidth2, bool antialias)
+void BorderPainter::drawLineForBoxSide(GraphicsContext& graphicsContext, float deviceScaleFactor, const FloatRect& rect, BoxSide side, Color color, BorderStyle borderStyle, float adjacentWidth1, float adjacentWidth2, bool antialias)
 {
     auto drawBorderRect = [&graphicsContext](const FloatRect& rect) {
         if (rect.isEmpty())
@@ -1079,10 +1099,10 @@ void BorderPainter::drawLineForBoxSide(GraphicsContext& graphicsContext, const D
         graphicsContext.drawRect(rect);
     };
 
-    auto drawLineFor = [&graphicsContext, protectedDocument = Ref { document }, color, antialias](const FloatRect& rect, BoxSide side, BorderStyle borderStyle, const FloatSize& adjacent) {
+    auto drawLineFor = [&graphicsContext, deviceScaleFactor, color, antialias](const FloatRect& rect, BoxSide side, BorderStyle borderStyle, const FloatSize& adjacent) {
         if (rect.isEmpty())
             return;
-        drawLineForBoxSide(graphicsContext, protectedDocument, rect, side, color, borderStyle, adjacent.width(), adjacent.height(), antialias);
+        drawLineForBoxSide(graphicsContext, deviceScaleFactor, rect, side, color, borderStyle, adjacent.width(), adjacent.height(), antialias);
     };
 
     float x1 = rect.x();
@@ -1103,7 +1123,6 @@ void BorderPainter::drawLineForBoxSide(GraphicsContext& graphicsContext, const D
     if (!thickness || !length)
         return;
 
-    float deviceScaleFactor = document.deviceScaleFactor();
     if (borderStyle == BorderStyle::Double && (thickness * deviceScaleFactor) < 3)
         borderStyle = BorderStyle::Solid;
 
@@ -1336,15 +1355,6 @@ void BorderPainter::drawLineForBoxSide(GraphicsContext& graphicsContext, const D
     }
 }
 
-LayoutRect BorderPainter::borderRectAdjustedForBleedAvoidance(const LayoutRect& rect, BleedAvoidance bleedAvoidance) const
-{
-    if (bleedAvoidance != BleedAvoidance::BackgroundOverBorder)
-        return rect;
-
-    // We shrink the rectangle by one device pixel on each side to make it fully overlap the anti-aliased background border
-    return shrinkRectByOneDevicePixel(m_paintInfo.context(), rect, document().deviceScaleFactor());
-}
-
 bool BorderPainter::shouldAntialiasLines(GraphicsContext& context)
 {
     // FIXME: We may want to not antialias when scaled by an integral value,
@@ -1381,9 +1391,9 @@ Color BorderPainter::calculateBorderStyleColor(const BorderStyle& style, const B
     return isVeryLightColor ? color : color.lightened();
 }
 
-const Document& BorderPainter::document() const
+const RenderTreeDocumentState& BorderPainter::documentState() const
 {
-    return m_renderer->document();
+    return m_renderer->documentState();
 }
 
 } // namespace Paint

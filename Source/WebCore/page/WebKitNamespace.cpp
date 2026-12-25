@@ -107,7 +107,7 @@ JSC::JSValue WebKitNamespace::evaluateScript(JSC::JSGlobalObject& globalObject, 
     if (!frame)
         return JSC::jsNull();
     WTFBeginSignpost(this, EvaluateJavaScriptFromBuffer, "evaluateScript(url: %" PRIVATE_LOG_STRING ")", makeUTF8CString(url));
-    auto result = protect(frame->script())->evaluateInWorldIgnoringException(ScriptSourceCode { source, JSC::SourceTaintedOrigin::Untainted, URL { url } }, world);
+    auto result = protect(frame->script())->evaluateInWorldIgnoringException(ScriptSourceCode { source, JSC::SourceTaintedOrigin::Untainted, URL { url.impl() } }, world);
     WTFEndSignpost(this, EvaluateJavaScriptFromBuffer);
     return result;
 }
@@ -189,11 +189,11 @@ Vector<WebKitNamespace::ResolvedFont> WebKitNamespace::resolvedFontsForNode(Node
             continue;
         auto glyphData = fontCascade.glyphDataForCharacter(codePoint, false);
         if (RefPtr font = glyphData.font; glyphData.isValid() && font && !font->isInterstitial()) {
-            auto addResult = fontIndices.add(*font, usages.size());
-            if (addResult.isNewEntry)
+            size_t index = fontIndices.add(*font, usages.size()).iterator->value;
+            if (index == usages.size())
                 usages.append({ font.releaseNonNull(), 1, static_cast<unsigned>(usages.size()) });
             else
-                ++usages[addResult.iterator->value].count;
+                ++usages[index].count;
         }
     }
 
@@ -210,7 +210,7 @@ Vector<WebKitNamespace::ResolvedFont> WebKitNamespace::resolvedFontsForNode(Node
     });
 
     return usages.map([](const FontUsage& usage) {
-        return resolvedFontForFont(usage.font);
+        return resolvedFontForFont(protect(usage.font));
     });
 }
 

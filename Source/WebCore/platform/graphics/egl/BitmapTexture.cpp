@@ -23,6 +23,7 @@
 #include "BitmapTexture.h"
 
 #include "GLContext.h"
+#include "GLContextWrapper.h"
 #include "PlatformDisplay.h"
 #include <wtf/HashMap.h>
 #include <wtf/RefCounted.h>
@@ -237,8 +238,7 @@ BitmapTexture::~BitmapTexture()
     glDeleteTextures(1, &m_id);
 
 #if USE(TEXTURE_MAPPER)
-    if (m_fbo)
-        glDeleteFramebuffers(1, &m_fbo);
+    releaseFramebuffer();
 
     if (m_stencilBufferObject)
         glDeleteRenderbuffers(1, &m_stencilBufferObject);
@@ -259,10 +259,7 @@ void BitmapTexture::reset(const IntSize& size, OptionSet<Flags> flags)
     m_shouldClear = true;
     m_filterOperation = nullptr;
 
-    if (m_fbo) {
-        glDeleteFramebuffers(1, &m_fbo);
-        m_fbo = 0;
-    }
+    releaseFramebuffer();
 
     if (m_stencilBufferObject) {
         glDeleteRenderbuffers(1, &m_stencilBufferObject);
@@ -428,6 +425,26 @@ void BitmapTexture::updateContents(GraphicsLayer* sourceLayer, const IntRect& ta
 }
 #endif
 
+void BitmapTexture::clearContents()
+{
+    GLint boundFramebuffer = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &boundFramebuffer);
+    bool scissorWasEnabled = glIsEnabled(GL_SCISSOR_TEST);
+
+    GLuint framebuffer = 0;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, m_renderTarget, id(), 0);
+    if (scissorWasEnabled)
+        glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (scissorWasEnabled)
+        glEnable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, boundFramebuffer);
+    glDeleteFramebuffers(1, &framebuffer);
+}
+
 void BitmapTexture::copyFromExternalTexture(GLuint sourceTextureID, const IntRect& targetRect, const IntSize& sourceOffset)
 {
     RELEASE_ASSERT(sourceOffset.width() + targetRect.width() <= m_size.width());
@@ -523,11 +540,45 @@ void BitmapTexture::clearIfNeeded()
     m_shouldClear = false;
 }
 
-void BitmapTexture::createFboIfNeeded()
+void BitmapTexture::releaseFramebuffer()
 {
-    if (m_fbo)
+    if (!m_fbo)
         return;
 
+    // The pool gives textures to all windows, and each window has a context of its own. In another
+    // context the same name is another texture's framebuffer: deleting it there left that texture
+    // without one, and what was meant for it was lost or went to a third texture.
+    auto* context = GLContextWrapper::currentContext();
+    if (context && context->identifier() == m_fboContextIdentifier)
+        glDeleteFramebuffers(1, &m_fbo);
+    else
+        GLContextWrapper::deleteFramebufferLater(m_fboContextIdentifier, m_fbo);
+    m_fbo = 0;
+}
+
+void BitmapTexture::createFboIfNeeded()
+{
+    auto* context = GLContextWrapper::currentContext();
+    auto contextIdentifier = context ? context->identifier() : 0;
+    if (m_fbo && m_fboContextIdentifier == contextIdentifier)
+        return;
+
+    if (m_fbo) {
+        releaseFramebuffer();
+        // (attached to the framebuffer that is gone)
+        if (m_stencilBufferObject) {
+            glDeleteRenderbuffers(1, &m_stencilBufferObject);
+            m_stencilBufferObject = 0;
+        }
+    }
+
+    if (context) {
+        auto framebuffers = context->takeFramebuffersToDelete();
+        if (!framebuffers.isEmpty())
+            glDeleteFramebuffers(framebuffers.size(), framebuffers.span().data());
+    }
+
+    m_fboContextIdentifier = contextIdentifier;
     glGenFramebuffers(1, &m_fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, m_renderTarget, id(), 0);

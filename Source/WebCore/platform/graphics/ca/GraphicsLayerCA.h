@@ -30,6 +30,9 @@
 #include <WebCore/PlatformCAAnimation.h>
 #include <WebCore/PlatformCALayer.h>
 #include <WebCore/PlatformCALayerClient.h>
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+#include <WebCore/PortalTransform.h>
+#endif
 #include <wtf/HashMap.h>
 #include <wtf/Platform.h>
 #include <wtf/RetainPtr.h>
@@ -242,6 +245,8 @@ public:
 
     constexpr static CompositingCoordinatesOrientation defaultContentsOrientation = CompositingCoordinatesOrientation::TopDown;
 
+    WEBCORE_EXPORT static bool sizeRequiresTiledLayer(const FloatSize&, float pageScaleFactor);
+
     WEBCORE_EXPORT RefPtr<GraphicsLayerAsyncContentsDisplayDelegate> createAsyncContentsDisplayDelegate(GraphicsLayerAsyncContentsDisplayDelegate*) override;
 
     WEBCORE_EXPORT void markFrontBufferVolatileForTesting() override;
@@ -255,9 +260,15 @@ public:
     WEBCORE_EXPORT void setShadowPath(const Path&) override;
 
     WEBCORE_EXPORT void setHidesFromScreenCapture(bool) override;
+    WEBCORE_EXPORT void setPortalSourceLayer(GraphicsLayer*) override;
+    WEBCORE_EXPORT void portalSourcePlatformLayerDidChange() override;
+    WEBCORE_EXPORT void setIsPortalSourceLayer(bool) override;
 
 #if ENABLE(SPATIAL_PORTAL)
     WEBCORE_EXPORT void setIsHostedInSpatialPortalScene(bool) override;
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    WEBCORE_EXPORT void setPortalInteractionLayers(const Vector<PortalInteractionLayer>&, Markable<NodeIdentifier> volumetricSceneNodeID) override;
+#endif
 #endif
 
 private:
@@ -397,6 +408,7 @@ private:
 
     FloatPoint computePositionRelativeToBase(float& pageScale) const;
 
+    float effectivePageScaleFactorForContentsScale(float pageScaleFactor) const;
     bool requiresTiledLayer(float pageScaleFactor) const;
     void changeLayerTypeTo(PlatformCALayer::LayerType);
     void setupContentsLayer(PlatformCALayer*, CompositingCoordinatesOrientation = defaultContentsOrientation);
@@ -562,6 +574,7 @@ private:
     void updateShadowPath();
 
     void updateHidesFromScreenCapture();
+    void updatePortalLayerSource();
 
     void updateBlendMode();
 
@@ -575,6 +588,10 @@ private:
     void updateIsSeparatedPortal();
     void updateIsDescendentOfSeparatedPortal();
 #endif
+#endif
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    void updatePortalInteractionLayers();
+    void noteEventRegionChangedInSubtree();
 #endif
     void updateContentsScalingFilters();
 
@@ -710,6 +727,10 @@ private:
 #if ENABLE(SPATIAL_PORTAL)
         HostedInSpatialPortalSceneChanged       = 1LLU << 51,
 #endif
+        PortalLayerSourceChanged                = 1LLU << 52,
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+        PortalInteractionLayersChanged          = 1LLU << 53,
+#endif
     };
     typedef uint64_t LayerChangeFlags;
     static ASCIILiteral layerChangeAsString(LayerChange);
@@ -754,6 +775,11 @@ private:
     };
 
     std::unique_ptr<LayerClones> m_layerClones;
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    Vector<PortalInteractionLayer> m_portalInteractionLayers;
+    Markable<NodeIdentifier> m_portalVolumetricSceneNodeID;
+#endif
 
 #ifdef VISIBLE_TILE_WASH
     const RefPtr<PlatformCALayer> m_visibleTileWashLayer;
@@ -800,9 +826,6 @@ private:
     bool m_hasEverPainted : 1;
     bool m_hasDescendantsWithRunningTransformAnimations : 1;
     bool m_hasDescendantsWithUncommittedChanges : 1;
-#if ENABLE(AVKIT)
-    uint32_t m_layerHostingContextID { 0 };
-#endif
 };
 
 } // namespace WebCore

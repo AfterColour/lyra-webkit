@@ -28,6 +28,7 @@
 #include "FilterOperations.h"
 #include "FontCascade.h"
 #include "FontCascadeInlines.h"
+#include "GlyphPainter.h"
 #include "GraphicsContext.h"
 #include "InlineDisplayBox.h"
 #include "InlineIteratorTextBox.h"
@@ -77,7 +78,9 @@ ShadowApplier::ShadowApplier(const Style::ComputedStyle& style, GraphicsContext&
         context.clip(shadowRect);
 
         m_didSaveContext = true;
-        m_extraOffset = FloatSize(0, 2 * shadowRect.height() + std::max(0.0f, shadowOffset.height()) + shadowRadius);
+        // The text is drawn moved by this offset and snapped to device pixels, and the shadow is moved back by the
+        // same offset. Use whole device pixels, so that the shadow does not end up between two pixels.
+        m_extraOffset = FloatSize(0, ceilToDevicePixel(2 * shadowRect.height() + std::max(0.0f, shadowOffset.height()) + shadowRadius, context.scaleFactor().height()));
         shadowOffset -= m_extraOffset;
     }
 
@@ -129,9 +132,9 @@ void TextPainter::paintTextOrEmphasisMarks(const FontCascade& font, const TextRu
 
     RefPtr glyphDisplayList = WTF::move(m_glyphDisplayList);
     if (!emphasisMark.isEmpty())
-        m_context.drawEmphasisMarks(font, textRun, emphasisMark, textOrigin + FloatSize(0, emphasisMarkOffset), startOffset, endOffset);
+        GlyphPainter::drawEmphasisMarks(m_context, font, textRun, emphasisMark, textOrigin + FloatSize(0, emphasisMarkOffset), startOffset, endOffset);
     else if (startOffset || endOffset < textRun.length() || !glyphDisplayList)
-        m_context.drawText(font, textRun, textOrigin, startOffset, endOffset);
+        GlyphPainter::drawText(m_context, font, textRun, textOrigin, startOffset, endOffset);
     else {
         bool needsStateSave = false;
         for (auto& item : glyphDisplayList->items()) {
@@ -254,9 +257,17 @@ void TextPainter::setGlyphDisplayListIfNeeded(const InlineDisplay::Box& box, con
     m_glyphDisplayList = GlyphDisplayListCache::singleton().get(box, m_font, m_context, textRun, paintInfo);
 }
 
+static bool glyphDisplayListCanDrawText(const Style::ComputedStyle& style)
+{
+    return DisplayList::Recorder::canRecordGlyphDisplayList({
+        .isVisible = style.color().isVisible(),
+        .hasShadow = !style.textShadow().isNone(),
+    });
+}
+
 bool TextPainter::shouldUseGlyphDisplayList(const PaintInfo& paintInfo, const Style::ComputedStyle& style)
 {
-    return !paintInfo.context().paintingDisabled() && paintInfo.enclosingSelfPaintingLayer() && FontCascade::canUseGlyphDisplayList(style);
+    return !paintInfo.context().paintingDisabled() && paintInfo.enclosingSelfPaintingLayer() && glyphDisplayListCanDrawText(style);
 }
 
 void TextPainter::setForceUseGlyphDisplayListForTesting(bool enabled)

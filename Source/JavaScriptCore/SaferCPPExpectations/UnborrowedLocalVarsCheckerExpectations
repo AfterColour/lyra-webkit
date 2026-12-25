@@ -125,7 +125,6 @@ ftl/FTLOutput.h
 heap/Collector.cpp
 heap/Collector.h
 heap/CollectorInlines.h
-heap/GCIncomingRefCountedInlines.h
 heap/Heap.cpp
 heap/HeapSnapshotBuilder.cpp
 heap/JITStubRoutineSet.cpp
@@ -217,13 +216,11 @@ wasm/WasmBBQJIT64.cpp
 wasm/WasmBBQPlan.cpp
 wasm/WasmCallee.cpp
 wasm/WasmCalleeGroup.cpp
-wasm/WasmConstExprGenerator.cpp
 wasm/WasmEntryPlan.cpp
 wasm/WasmFunctionParser.h
 wasm/WasmIPIntGenerator.cpp
 wasm/WasmIPIntPlan.cpp
 wasm/WasmIRGeneratorHelpers.h
-wasm/WasmIndexOrName.cpp
 wasm/WasmInliningDecision.cpp
 wasm/WasmModuleInformation.cpp
 wasm/WasmOMGIRGenerator.cpp

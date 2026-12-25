@@ -28,7 +28,7 @@
 #include "TextUtil.h"
 
 #include "BreakablePositions.h"
-#include "ComplexTextController.h"
+#include "FontCascade.h"
 #include "FontCascadeFonts.h"
 #include "FontCascadeInlines.h"
 #include "FontInlines.h"
@@ -45,7 +45,6 @@
 #include "TextRun.h"
 #include "TextSpacing.h"
 #include "UnicodeHelpers.h"
-#include "WidthIterator.h"
 #include <numeric>
 #include <wtf/text/CharacterProperties.h>
 #include <wtf/text/ParsingUtilities.h>
@@ -128,12 +127,16 @@ InlineLayoutUnit TextUtil::width(const InlineTextBox& inlineTextBox, const FontC
             width = fontCascade.widthForTextUsingSimplifiedMeasuring(view, direction, directionalOverride);
     } else {
         CheckedRef style = inlineTextBox.style();
-        auto run = WebCore::TextRun { StringView(text).substring(from, to - from), contentLogicalLeft, { }, ExpansionBehavior::defaultBehavior(), direction, directionalOverride == DirectionalOverride::Yes };
-        if (!style->collapseWhiteSpace() && !style->tabSize().isZero())
-            run.setTabSize(true, Style::toPlatform(style->tabSize(), style->usedZoomForLength()));
-        // FIXME: consider moving this to TextRun ctor
-        run.setTextSpacingState(spacingState);
-        width = fontCascade.width(run, { }, glyphOverflow);
+        auto run = WebCore::TextRun { StringView(text).substring(from, to - from), {
+            .direction = direction,
+            .directionalOverride = directionalOverride == DirectionalOverride::Yes,
+            .spacing = {
+                .xPos = contentLogicalLeft,
+                .tabSize = style->collapseWhiteSpace() ? std::nullopt : std::make_optional(Style::toPlatform(style->tabSize(), style->usedZoomForLength())),
+                .textSpacingState = spacingState,
+            },
+        } };
+        width = fontCascade.width(run, glyphOverflow);
     }
 
     if (extendedMeasuring)
@@ -174,7 +177,6 @@ template <typename TextIterator>
 static void fallbackFontsForRunWithIterator(SingleThreadWeakHashSet<const Font>& fallbackFonts, const FontCascade& fontCascade, const TextRun& run, TextIterator& textIterator)
 {
     auto isRTL = run.rtl();
-    auto isSmallCaps = fontCascade.isSmallCaps();
     Ref primaryFont = fontCascade.primaryFont();
 
     char32_t currentCharacter = 0;
@@ -182,10 +184,7 @@ static void fallbackFontsForRunWithIterator(SingleThreadWeakHashSet<const Font>&
     while (textIterator.consume(currentCharacter, clusterLength)) {
 
         auto addFallbackFontForCharacterIfApplicable = [&](auto character) {
-            if (isSmallCaps)
-                character = fontCascade.capitalForSynthesizedSmallCaps(character).value_or(character);
-
-            auto glyphData = fontCascade.glyphDataForCharacter(character, isRTL);
+            auto glyphData = fontCascade.glyphDataForCharacter(character, isRTL, FontVariant::Normal);
             if (glyphData.glyph && glyphData.font && glyphData.font != primaryFont.ptr()) {
                 auto isNonSpacingMark = U_MASK(u_charType(character)) & U_GC_MN_MASK;
 
@@ -223,8 +222,8 @@ TextUtil::FallbackFontList TextUtil::fallbackFontsForText(StringView textContent
     };
 
     if (includeHyphen == IncludeHyphen::Yes)
-        collectFallbackFonts(TextRun { StringView(style.hyphenString()), { }, { }, ExpansionBehavior::defaultBehavior(), style.writingMode().bidiDirection() });
-    collectFallbackFonts(TextRun { textContent, { }, { }, ExpansionBehavior::defaultBehavior(), style.writingMode().bidiDirection() });
+        collectFallbackFonts(TextRun { StringView(style.hyphenString()), { .direction = style.writingMode().bidiDirection() } });
+    collectFallbackFonts(TextRun { textContent, { .direction = style.writingMode().bidiDirection() } });
     return fallbackFonts;
 }
 
@@ -233,7 +232,7 @@ static TextUtil::EnclosingAscentDescent enclosingGlyphBoundsForRunWithIterator(c
 {
     auto enclosingAscent = std::optional<InlineLayoutUnit> { };
     auto enclosingDescent = std::optional<InlineLayoutUnit> { };
-    auto isSmallCaps = fontCascade.isSmallCaps();
+    auto isSmallCaps = fontCascade.fontDescription().variantCaps() == FontVariantCaps::Small;
     Ref primaryFont = fontCascade.primaryFont();
 
     char32_t currentCharacter = 0;
@@ -263,7 +262,7 @@ TextUtil::EnclosingAscentDescent TextUtil::enclosingGlyphBoundsForText(StringVie
         return { };
 
     if (shouldUseSimpleGlyphOverflowCodePath == ShouldUseSimpleGlyphOverflowCodePath::No) {
-        auto overflow = ComplexTextController::enclosingGlyphBoundsForTextRun(style.fontCascade(), TextRun { textContent });
+        auto overflow = style.fontCascade().verticalGlyphBounds(TextRun { textContent });
         return { overflow.first, overflow.second };
     }
 
@@ -445,7 +444,7 @@ bool TextUtil::mayBreakInBetween(const InlineTextItem& previousInlineItem, const
         // See the templated CharacterType in nextBreakablePosition for last and lastlast characters.
         nextContent.convertTo16Bit();
     }
-    auto lineBreakIteratorFactory = CachedLineBreakIteratorFactory { nextContent, Style::toPlatform(nextContentStyle->usedLocale()), TextUtil::lineBreakIteratorMode(nextContentStyle->lineBreak()), TextUtil::contentAnalysis(nextContentStyle->wordBreak()) };
+    auto lineBreakIteratorFactory = CachedLineBreakIteratorFactory { nextContent, Style::toPlatform(nextContentStyle->usedLocale()).impl(), TextUtil::lineBreakIteratorMode(nextContentStyle->lineBreak()), TextUtil::contentAnalysis(nextContentStyle->wordBreak()) };
     auto previousContentLength = previousContent.length();
     // FIXME: We should look into the entire uncommitted content for more text context.
     char16_t lastCharacter = previousContentLength ? previousContent[previousContentLength - 1] : 0;
@@ -734,7 +733,7 @@ TextDirection TextUtil::directionForTextContent(StringView content)
 
 AtomString TextUtil::ellipsisText()
 {
-    static MainThreadNeverDestroyed<const AtomString> ellipsisStr(span(horizontalEllipsis));
+    static NeverDestroyed<const AtomString> ellipsisStr(span(horizontalEllipsis));
     return ellipsisStr;
 }
 
@@ -866,16 +865,16 @@ float TextUtil::hangableStopOrCommaEndWidth(const InlineTextItem& inlineTextItem
 }
 
 template<typename CharacterType>
-static bool canUseSimplifiedTextMeasuringForCharacters(std::span<const CharacterType> characters, const FontCascade& fontCascade, const Font& primaryFont, bool whitespaceIsCollapsed)
+static bool canUseSimplifiedTextMeasuringForCharacters(std::span<const CharacterType> characters, const FontCascade& fontCascade, const Font& primaryFont)
 {
     for (auto character : characters) {
-        if (!fontCascade.canUseSimplifiedTextMeasuring(character, FontVariant::Auto, whitespaceIsCollapsed, primaryFont))
+        if (!fontCascade.canUseSimplifiedTextMeasuring(character, FontVariant::Auto, primaryFont))
             return false;
     }
     return true;
 }
 
-bool TextUtil::canUseSimplifiedTextMeasuring(StringView textContent, const FontCascade& fontCascade, bool whitespaceIsCollapsed, const Style::ComputedStyle* firstLineStyle)
+bool TextUtil::canUseSimplifiedTextMeasuring(StringView textContent, const FontCascade& fontCascade, const Style::ComputedStyle* firstLineStyle)
 {
     ASSERT(textContent.is8Bit() || FontCascade::characterRangeCodePath(textContent.span16()) == FontCascade::CodePath::Simple);
     // FIXME: All these checks should be more fine-grained at the inline item level.
@@ -888,10 +887,7 @@ bool TextUtil::canUseSimplifiedTextMeasuring(StringView textContent, const FontC
         return false;
 #endif
 
-    // Additional check on the font codepath.
-    auto run = TextRun { textContent };
-    run.setCharacterScanForCodePath(false);
-    if (fontCascade.codePath(run) != FontCascade::CodePath::Simple)
+    if (auto forcedCodePath = FontCascade::forcedCodePath(); forcedCodePath && *forcedCodePath != FontCascade::CodePath::Simple)
         return false;
 
     if (firstLineStyle && fontCascade != firstLineStyle->fontCascade())
@@ -900,8 +896,8 @@ bool TextUtil::canUseSimplifiedTextMeasuring(StringView textContent, const FontC
     Ref primaryFont = fontCascade.primaryFont();
 
     if (textContent.is8Bit())
-        return canUseSimplifiedTextMeasuringForCharacters(textContent.span8(), fontCascade, primaryFont, whitespaceIsCollapsed);
-    return canUseSimplifiedTextMeasuringForCharacters(textContent.span16(), fontCascade, primaryFont, whitespaceIsCollapsed);
+        return canUseSimplifiedTextMeasuringForCharacters(textContent.span8(), fontCascade, primaryFont);
+    return canUseSimplifiedTextMeasuringForCharacters(textContent.span16(), fontCascade, primaryFont);
 }
 
 bool TextUtil::hasPositionDependentContentWidth(StringView textContent)

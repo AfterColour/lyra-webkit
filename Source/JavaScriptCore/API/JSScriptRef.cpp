@@ -110,7 +110,7 @@ JSScriptRef JSScriptCreateReferencingImmortalASCIIText(JSContextGroupRef context
 
     startingLineNumber = std::max(1, startingLineNumber);
 
-    auto sourceURL = urlString ? URL({ }, urlString->string()) : URL();
+    auto sourceURL = urlString ? URL({ }, protect(urlString->string())) : URL();
     auto result = OpaqueJSScript::create(vm, SourceOrigin { sourceURL }, sourceURL.string(), startingLineNumber, String(StringImpl::createWithoutCopying({ source, length })));
 
     WTFBeginSignpost(source, JSScriptRef, "createImmortal: %" PRIVATE_LOG_STRING " (%u bytes)", makeUTF8CString(result->debugDescription()), result->source().length());
@@ -121,7 +121,7 @@ JSScriptRef JSScriptCreateReferencingImmortalASCIIText(JSContextGroupRef context
     ParserError error;
     if (!parseScript(vm, SourceCode(result.copyRef()), error)) {
         if (errorMessage)
-            *errorMessage = OpaqueJSString::tryCreate(error.message()).leakRef();
+            *errorMessage = OpaqueJSString::tryCreate(error.message().impl()).leakRef();
         if (errorLine)
             *errorLine = error.line();
         return nullptr;
@@ -137,7 +137,7 @@ JSScriptRef JSScriptCreateFromString(JSContextGroupRef contextGroup, JSStringRef
 
     startingLineNumber = std::max(1, startingLineNumber);
 
-    auto sourceURL = urlString ? URL({ }, urlString->string()) : URL();
+    auto sourceURL = urlString ? URL({ }, protect(urlString->string())) : URL();
     auto result = OpaqueJSScript::create(vm, SourceOrigin { sourceURL }, sourceURL.string(), startingLineNumber, source->string());
 
     WTFBeginSignpost(source, JSScriptRef, "createFromString: %" PRIVATE_LOG_STRING " (%u bytes)", makeUTF8CString(result->debugDescription()), result->source().length());
@@ -148,7 +148,7 @@ JSScriptRef JSScriptCreateFromString(JSContextGroupRef contextGroup, JSStringRef
     ParserError error;
     if (!parseScript(vm, SourceCode(result.copyRef()), error)) {
         if (errorMessage)
-            *errorMessage = OpaqueJSString::tryCreate(error.message()).leakRef();
+            *errorMessage = OpaqueJSString::tryCreate(error.message().impl()).leakRef();
         if (errorLine)
             *errorLine = error.line();
         return nullptr;
@@ -159,13 +159,11 @@ JSScriptRef JSScriptCreateFromString(JSContextGroupRef contextGroup, JSStringRef
 
 void JSScriptRetain(JSScriptRef script)
 {
-    JSLockHolder locker(&script->vm());
     script->ref();
 }
 
 void JSScriptRelease(JSScriptRef script)
 {
-    JSLockHolder locker(&script->vm());
     script->deref();
 }
 

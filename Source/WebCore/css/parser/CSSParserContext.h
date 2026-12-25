@@ -74,7 +74,6 @@ struct CSSParserContext {
     bool cssAppearanceBaseEnabled : 1 { false };
     bool cssClassPrefixSelectorEnabled : 1 { false };
     bool cssPaintingAPIEnabled : 1 { false };
-    bool cssTextDecorationLineErrorValues : 1 { false };
     bool cssFlexWrapBalanceEnabled : 1 { false };
     bool cssWordBreakAutoPhraseEnabled : 1 { false };
     bool popoverAttributeEnabled : 1 { false };
@@ -115,6 +114,7 @@ struct CSSParserContext {
     bool cssMeshGradientsEnabled : 1 { false };
     bool cssFreeformGradientsEnabled : 1 { false };
     bool viewportSegmentsAPIEnabled : 1 { false };
+    bool cssSingleAxisScrollContainersEnabled : 1 { false };
 
     // Enabled only for the legacy <font face> attribute: allows a numeric token within a family
     // name (e.g. "Bodoni 72"). Regular CSS font-family parsing stays strict.

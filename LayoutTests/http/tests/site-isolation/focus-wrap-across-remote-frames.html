@@ -23,10 +23,17 @@ function waitForActiveElementTagName(expected) {
         check();
     });
 }
+
+const innerTargetFocused = new Promise(resolve => {
+    window.addEventListener('message', event => {
+        if (event.data === 'innerTargetFocused')
+            resolve();
+    });
+});
 </script>
 
 <body>
-<input type="text" id="outerInput" placeholder="Outer frame input">
+<button id="outerButton">Outer frame button</button>
 <iframe id="testIframe" src="http://localhost:8000/site-isolation/resources/focus-wrap-iframe.html"></iframe>
 
 <script>
@@ -36,15 +43,17 @@ async function runTest() {
 
     shouldBe("document.activeElement.tagName", "'BODY'");
 
-    // Focus the outer input.
-    document.getElementById('outerInput').focus();
-    shouldBe("document.activeElement.id", "'outerInput'");
-    testPassed("Outer input focused");
+    // Start from a button rather than a text input. On iPad, UIKit routes Tab from a single-line text input
+    // to its own focus engine instead of delivering it to the page, so the key would never reach WebKit.
+    document.getElementById('outerButton').focus();
+    shouldBe("document.activeElement.id", "'outerButton'");
+    testPassed("Outer button focused");
 
     // Tab into the cross-origin iframe.
     await UIHelper.keyDown("\t");
     await waitForActiveElementTagName('IFRAME');
     shouldBe("document.activeElement.tagName", "'IFRAME'");
+    await innerTargetFocused;
     testPassed("Tab moved focus into iframe");
 
     // Tab again — focus should relinquish to chrome (leave the web view).

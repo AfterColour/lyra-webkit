@@ -36,8 +36,7 @@
 #include "RenderObjectDocument.h"
 #include "RenderSVGHiddenContainer.h"
 #include "RenderSVGPath.h"
-#include "RenderSVGResourceMasker.h"
-#include "RenderSVGResourcePattern.h"
+#include "RenderSVGResourceContainer.h"
 #include "RenderSVGRoot.h"
 #include "RenderView.h"
 #include "SVGElementTypeHelpers.h"
@@ -123,7 +122,7 @@ AffineTransform SVGGraphicsElement::computeCTM(SVGElement* element, CTMScope mod
 
         // The accumulated transform is independent of the 'used zoom' of the outermost <svg>.
         // getScreenCTM() must only be independent of the page zoom, so re-apply any CSS 'zoom' contribution (see webkit.org/b/96361).
-        CheckedPtr svgRoot = lineageOfType<RenderSVGRoot>(*renderer).first();
+        CheckedPtr svgRoot = selfOrAncestorOfType<RenderSVGRoot>(*renderer);
         if (!svgRoot)
             return ctm;
 
@@ -282,7 +281,7 @@ RenderPtr<RenderElement> SVGGraphicsElement::createElementRenderer(UniqueRef<Sty
 void SVGGraphicsElement::didAttachRenderers()
 {
     if (document().settings().layerBasedSVGEngineEnabled()) {
-        if (auto* svgRenderer = dynamicDowncast<RenderLayerModelObject>(renderer()); svgRenderer && lineageOfType<RenderSVGHiddenContainer>(*svgRenderer).first()) {
+        if (auto* svgRenderer = dynamicDowncast<RenderLayerModelObject>(renderer()); svgRenderer && selfOrAncestorOfType<RenderSVGHiddenContainer>(*svgRenderer)) {
             if (auto* layer = svgRenderer->layer())
                 layer->dirtyVisibleContentStatus();
         }
@@ -307,12 +306,8 @@ void SVGGraphicsElement::invalidateResourceImageBuffersIfNeeded()
         CheckedPtr layer = svgRenderer->enclosingLayer();
         if (!layer)
             return;
-        if (CheckedPtr container = layer->enclosingHiddenOrResourceContainerForSVG()) {
-            if (auto* maskRenderer = dynamicDowncast<RenderSVGResourceMasker>(container.get()))
-                maskRenderer->invalidateMask();
-            if (auto* patternRenderer = dynamicDowncast<RenderSVGResourcePattern>(container.get()))
-                patternRenderer->invalidatePattern(RenderSVGResourcePattern::SuppressRepaint::Yes);
-        }
+        if (CheckedPtr container = dynamicDowncast<RenderSVGResourceContainer>(layer->enclosingHiddenOrResourceContainerForSVG()))
+            container->invalidateCache();
     }
 }
 

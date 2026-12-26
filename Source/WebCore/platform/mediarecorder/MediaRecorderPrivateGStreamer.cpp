@@ -359,6 +359,9 @@ GRefPtr<GstEncodingContainerProfile> MediaRecorderPrivateBackend::containerProfi
         propertiesBuilder.append("]}"_s);
         auto properties = propertiesBuilder.toString();
         gst_encoding_profile_set_element_properties(GST_ENCODING_PROFILE(profile.get()), gst_structure_from_string(makeUTF8CString(properties).legacyCStringPointer(), nullptr));
+    } else if (containerType.endsWith("webm"_s)) {
+        // The time stamps of captured tracks are those of the system clock, not of the start of the recording.
+        gst_encoding_profile_set_element_properties(GST_ENCODING_PROFILE(profile.get()), gst_structure_from_string("element-properties-map, map={[webmmux,offset-to-zero=true],[matroskamux,offset-to-zero=true]}", nullptr));
     }
 
     auto codecs = parsedMIMEType->codecs();
@@ -387,9 +390,10 @@ GRefPtr<GstEncodingContainerProfile> MediaRecorderPrivateBackend::containerProfi
             audioCapsName = "audio/x-opus"_s;
         else if (codecs.findIf([](auto& codec) { return codec.startsWith("mp4a"_s); }) != notFound)
             audioCapsName = "audio/mpeg, mpegversion=4"_s;
-        else if (containerType.endsWith("webm"_s))
-            audioCapsName = "audio/x-vorbis"_s;
-        else if (containerType.endsWith("mp4"_s))
+        else if (containerType.endsWith("webm"_s)) {
+            // Vorbis cannot encode every rate that microphones have at the default bit rate.
+            audioCapsName = "audio/x-opus"_s;
+        } else if (containerType.endsWith("mp4"_s))
             audioCapsName = "audio/mpeg, mpegversion=4"_s;
         else {
             GST_WARNING("Audio codec for %s not supported", parsedMIMEType->serialize());
@@ -401,13 +405,15 @@ GRefPtr<GstEncodingContainerProfile> MediaRecorderPrivateBackend::containerProfi
         GST_DEBUG("Creating audio encoding profile for caps %" GST_PTR_FORMAT, audioCaps.get());
         m_audioEncodingProfile = adoptGRef(GST_ENCODING_PROFILE(gst_encoding_audio_profile_new(audioCaps.get(), nullptr, nullptr, 1)));
 
+        // opusenc doesn't support the default 44.1 kHz sample rate, so fallback to 48 kHz. This
+        // appears to be an unexpected behaviour from the encoding profile "restriction" API.
+        // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/issues/4054
         auto& settings = audioTrack->settings();
-        if (settings.supportsSampleRate()) {
-            // opusenc doesn't support the default 44.1 kHz sample rate, so fallback to 48 kHz. This
-            // appears to be an unexpected behaviour from the encoding profile "restriction" API.
-            // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/issues/4054
-            auto sampleRate = audioCapsName == "audio/x-opus"_s ? 48000 : settings.sampleRate();
+        int sampleRate = audioCapsName == "audio/x-opus"_s ? 48000 : settings.sampleRate();
 
+        // Microphones report a rate of 0 unless the page asked for one. No encoder accepts it, the
+        // recording would stay empty.
+        if (settings.supportsSampleRate() && sampleRate > 0) {
             GRefPtr restrictionCaps = adoptGRef(gst_caps_new_simple("audio/x-raw", "rate", G_TYPE_INT, sampleRate, nullptr));
             GST_DEBUG("Setting audio restriction caps to %" GST_PTR_FORMAT, restrictionCaps.get());
             gst_encoding_profile_set_restriction(m_audioEncodingProfile.get(), restrictionCaps.leakRef());

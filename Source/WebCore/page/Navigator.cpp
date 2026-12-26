@@ -482,6 +482,9 @@ int Navigator::maxTouchPoints() const
         return 0;
 
     return 5;
+#elif OS(ANDROID)
+    // What other browsers report on Android, whatever the screen can do, so it tells nothing about the device.
+    return 5;
 #else
     return 0;
 #endif

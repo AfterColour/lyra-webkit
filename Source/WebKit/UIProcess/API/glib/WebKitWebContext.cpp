@@ -2007,6 +2007,23 @@ const gchar* webkit_web_context_get_time_zone_override(WebKitWebContext* context
     return context->priv->timeZoneOverride.legacyCStringPointer();
 }
 
+/**
+ * webkit_web_context_set_time_zone_override:
+ * @context: a #WebKitWebContext
+ * @time_zone: (nullable): a time zone of the IANA database, or %NULL for the one of the system
+ *
+ * Change the time zone of the web pages of @context, also of those that are open.
+ */
+void webkit_web_context_set_time_zone_override(WebKitWebContext* context, const gchar* timeZone)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_CONTEXT(context));
+
+    if (timeZone && *timeZone && !isTimeZoneValid(String::fromUTF8(timeZone)))
+        return;
+    context->priv->timeZoneOverride = timeZone && *timeZone ? UTF8CString::unsafeFromUTF8(timeZone) : UTF8CString();
+    context->priv->processPool->setTimeZoneOverride(String::fromUTF8(timeZone));
+}
+
 void webkitWebContextInitializeNotificationPermissions(WebKitWebContext* context)
 {
     g_signal_emit(context, signals[INITIALIZE_NOTIFICATION_PERMISSIONS], 0);

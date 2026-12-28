@@ -183,6 +183,7 @@
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/TimeZone.h>
 #include <wtf/URLParser.h>
 #include <wtf/WTFProcess.h>
 #include <wtf/text/MakeString.h>
@@ -1068,6 +1069,13 @@ void WebProcess::userPreferredLanguagesChanged(const Vector<String>& languages) 
     overrideUserPreferredLanguages(WTF::map(languages, [](auto& language) -> RefPtr<StringImpl> {
         return language.impl();
     }));
+}
+
+void WebProcess::timeZoneOverrideChanged(const String& timeZone)
+{
+    // An empty name goes back to the system's time zone.
+    if (setTimeZoneOverride(timeZone))
+        WTF::timeZoneDidChange();
 }
 
 void WebProcess::fullKeyboardAccessModeChanged(bool fullKeyboardAccessEnabled)

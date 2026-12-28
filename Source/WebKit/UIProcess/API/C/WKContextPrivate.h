@@ -108,6 +108,10 @@ WK_EXPORT void WKContextSetPrimaryWebsiteDataStore(WKContextRef context, WKWebsi
 WK_EXPORT WKArrayRef WKContextCopyLocalhostAliases(WKContextRef context);
 WK_EXPORT void WKContextSetLocalhostAliases(WKContextRef context, WKArrayRef localhostAliases);
 
+// Like the values of WKContextConfigurationRef, but for running processes too. Empty: the system's.
+WK_EXPORT void WKContextSetTimeZoneOverride(WKContextRef context, WKStringRef timeZone);
+WK_EXPORT void WKContextSetOverrideLanguages(WKContextRef context, WKArrayRef languages);
+
 #ifdef __cplusplus
 }
 #endif

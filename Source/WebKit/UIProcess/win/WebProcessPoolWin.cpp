@@ -27,6 +27,8 @@
 #include "config.h"
 #include "WebProcessPool.h"
 
+#include "NetworkProcessCreationParameters.h"
+#include "OverrideLanguages.h"
 #include "WebMemoryPressureHandler.h"
 #include "WebProcessCreationParameters.h"
 #include <WebCore/NotImplemented.h>
@@ -77,9 +79,9 @@ void WebProcessPool::platformInitialize(NeedsGlobalStaticInitialization)
 #endif
 }
 
-void WebProcessPool::platformInitializeNetworkProcess(NetworkProcessCreationParameters&)
+void WebProcessPool::platformInitializeNetworkProcess(NetworkProcessCreationParameters& parameters)
 {
-    notImplemented();
+    parameters.languages = overrideLanguages();
 }
 
 void WebProcessPool::platformInitializeWebProcess(const WebProcessProxy&, WebProcessCreationParameters&)

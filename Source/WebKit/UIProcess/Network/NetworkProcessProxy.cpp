@@ -223,7 +223,7 @@ static PCCERT_CONTEXT certificateFromPEM(const Vector<uint8_t>& pem)
 }
 
 // May fetch certificates from the network, so never on the main thread.
-static Vector<Vector<uint8_t>> issuersTrustedByWindows(const Vector<Vector<uint8_t>>& certificateChain)
+static Vector<Vector<uint8_t>> issuersTrustedByWindows(const Vector<Vector<uint8_t>>& certificateChain, DWORD flags)
 {
     Vector<Vector<uint8_t>> issuers;
     PCCERT_CONTEXT server = certificateFromPEM(certificateChain.first());
@@ -245,7 +245,7 @@ static Vector<Vector<uint8_t>> issuersTrustedByWindows(const Vector<Vector<uint8
     parameters.RequestedUsage.Usage.cUsageIdentifier = 1;
     parameters.RequestedUsage.Usage.rgpszUsageIdentifier = serverAuthentication;
     PCCERT_CHAIN_CONTEXT chain = nullptr;
-    if (::CertGetCertificateChain(nullptr, server, nullptr, sent, &parameters, 0, nullptr, &chain)) {
+    if (::CertGetCertificateChain(nullptr, server, nullptr, sent, &parameters, flags, nullptr, &chain)) {
         // The name of the server is left to curl, which checks it when the request is made again.
         SSL_EXTRA_CERT_CHAIN_POLICY_PARA sslParameters { };
         sslParameters.cbSize = sizeof(sslParameters);
@@ -2553,8 +2553,15 @@ void NetworkProcessProxy::findIssuersOfServerCertificate(WebCore::CertificateInf
 
     // Several at once: one certificate that Windows looks for in vain must not hold up the others.
     static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue = ConcurrentWorkQueue::create("Server certificate issuers"_s);
-    queue.get()->dispatch([serverCertificate = WTF::move(serverCertificate), completionHandler = WTF::move(completionHandler)]() mutable {
-        auto issuers = issuersTrustedByWindows(serverCertificate.certificateChain());
+    // Windows cannot use a SOCKS proxy: it would ask the issuer's server directly, from the user's own address.
+    DWORD flags = 0;
+    WebsiteDataStore::forEachWebsiteDataStore([&](auto& websiteDataStore) {
+        auto& proxy = websiteDataStore.networkProxySettings();
+        if (proxy.mode() == WebCore::CurlProxySettings::Mode::Custom && proxy.url().startsWith("socks"_s))
+            flags = 0x00002000; // CERT_CHAIN_DISABLE_AIA
+    });
+    queue.get()->dispatch([serverCertificate = WTF::move(serverCertificate), flags, completionHandler = WTF::move(completionHandler)]() mutable {
+        auto issuers = issuersTrustedByWindows(serverCertificate.certificateChain(), flags);
         callOnMainRunLoop([issuers = WTF::move(issuers), completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(WebCore::CertificateInfo { 0, WTF::move(issuers) });
         });

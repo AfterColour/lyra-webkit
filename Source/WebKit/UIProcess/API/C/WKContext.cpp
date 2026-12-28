@@ -568,6 +568,16 @@ void WKContextSetLocalhostAliases(WKContextRef, WKArrayRef localhostAliases)
         WebKit::LegacyGlobalSettings::singleton().registerHostnameAsLocal(hostname);
 }
 
+void WKContextSetTimeZoneOverride(WKContextRef contextRef, WKStringRef timeZone)
+{
+    protect(WebKit::toImpl(contextRef))->setTimeZoneOverride(WebKit::toWTFString(timeZone));
+}
+
+void WKContextSetOverrideLanguages(WKContextRef contextRef, WKArrayRef languages)
+{
+    protect(WebKit::toImpl(contextRef))->setOverrideLanguages(protect(WebKit::toImpl(languages))->toStringVector());
+}
+
 void WKContextClearMockGamepadsForTesting(WKContextRef)
 {
 #if ENABLE(GAMEPAD)

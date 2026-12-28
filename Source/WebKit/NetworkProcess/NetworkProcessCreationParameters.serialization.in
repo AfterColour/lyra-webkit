@@ -47,9 +47,12 @@ header: <WebCore/OrganizationStorageAccessPromptQuirk.h>
     String containerTemporaryDirectory;
 #endif
 
+#if USE(SOUP) || USE(CURL)
+    Vector<String> languages
+#endif
+
 #if USE(SOUP)
     WebCore::HTTPCookieAcceptPolicy cookieAcceptPolicy
-    Vector<String> languages
     std::optional<MemoryPressureHandlerConfiguration> memoryPressureHandlerConfiguration
 #endif
 

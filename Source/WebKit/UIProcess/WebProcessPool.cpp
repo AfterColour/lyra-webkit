@@ -465,10 +465,17 @@ void WebProcessPool::setOverrideLanguages(Vector<String>&& languages)
     if (RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated())
         gpuProcess->send(Messages::GPUProcess::UserPreferredLanguagesChanged(overrideLanguages()), 0);
 #endif
-#if USE(SOUP)
+#if USE(SOUP) || USE(CURL)
     for (Ref networkProcess : NetworkProcessProxy::allNetworkProcesses())
         networkProcess->send(Messages::NetworkProcess::UserPreferredLanguagesChanged(overrideLanguages()), 0);
 #endif
+}
+
+void WebProcessPool::setTimeZoneOverride(const String& timeZone)
+{
+    // Processes that start later take it from the configuration.
+    m_configuration->setTimeZoneOverride(timeZone);
+    sendToAllProcesses(Messages::WebProcess::TimeZoneOverrideChanged(timeZone));
 }
 
 void WebProcessPool::fullKeyboardAccessModeChanged(bool fullKeyboardAccessEnabled)

@@ -70,9 +70,12 @@ struct NetworkProcessCreationParameters {
     String containerTemporaryDirectory;
 #endif
 
+#if USE(SOUP) || USE(CURL)
+    Vector<String> languages;
+#endif
+
 #if USE(SOUP)
     WebCore::HTTPCookieAcceptPolicy cookieAcceptPolicy { WebCore::HTTPCookieAcceptPolicy::AlwaysAccept };
-    Vector<String> languages;
     std::optional<MemoryPressureHandler::Configuration> memoryPressureHandlerConfiguration;
 #endif
 

@@ -33,6 +33,7 @@
 #include <WebCore/CurlContext.h>
 #include <WebCore/NotImplemented.h>
 #include <wtf/CallbackAggregator.h>
+#include <wtf/Language.h>
 
 namespace WebKit {
 
@@ -44,9 +45,18 @@ void NetworkProcess::platformInitializeNetworkProcess(const NetworkProcessCreati
     // curl still looks in the Windows store too (CURLSSLOPT_NATIVE_CA), which works unsandboxed.
     if (!parameters.rootCertificates.isEmpty() && parameters.rootCertificates.is8Bit())
         CurlContext::singleton().sslHandle().setCACertData(Vector<uint8_t> { byteCast<uint8_t>(parameters.rootCertificates.span8()) });
-#else
-    UNUSED_PARAM(parameters);
 #endif
+
+    if (!parameters.languages.isEmpty())
+        userPreferredLanguagesChanged(parameters.languages);
+}
+
+void NetworkProcess::userPreferredLanguagesChanged(const Vector<String>& languages)
+{
+    // CurlRequest makes the Accept-Language header from these.
+    overrideUserPreferredLanguages(WTF::map(languages, [](auto& language) -> RefPtr<StringImpl> {
+        return language.impl();
+    }));
 }
 
 void NetworkProcess::allowSpecificHTTPSCertificateForHost(PAL::SessionID, const CertificateInfo& certificateInfo, const String& host)

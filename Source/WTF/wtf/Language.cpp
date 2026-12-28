@@ -180,8 +180,15 @@ void overrideUserPreferredLanguages(const Vector<RefPtr<StringImpl>>& override)
 {
     LOG_WITH_STREAM(Language, stream << "Languages are being overridden to: " << override);
     {
+        // Other threads (workers, the network's one) hold references to these strings while the
+        // override changes, so the strings are never freed. Changes are rare and the names short.
+        auto languages = WTF::map(override, [](auto& language) -> RefPtr<StringImpl> {
+            if (!language || language->isEmpty() || !language->is8Bit())
+                return language;
+            return StringImpl::createStaticStringImpl(language->span8());
+        });
         Locker locker { languagesLock };
-        preferredLanguagesOverride() = override;
+        preferredLanguagesOverride() = WTF::move(languages);
         cachedUserPrefersSimplifiedChinese = std::nullopt;
     }
     languageDidChange();

@@ -650,9 +650,12 @@ private:
     void setProxyConfigData(PAL::SessionID, Vector<std::pair<Vector<uint8_t>, std::optional<WTF::UUID>>>&& proxyConfigurations);
 #endif
     
+#if USE(SOUP) || USE(CURL)
+    void userPreferredLanguagesChanged(const Vector<String>&);
+#endif
+
 #if USE(SOUP)
     void setIgnoreTLSErrors(PAL::SessionID, bool);
-    void userPreferredLanguagesChanged(const Vector<String>&);
     void setNetworkProxySettings(PAL::SessionID, WebCore::SoupNetworkProxySettings&&);
     void setPersistentCredentialStorageEnabled(PAL::SessionID, bool);
 #endif

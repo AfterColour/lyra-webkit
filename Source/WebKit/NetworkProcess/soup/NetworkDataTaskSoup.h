@@ -127,6 +127,7 @@ private:
     void writeDownload();
     void didWriteDownload(gsize bytesWritten);
     void didFailDownload(const WebCore::ResourceError&);
+    bool isDownloadIncomplete() const;
     void didFinishDownload();
     void cleanDownloadFiles();
 

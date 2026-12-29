@@ -1022,7 +1022,10 @@ void NetworkDataTaskSoup::didFinishRead()
     }
 
     if (m_downloadOutputStream) {
-        didFinishDownload();
+        if (isDownloadIncomplete())
+            didFail(downloadNetworkError(m_response.url(), "Connection terminated unexpectedly"_s));
+        else
+            didFinishDownload();
         return;
     }
 
@@ -1370,6 +1373,20 @@ void NetworkDataTaskSoup::didWriteDownload(gsize bytesWritten)
     ASSERT(download);
     download->didReceiveData(bytesWritten, 0, 0);
     read();
+}
+
+bool NetworkDataTaskSoup::isDownloadIncomplete() const
+{
+    // If a server closes the connection after its response, libsoup takes that for the end of the body even when it is
+    // shorter than the Content-Length, as some servers send a wrong one. That is fine for a page, but would pass off a
+    // part of a file as the whole. The length is that of the encoded body, so nothing can be said about a decoded one.
+    if (!m_soupMessage)
+        return false;
+    auto* headers = soup_message_get_response_headers(m_soupMessage.get());
+    if (soup_message_headers_get_encoding(headers) != SOUP_ENCODING_CONTENT_LENGTH || soup_message_headers_get_list(headers, "Content-Encoding"))
+        return false;
+    auto received = soup_message_metrics_get_response_body_size(soup_message_get_metrics(m_soupMessage.get()));
+    return received < static_cast<uint64_t>(soup_message_headers_get_content_length(headers));
 }
 
 void NetworkDataTaskSoup::didFinishDownload()

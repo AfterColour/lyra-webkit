@@ -273,6 +273,7 @@ public:
     void enableAcceptEncoding();
     void enableAllowedProtocols();
     void enableAltSvc();
+    void useNewConnection();
 
     void setHttpAuthUserPass(const String&, const String&, long authType = CURLAUTH_ANY);
 

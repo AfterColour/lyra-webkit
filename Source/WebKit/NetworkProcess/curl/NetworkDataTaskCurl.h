@@ -101,6 +101,8 @@ private:
     void blockCookies();
     void unblockCookies();
 
+    bool retryAfterConnectionFailure(WebCore::CurlRequest&, const WebCore::ResourceError&);
+
     void updateNetworkLoadMetrics(WebCore::NetworkLoadMetrics&);
 
     void setPendingDownloadLocation(const String&, SandboxExtension::Handle&&, bool /*allowOverwrite*/) override;
@@ -117,6 +119,8 @@ private:
     WebCore::ResourceResponse m_response;
     unsigned m_redirectCount { 0 };
     unsigned m_authFailureCount { 0 };
+    unsigned m_connectionRetryCount { 0 };
+    bool m_didReceiveResponse { false }; // To the current request.
 #if PLATFORM(WIN)
     String m_hostAskedForIssuers;
 #endif

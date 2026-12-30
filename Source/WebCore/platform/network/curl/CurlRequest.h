@@ -69,6 +69,9 @@ public:
     WEBCORE_EXPORT void setUserPass(const String&, const String&);
     bool isServerTrustEvaluationDisabled() { return m_shouldDisableServerTrustEvaluation; }
     void disableServerTrustEvaluation() { m_shouldDisableServerTrustEvaluation = true; }
+    // Lyra: a request made again after its connection broke: not over a connection that is open
+    // already, and not over HTTP/3 (UDP is what networks and proxies break most often).
+    void useNewConnection() { m_shouldUseNewConnection = true; }
     void enableLocalhostAlias() { m_localhostAlias = CurlHandle::LocalhostAlias::Enable; }
 
     WEBCORE_EXPORT void resume();
@@ -161,6 +164,7 @@ private:
     String m_password;
     unsigned long m_authType { CURLAUTH_ANY };
     bool m_shouldDisableServerTrustEvaluation { false };
+    bool m_shouldUseNewConnection { false };
     CurlHandle::LocalhostAlias m_localhostAlias { CurlHandle::LocalhostAlias::Disable };
 
     std::unique_ptr<CurlHandle> m_curlHandle;

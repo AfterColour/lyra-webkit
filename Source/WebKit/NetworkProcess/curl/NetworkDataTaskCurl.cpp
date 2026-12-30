@@ -49,6 +49,7 @@
 #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
 #include <WebCore/TimingAllowOrigin.h>
 #include <wtf/FileSystem.h>
+#include <wtf/RunLoop.h>
 #include <wtf/URLEscapeSequences.h>
 
 namespace WebKit {
@@ -170,6 +171,8 @@ Ref<CurlRequest> NetworkDataTaskCurl::createCurlRequest(ResourceRequest&& reques
     if (status == RequestStatus::NewRequest && !m_blockingCookies)
         appendCookieHeader(request);
 
+    m_didReceiveResponse = false;
+
     // Creates a CurlRequest in suspended state.
     // Then, NetworkDataTaskCurl::resume() will be called and communication resumes.
     const auto captureMetrics = shouldCaptureExtraNetworkLoadMetrics() ? CurlRequest::CaptureNetworkLoadMetrics::Extended : CurlRequest::CaptureNetworkLoadMetrics::Basic;
@@ -196,6 +199,7 @@ void NetworkDataTaskCurl::curlDidReceiveResponse(CurlRequest& request, CurlRespo
     if (state() == State::Canceling || state() == State::Completed || !m_client)
         return;
 
+    m_didReceiveResponse = true;
     m_response = ResourceResponse(receivedResponse);
 
     updateNetworkLoadMetrics(receivedResponse.networkLoadMetrics);
@@ -280,6 +284,9 @@ void NetworkDataTaskCurl::curlDidFailWithError(CurlRequest& request, ResourceErr
         return;
     }
 
+    if (retryAfterConnectionFailure(request, resourceError))
+        return;
+
     if (isDownload()) {
         deleteDownloadFile();
         if (m_client)
@@ -293,6 +300,60 @@ void NetworkDataTaskCurl::curlDidFailWithError(CurlRequest& request, ResourceErr
     }
 
     m_client->didCompleteWithError(resourceError);
+}
+
+// Lyra: connections break: a server or a router drops an idle one just as it is used again, a
+// handshake is reset, a name server does not answer once. A request that has no answer yet and
+// changes nothing on the server (GET or HEAD without a body) is made again, as other browsers do,
+// before the page is told that it cannot be loaded.
+bool NetworkDataTaskCurl::retryAfterConnectionFailure(CurlRequest& request, const ResourceError& error)
+{
+    static constexpr unsigned maxRetries = 2;
+    static constexpr Seconds secondRetryDelay = 400_ms;
+
+    if (m_didReceiveResponse || isDownload() || m_connectionRetryCount >= maxRetries || m_curlRequest != &request)
+        return false;
+
+    auto& resourceRequest = request.resourceRequest();
+    auto& method = resourceRequest.httpMethod();
+    if (!resourceRequest.url().protocolIsInHTTPFamily() || (method != "GET"_s && method != "HEAD"_s) || resourceRequest.httpBody())
+        return false;
+
+    switch (error.errorCode()) {
+    case CURLE_COULDNT_RESOLVE_HOST:
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_HTTP2:
+    case CURLE_SSL_CONNECT_ERROR:
+    case CURLE_GOT_NOTHING:
+    case CURLE_SEND_ERROR:
+    case CURLE_RECV_ERROR:
+    case CURLE_HTTP2_STREAM:
+    case CURLE_HTTP3:
+    case CURLE_QUIC_CONNECT_ERROR:
+        break;
+    default:
+        return false;
+    }
+
+    // The name server gets a moment, a broken connection is replaced at once.
+    Seconds delay = m_connectionRetryCount || error.errorCode() == CURLE_COULDNT_RESOLVE_HOST ? secondRetryDelay : 0_s;
+    ++m_connectionRetryCount;
+
+    Ref curlRequest = createCurlRequest(ResourceRequest { resourceRequest }, RequestStatus::ReusedRequest);
+    if (!request.user().isEmpty() || !request.password().isEmpty()) {
+        curlRequest->setUserPass(request.user(), request.password());
+        curlRequest->setAuthenticationScheme(ProtectionSpace::AuthenticationScheme::HTTPBasic);
+    }
+    if (request.isServerTrustEvaluationDisabled())
+        curlRequest->disableServerTrustEvaluation();
+    curlRequest->useNewConnection();
+    m_curlRequest = curlRequest.copyRef();
+
+    RunLoop::mainSingleton().dispatchAfter(delay, [protectedThis = Ref { *this }, curlRequest = WTF::move(curlRequest)] {
+        if (protectedThis->m_state == State::Running && protectedThis->m_curlRequest == curlRequest.ptr())
+            curlRequest->resume();
+    });
+    return true;
 }
 
 bool NetworkDataTaskCurl::shouldStartHTTPRedirection()

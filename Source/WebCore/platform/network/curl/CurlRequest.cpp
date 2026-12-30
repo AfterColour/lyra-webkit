@@ -223,6 +223,9 @@ CURL* CurlRequest::setupTransfer()
     if (m_shouldDisableServerTrustEvaluation)
         m_curlHandle->disableServerTrustEvaluation();
 
+    if (m_shouldUseNewConnection)
+        m_curlHandle->useNewConnection();
+
     m_curlHandle->setHeaderCallbackFunction(didReceiveHeaderCallback, this);
     m_curlHandle->setWriteCallbackFunction(didReceiveDataCallback, this);
     m_curlHandle->setDebugCallbackFunction(didReceiveDebugInfoCallback, this);

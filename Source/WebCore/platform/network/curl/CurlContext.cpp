@@ -578,6 +578,14 @@ void CurlHandle::enableAltSvc()
     curl_easy_setopt(m_handle, CURLOPT_ALTSVC_CTRL, altSvcCtrl);
 }
 
+void CurlHandle::useNewConnection()
+{
+    curl_easy_setopt(m_handle, CURLOPT_FRESH_CONNECT, 1L);
+    curl_easy_setopt(m_handle, CURLOPT_PIPEWAIT, 0L);
+    if (CurlContext::singleton().isAltSvcEnabled() && !CurlContext::singleton().alternativeServicesStorageFile().isEmpty())
+        curl_easy_setopt(m_handle, CURLOPT_ALTSVC_CTRL, static_cast<long>(CURLALTSVC_H1 | (CurlContext::singleton().isHttp2Enabled() ? CURLALTSVC_H2 : 0)));
+}
+
 void CurlHandle::setHttpAuthUserPass(const String& user, const String& password, long authType)
 {
     curl_easy_setopt(m_handle, CURLOPT_USERNAME, makeUTF8CString(user).legacyCStringPointer());

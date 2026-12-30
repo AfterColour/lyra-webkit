@@ -33,7 +33,9 @@
 #include "PageClientImpl.h"
 #include "UserMessage.h"
 #include "WebProcessProxy.h"
+#include "WebScreenOrientationManagerProxy.h"
 #include <WebCore/PlatformEvent.h>
+#include <WebCore/ScreenOrientationType.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/glib/GSpanExtras.h>
 
@@ -73,6 +75,26 @@ WPEView* WebPageProxy::wpeView() const
 {
     RefPtr pageClient = this->pageClient();
     return pageClient ? static_cast<PageClientImpl&>(*pageClient).wpeView() : nullptr;
+}
+
+// Lyra: from the shape of the screen the page is on.
+WebCore::ScreenOrientationType WebPageProxy::screenOrientation() const
+{
+    auto* view = wpeView();
+    auto* screen = view ? wpe_view_get_screen(view) : nullptr;
+    if (!screen) {
+        if (auto* display = wpe_display_get_primary(); display && wpe_display_get_n_screens(display))
+            screen = wpe_display_get_screen(display, 0);
+    }
+    if (!screen || wpe_screen_get_width(screen) <= 0 || wpe_screen_get_height(screen) <= 0)
+        return WebCore::naturalScreenOrientationType();
+    return wpe_screen_get_height(screen) > wpe_screen_get_width(screen) ? WebCore::ScreenOrientationType::PortraitPrimary : WebCore::ScreenOrientationType::LandscapePrimary;
+}
+
+void WebPageProxy::screenOrientationMayHaveChanged()
+{
+    if (RefPtr manager = m_screenOrientationManager)
+        manager->setCurrentOrientation(screenOrientation());
 }
 #endif
 

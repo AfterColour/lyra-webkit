@@ -293,6 +293,7 @@ void ViewPlatform::updateDisplayID()
 
     m_displayID = displayID;
     m_pageProxy->windowScreenDidChange(m_displayID);
+    m_pageProxy->screenOrientationMayHaveChanged();
 }
 
 bool ViewPlatform::activityStateChanged(WebCore::ActivityState state, bool value)

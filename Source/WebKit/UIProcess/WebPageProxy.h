@@ -1630,6 +1630,8 @@ public:
 
 #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM)
     WPEView* wpeView() const;
+    WebCore::ScreenOrientationType screenOrientation() const;
+    void screenOrientationMayHaveChanged();
 #endif
 
     NODELETE const std::optional<WebCore::Color>& backgroundColor() const LIFETIME_BOUND;

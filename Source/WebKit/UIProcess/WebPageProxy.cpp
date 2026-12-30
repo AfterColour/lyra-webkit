@@ -1980,7 +1980,9 @@ void WebPageProxy::didAttachToRunningProcess()
     m_webDeviceOrientationUpdateProviderProxy = WebDeviceOrientationUpdateProviderProxy::create(*this);
 #endif
 
-#if !PLATFORM(IOS_FAMILY)
+#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM)
+    auto currentOrientation = screenOrientation();
+#elif !PLATFORM(IOS_FAMILY)
     auto currentOrientation = WebCore::naturalScreenOrientationType();
 #else
     auto currentOrientation = toScreenOrientationType(m_deviceOrientation);

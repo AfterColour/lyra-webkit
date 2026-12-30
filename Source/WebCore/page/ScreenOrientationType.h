@@ -56,7 +56,7 @@ inline ScreenOrientationType naturalScreenOrientationType()
     if (PAL::deviceHasIPadCapability())
         return ScreenOrientationType::LandscapePrimary;
     return ScreenOrientationType::PortraitPrimary;
-#elif PLATFORM(WATCHOS)
+#elif PLATFORM(WATCHOS) || OS(ANDROID)
     return ScreenOrientationType::PortraitPrimary;
 #else
     // On Desktop and TV, the natural orientation must be landscape-primary.

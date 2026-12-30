@@ -27,6 +27,7 @@
 #include "ScreenManager.h"
 
 #if PLATFORM(GTK) || (PLATFORM(WPE) && ENABLE(WPE_PLATFORM))
+#include "WebPageProxy.h"
 #include "WebProcessMessages.h"
 #include "WebProcessPool.h"
 #include <WebCore/PlatformScreen.h>
@@ -64,11 +65,23 @@ void ScreenManager::addScreen(PlatformScreen* platformScreen)
 {
     ASSERT(platformScreen);
     m_screens.append(Screen::create(GRefPtr<PlatformScreen> { platformScreen }));
+
+#if PLATFORM(WPE)
+    // Lyra: a phone is turned or unfolded: the same screen has another size.
+    auto sizeDidChange = +[](WPEScreen*, GParamSpec*, ScreenManager* manager) {
+        manager->propertiesDidChange();
+    };
+    g_signal_connect(platformScreen, "notify::width", G_CALLBACK(sizeDidChange), this);
+    g_signal_connect(platformScreen, "notify::height", G_CALLBACK(sizeDidChange), this);
+#endif
 }
 
 void ScreenManager::removeScreen(PlatformScreen* platformScreen)
 {
     ASSERT(platformScreen);
+#if PLATFORM(WPE)
+    g_signal_handlers_disconnect_by_data(platformScreen, this);
+#endif
     m_screens.removeFirstMatching([platformScreen](const auto& item) {
         return item->platformScreen() == platformScreen;
     });
@@ -110,6 +123,15 @@ void ScreenManager::propertiesDidChange()
     auto properties = collectScreenProperties();
     for (auto& pool : WebProcessPool::allProcessPools())
         pool->sendToAllProcesses(Messages::WebProcess::SetScreenProperties(properties));
+
+#if PLATFORM(WPE)
+    for (auto& pool : WebProcessPool::allProcessPools()) {
+        for (Ref process : pool->processes()) {
+            for (Ref page : process->pages())
+                page->screenOrientationMayHaveChanged();
+        }
+    }
+#endif
 }
 
 } // namespace WebKit

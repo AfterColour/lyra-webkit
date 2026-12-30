@@ -57,6 +57,7 @@
 #include <WebCore/VisiblePosition.h>
 #include <WebCore/WindowsKeyboardCodes.h>
 #include <array>
+#include <wtf/text/MakeString.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -146,9 +147,29 @@ bool WebPage::platformCanHandleRequest(const ResourceRequest&)
     return false;
 }
 
-String WebPage::platformUserAgent(const URL&) const
+// Sites that turn Safari on Windows away or warn about it (they take it for Safari 5), and do not when it is on a Mac.
+// The GTK port has such a list too: WebCore/platform/glib/UserAgentQuirks.cpp.
+static bool requiresMacintoshUserAgent(const URL& url)
 {
-    return { };
+    auto host = url.host();
+    for (auto domain : { "whatsapp.com"_s, "bankofamerica.com"_s }) {
+        if (host.endsWithIgnoringASCIICase(domain) && (host.length() == domain.length() || host[host.length() - domain.length() - 1] == '.'))
+            return true;
+    }
+    return false;
+}
+
+String WebPage::platformUserAgent(const URL& url) const
+{
+    if (!m_page || !m_page->settings().needsSiteSpecificQuirks() || !requiresMacintoshUserAgent(url))
+        return { };
+
+    // Only our own user agent: a page can have another one, such as a phone's.
+    auto start = m_userAgent.find("(Windows NT"_s);
+    auto end = m_userAgent.find(')', start == notFound ? 0 : start);
+    if (start == notFound || end == notFound || !m_userAgent.contains(" Version/"_s))
+        return { };
+    return makeString(StringView(m_userAgent).left(start), "(Macintosh; Intel Mac OS X 10_15_7)"_s, StringView(m_userAgent).substring(end + 1));
 }
 
 bool WebPage::hoverSupportedByPrimaryPointingDevice() const

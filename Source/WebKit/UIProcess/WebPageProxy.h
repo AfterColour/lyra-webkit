@@ -1544,6 +1544,12 @@ public:
 
     void setInputMethodState(std::optional<InputMethodState>&&);
 #endif
+
+#if PLATFORM(WIN)
+    // Lyra: text from the input method (IMM32), kept in order with the key events.
+    void setComposition(const String& text, Vector<WebCore::CompositionUnderline>&&, uint64_t cursor, uint64_t anchor);
+    void confirmComposition(const String& text);
+#endif
         
     void requestScrollToRect(const WebCore::FloatRect& targetRect, const WebCore::FloatPoint& origin);
     void scrollToRect(const WebCore::FloatRect& targetRect, const WebCore::FloatPoint& origin);
@@ -1699,6 +1705,10 @@ public:
     bool handleKeyboardEvent(Ref<NativeWebKeyboardEvent>&&);
 #if PLATFORM(WIN)
     void dispatchPendingCharEvents(const NativeWebKeyboardEvent&);
+    void sendAfterPendingKeyEvents(Function<void()>&&);
+    void sendPendingInputMethodUpdates();
+    void didDiscardComposition();
+    bool NODELETE keyEventsAreSentUpTo(size_t) const;
 #endif
 
 #if ENABLE(MAC_GESTURE_EVENTS)

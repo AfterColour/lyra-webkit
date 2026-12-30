@@ -1444,6 +1444,12 @@ public:
     void deleteSurrounding(int64_t offset, unsigned characterCount);
 #endif
 
+#if PLATFORM(WIN)
+    // Lyra: text from the input method (IMM32) of the UI process.
+    void setComposition(const String& text, const Vector<WebCore::CompositionUnderline>&, uint64_t cursor, uint64_t anchor);
+    void confirmComposition(const String& text);
+#endif
+
 #if PLATFORM(GTK)
     void collapseSelectionInFrame(WebCore::FrameIdentifier);
     void showEmojiPicker(WebCore::LocalFrame&);
@@ -3566,6 +3572,10 @@ private:
 
     enum class EditorStateIsContentEditable { No, Yes, Unset };
     mutable EditorStateIsContentEditable m_lastEditorStateWasContentEditable { EditorStateIsContentEditable::Unset };
+
+#if PLATFORM(WIN)
+    uint64_t m_compositionAnchor { 0 }; // The character of the composition the candidate window belongs to.
+#endif
 
 #if PLATFORM(GTK) || PLATFORM(WPE)
     std::optional<InputMethodState> m_inputMethodState;

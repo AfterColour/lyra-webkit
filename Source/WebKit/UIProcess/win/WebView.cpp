@@ -29,6 +29,7 @@
 
 #include "APIPageConfiguration.h"
 #include "DrawingAreaProxyCoordinatedGraphics.h"
+#include "EditorState.h"
 #include "GPUProcessMessages.h"
 #include "GPUProcessProxy.h"
 #include "Logging.h"
@@ -45,6 +46,7 @@
 #include "UIGamepadProvider.h"
 #include "WebProcessPool.h"
 #include <WebCore/BitmapInfo.h>
+#include <WebCore/CompositionUnderline.h>
 #include <WebCore/Cursor.h>
 #include <WebCore/Document.h>
 #include <WebCore/Editor.h>
@@ -57,6 +59,7 @@
 #include <WebCore/WindowMessageBroadcaster.h>
 #include <array>
 #include <commctrl.h>
+#include <imm.h>
 #include <shlobj.h>
 #include <wtf/FileSystem.h>
 #include <wtf/NeverDestroyed.h>
@@ -462,6 +465,25 @@ LRESULT WebView::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_INPUT:
         lResult = onRawInput(hWnd, message, wParam, lParam, handled);
         break;
+    case WM_IME_SETCONTEXT:
+        // The page draws the composition itself; the candidate window stays the input method's.
+        return ::DefWindowProc(hWnd, message, wParam, lParam & ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW));
+    case WM_IME_STARTCOMPOSITION:
+        m_isComposing = true;
+        updateInputMethod();
+        break;
+    case WM_IME_COMPOSITION:
+        onInputMethodComposition(lParam);
+        break;
+    case WM_IME_ENDCOMPOSITION:
+        m_isComposing = false;
+        if (std::exchange(m_pageHasComposition, false))
+            m_page->setComposition(emptyString(), { }, 0, 0);
+        updateInputMethod();
+        break;
+    case WM_IME_REQUEST:
+        lResult = onInputMethodRequest(wParam, lParam, handled);
+        break;
     case WM_COMMAND:
         SendMessage(GetParent(hWnd), message, wParam, lParam);
         break;
@@ -664,6 +686,7 @@ LRESULT WebView::onMouseEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     case WM_LBUTTONDOWN:
     case WM_MBUTTONDOWN:
     case WM_RBUTTONDOWN:
+        finishInputMethodComposition();
         ::SetFocus(m_window);
         ::SetCapture(m_window);
         break;
@@ -851,6 +874,160 @@ LRESULT WebView::onKeyEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPara
     return 0;
 }
 
+static Vector<BYTE> inputMethodData(HIMC context, DWORD which)
+{
+    LONG size = ::ImmGetCompositionStringW(context, which, nullptr, 0);
+    Vector<BYTE> data(std::max<LONG>(size, 0));
+    if (size > 0)
+        ::ImmGetCompositionStringW(context, which, data.mutableSpan().data(), size);
+    return data;
+}
+
+static String inputMethodString(HIMC context, DWORD which)
+{
+    auto data = inputMethodData(context, which);
+    return String(std::span { reinterpret_cast<const char16_t*>(data.span().data()), data.size() / sizeof(char16_t) });
+}
+
+void WebView::onInputMethodComposition(LPARAM changes)
+{
+    HIMC context = ::ImmGetContext(m_window);
+    if (!context)
+        return;
+
+    // Both may come in one message: a finished piece, and the next composition after it.
+    if (changes & GCS_RESULTSTR) {
+        m_pageHasComposition = false;
+        m_page->confirmComposition(inputMethodString(context, GCS_RESULTSTR));
+    }
+
+    if (changes & GCS_COMPSTR) {
+        String text = inputMethodString(context, GCS_COMPSTR);
+        const unsigned length = text.length();
+        unsigned cursor = length;
+        if (LONG position = ::ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0); position >= 0)
+            cursor = std::min<unsigned>(LOWORD(position), length);
+
+        // Each clause has a line under it, the one being converted a thick line.
+        auto attributes = inputMethodData(context, GCS_COMPATTR);
+        auto clauseData = inputMethodData(context, GCS_COMPCLAUSE);
+        std::span clauses { reinterpret_cast<const DWORD*>(clauseData.span().data()), clauseData.size() / sizeof(DWORD) };
+        Vector<CompositionUnderline> underlines;
+        unsigned anchor = 0;
+        bool hasTarget = false;
+        for (size_t i = 0; i + 1 < clauses.size(); ++i) {
+            unsigned start = clauses[i], end = std::min<unsigned>(clauses[i + 1], length);
+            if (start >= end)
+                continue;
+            bool isTarget = start < attributes.size() && (attributes[start] == ATTR_TARGET_CONVERTED || attributes[start] == ATTR_TARGET_NOTCONVERTED);
+            if (isTarget && !std::exchange(hasTarget, true))
+                anchor = start;
+            underlines.append({ start, end, CompositionUnderlineColor::TextColor, Color::black, isTarget });
+        }
+        if (underlines.isEmpty() && length)
+            underlines.append({ 0, length, CompositionUnderlineColor::TextColor, Color::black, false });
+
+        if (length || m_pageHasComposition)
+            m_page->setComposition(text, WTF::move(underlines), cursor, anchor);
+        m_pageHasComposition = length;
+    } else if (!changes && std::exchange(m_pageHasComposition, false))
+        m_page->setComposition(emptyString(), { }, 0, 0);
+
+    ::ImmReleaseContext(m_window, context);
+}
+
+// The caret (or the clause being converted) in pixels of this window.
+std::optional<RECT> WebView::inputMethodCaretRect() const
+{
+    auto& state = m_page->editorState();
+    if (!state.hasVisualData())
+        return std::nullopt;
+    FloatRect caret = state.visualData->caretRectAtStart;
+    if (caret.height() <= 0)
+        return std::nullopt;
+    caret.scale(m_page->deviceScaleFactor());
+    IntRect rect = enclosingIntRect(caret);
+    return RECT { rect.x(), rect.y(), rect.x() + std::max(1, rect.width()), rect.maxY() };
+}
+
+LRESULT WebView::onInputMethodRequest(WPARAM request, LPARAM lParam, bool& handled)
+{
+    auto caret = inputMethodCaretRect();
+    if (request != IMR_QUERYCHARPOSITION || !lParam || !caret) {
+        handled = false;
+        return 0;
+    }
+
+    auto& position = *reinterpret_cast<IMECHARPOSITION*>(lParam);
+    position.pt = { caret->left, caret->top };
+    ::ClientToScreen(m_window, &position.pt);
+    position.cLineHeight = caret->bottom - caret->top;
+    ::GetClientRect(m_window, &position.rcDocument);
+    ::MapWindowPoints(m_window, nullptr, reinterpret_cast<POINT*>(&position.rcDocument), 2);
+    return TRUE;
+}
+
+// Called when the caret, the focused field or the focus of this window changes.
+void WebView::updateInputMethod()
+{
+    if (m_isBeingDestroyed || !m_window || !m_page || ::GetFocus() != m_window)
+        return;
+
+    // Only text fields take an input method: elsewhere keys are the page's shortcuts, and a password
+    // must not be shown in a candidate window. Not in the middle of a composition: a page that
+    // rebuilds its field has nothing editable for a moment.
+    auto& state = m_page->editorState();
+    bool enable = state.isContentEditable && !state.isInPasswordField;
+    if (enable != m_inputMethodEnabled && !m_isComposing) {
+        m_inputMethodEnabled = enable;
+        ::ImmAssociateContextEx(m_window, nullptr, enable ? IACE_DEFAULT : 0);
+    }
+
+    auto caret = m_inputMethodEnabled ? inputMethodCaretRect() : std::nullopt;
+    if (!caret) {
+        if (std::exchange(m_systemCaretHeight, 0))
+            ::DestroyCaret();
+        return;
+    }
+
+    // Some input methods look for the system caret. It is never shown: the page draws its own.
+    int height = caret->bottom - caret->top;
+    if (height != m_systemCaretHeight && ::CreateCaret(m_window, nullptr, 1, height))
+        m_systemCaretHeight = height;
+    ::SetCaretPos(caret->left, caret->top);
+
+    if (HIMC context = ::ImmGetContext(m_window)) {
+        COMPOSITIONFORM composition { CFS_POINT, { caret->left, caret->top }, { } };
+        ::ImmSetCompositionWindow(context, &composition);
+        CANDIDATEFORM candidate { 0, CFS_EXCLUDE, { caret->left, caret->bottom }, *caret };
+        ::ImmSetCandidateWindow(context, &candidate);
+        ::ImmReleaseContext(m_window, context);
+    }
+}
+
+// The text typed so far stays in the page.
+void WebView::finishInputMethodComposition()
+{
+    if (!m_isComposing)
+        return;
+    if (HIMC context = ::ImmGetContext(m_window)) {
+        ::ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+        ::ImmReleaseContext(m_window, context);
+    }
+}
+
+// The page itself ended the composition.
+void WebView::discardInputMethodComposition()
+{
+    m_pageHasComposition = false;
+    if (!m_isComposing || !m_window)
+        return;
+    if (HIMC context = ::ImmGetContext(m_window)) {
+        ::ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        ::ImmReleaseContext(m_window, context);
+    }
+}
+
 static void drawPageBackground(HDC dc, const WebPageProxy* page, const IntRect& rect)
 {
     auto& backgroundColor = page->backgroundColor();
@@ -990,12 +1167,16 @@ LRESULT WebView::onSetFocusEvent(HWND, UINT, WPARAM, LPARAM lParam, bool& handle
 #if ENABLE(GAMEPAD)
     UIGamepadProvider::singleton().viewBecameActive(*m_page);
 #endif
+    updateInputMethod();
     handled = true;
     return 0;
 }
 
 LRESULT WebView::onKillFocusEvent(HWND, UINT, WPARAM, LPARAM lParam, bool& handled)
 {
+    finishInputMethodComposition();
+    if (std::exchange(m_systemCaretHeight, 0))
+        ::DestroyCaret();
     m_page->activityStateDidChange(ActivityState::IsFocused);
     handled = true;
     return 0;

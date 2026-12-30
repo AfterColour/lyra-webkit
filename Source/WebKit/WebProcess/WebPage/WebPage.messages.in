@@ -605,6 +605,11 @@ messages -> WebPage WantsAsyncDispatchMessage {
     DeleteSurrounding(int64_t offset, unsigned characterCount)
 #endif
 
+#if PLATFORM(WIN)
+    SetComposition(String text, Vector<WebCore::CompositionUnderline> underlines, uint64_t cursor, uint64_t anchor)
+    ConfirmComposition(String text)
+#endif
+
 #if PLATFORM(GTK)
     CollapseSelectionInFrame(WebCore::FrameIdentifier frameID)
 #endif

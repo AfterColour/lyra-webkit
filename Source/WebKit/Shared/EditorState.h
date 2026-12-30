@@ -153,7 +153,7 @@ struct EditorState {
         // Local root frame the rects below are relative to, so the UIProcess can map them to
         // main-frame coordinates when the selection is in a cross-origin subframe.
         Markable<WebCore::FrameIdentifier> rootFrameID;
-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
         WebCore::IntRect caretRectAtStart;
 #endif
 #if PLATFORM(COCOA)

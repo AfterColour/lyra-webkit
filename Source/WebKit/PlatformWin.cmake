@@ -128,6 +128,7 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
 
 list(APPEND WebKit_PRIVATE_LIBRARIES
     comctl32
+    imm32
     ole32
     shell32
     userenv

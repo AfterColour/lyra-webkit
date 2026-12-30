@@ -105,6 +105,10 @@ public:
 
     void close();
 
+    // Lyra: input methods (Chinese, Japanese, Korean...).
+    void updateInputMethod();
+    void discardInputMethodComposition();
+
     void startDrag(WebCore::DragDataMap&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&& image, WebCore::IntPoint hotspot);
 
 private:
@@ -143,6 +147,10 @@ private:
     LRESULT onMenuCommand(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
     LRESULT onRawInput(HWND hWnd, UINT message, WPARAM, LPARAM, bool& handled);
     void clipCursorToView();
+    void finishInputMethodComposition();
+    void onInputMethodComposition(LPARAM);
+    std::optional<RECT> inputMethodCaretRect() const;
+    LRESULT onInputMethodRequest(WPARAM, LPARAM, bool& handled);
     static Vector<WebView*>& allWebViews();
 
     void paint(HDC, const WebCore::IntRect& dirtyRect);
@@ -205,6 +213,12 @@ private:
     POINT m_pointerLockPoint { }; // Client coordinates where the cursor was when the lock began.
     std::optional<POINT> m_lastRawAbsolutePoint; // For Raw Input devices that report absolute positions.
     std::optional<POINT> m_lastMouseScreenPoint;
+
+    // Lyra: input method state.
+    bool m_inputMethodEnabled { true };
+    bool m_isComposing { false }; // Between WM_IME_STARTCOMPOSITION and WM_IME_ENDCOMPOSITION.
+    bool m_pageHasComposition { false }; // The page shows text that is not confirmed yet.
+    int m_systemCaretHeight { 0 }; // 0: there is none.
 
     COMPtr<WebViewDropTarget> m_dropTarget;
     std::optional<PendingDrag> m_pendingDrag;

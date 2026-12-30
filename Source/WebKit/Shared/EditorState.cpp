@@ -123,7 +123,7 @@ TextStream& operator<<(TextStream& ts, const EditorState& editorState)
     if (editorState.hasVisualData()) {
         TextStream::GroupScope scope(ts);
         ts << "visualData"_s;
-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
         if (editorState.visualData->caretRectAtStart != IntRect())
             ts.dumpProperty("caretRectAtStart"_s, editorState.visualData->caretRectAtStart);
 #endif
@@ -171,7 +171,7 @@ void EditorState::clipOwnedRectExtentsToNumericLimits()
         visualData.markedTextCaretRectAtStart = visualData.markedTextCaretRectAtStart.toRectWithExtentsClippedToNumericLimits();
         visualData.markedTextCaretRectAtEnd = visualData.markedTextCaretRectAtEnd.toRectWithExtentsClippedToNumericLimits();
 #endif
-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
         visualData.caretRectAtStart = visualData.caretRectAtStart.toRectWithExtentsClippedToNumericLimits();
 #else
         UNUSED_PARAM(visualData);
@@ -189,7 +189,7 @@ void EditorState::move(float x, float y)
     if (!x && !y)
         return;
 
-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
     int roundedX = std::round(x);
     int roundedY = std::round(y);
     visualData->caretRectAtStart.move(roundedX, roundedY);

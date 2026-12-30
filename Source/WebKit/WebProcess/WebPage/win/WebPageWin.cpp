@@ -33,6 +33,10 @@
 #include "WebPageProxyMessages.h"
 #include "WebProcess.h"
 #include <WebCore/BackForwardController.h>
+#include <WebCore/BoundaryPoint.h>
+#include <WebCore/CompositionHighlight.h>
+#include <WebCore/CompositionUnderline.h>
+#include <WebCore/DocumentView.h>
 #include <WebCore/Editor.h>
 #include <WebCore/EventHandler.h>
 #include <WebCore/EventNames.h>
@@ -48,7 +52,9 @@
 #include <WebCore/PointerCharacteristics.h>
 #include <WebCore/Settings.h>
 #include <WebCore/SharedBuffer.h>
+#include <WebCore/TextIterator.h>
 #include <WebCore/UserAgent.h>
+#include <WebCore/VisiblePosition.h>
 #include <WebCore/WindowsKeyboardCodes.h>
 #include <array>
 
@@ -67,8 +73,71 @@ void WebPage::platformDetach()
 {
 }
 
-void WebPage::getPlatformEditorState(LocalFrame&, EditorState&) const
+void WebPage::getPlatformEditorState(LocalFrame& frame, EditorState& result) const
 {
+    RefPtr view = frame.view();
+    if (!result.hasPostLayoutAndVisualData() || !view || view->needsLayout())
+        return;
+
+    // Lyra: where the input method puts its candidate window: at the caret, or at the clause being
+    // converted while there is a composition.
+    IntRect caret = frame.selection().absoluteCaretBounds();
+    if (auto range = frame.editor().compositionRange()) {
+        auto position = makeContainerOffsetPosition(resolveCharacterLocation(*range, m_compositionAnchor));
+        if (auto bounds = VisiblePosition { position }.absoluteCaretBounds(); !bounds.isEmpty())
+            caret = bounds;
+    }
+    result.visualData->caretRectAtStart = view->contentsToRootView(caret);
+}
+
+static RefPtr<LocalFrame> targetFrameForEditing(WebPage& page)
+{
+    RefPtr frame = page.corePage()->focusController().focusedOrMainFrame();
+    if (!frame || !frame->editor().canEdit())
+        return nullptr;
+
+    // Script may have made the composition's parent node not editable, or removed it: changing the
+    // composition is not safe then.
+    if (frame->editor().hasComposition()) {
+        if (auto range = frame->editor().compositionRange(); range && !range->startContainer().isContentEditable())
+            return nullptr;
+    }
+    return frame;
+}
+
+void WebPage::setComposition(const String& text, const Vector<CompositionUnderline>& underlines, uint64_t cursor, uint64_t anchor)
+{
+    RefPtr frame = targetFrameForEditing(*this);
+    if (!frame)
+        return;
+
+    Ref editor = frame->editor();
+    if (text.isEmpty()) {
+        m_compositionAnchor = 0;
+        if (editor->hasComposition())
+            editor->confirmComposition(emptyString());
+        return;
+    }
+
+    cursor = std::min<uint64_t>(cursor, text.length());
+    m_compositionAnchor = std::min<uint64_t>(anchor, text.length());
+    editor->setComposition(text, underlines, { }, { }, cursor, cursor);
+}
+
+void WebPage::confirmComposition(const String& text)
+{
+    RefPtr frame = targetFrameForEditing(*this);
+    if (!frame)
+        return;
+
+    m_compositionAnchor = 0;
+    Ref editor = frame->editor();
+    if (editor->hasComposition())
+        editor->confirmComposition(text);
+    else if (!text.isEmpty()) {
+        // Text without a composition before it (punctuation, for example) is ordinary typing.
+        editor->insertText(text, nullptr);
+    }
 }
 
 bool WebPage::platformCanHandleRequest(const ResourceRequest&)

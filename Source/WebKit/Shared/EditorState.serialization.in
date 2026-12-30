@@ -119,7 +119,7 @@ using WebCore::ScrollOffset = WebCore::IntPoint;
 
 [Nested] struct WebKit::EditorState::VisualData {
     Markable<WebCore::FrameIdentifier> rootFrameID;
-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
     WebCore::IntRect caretRectAtStart;
 #endif
 #if PLATFORM(COCOA)

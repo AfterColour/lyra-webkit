@@ -315,6 +315,14 @@ public:
     GeolocationPermissionRequestManagerProxy geolocationPermissionRequestManager;
     HiddenPageThrottlingAutoIncreasesCounter::Token hiddenPageDOMTimerThrottlingAutoIncreasesCount;
     Deque<Ref<NativeWebKeyboardEvent>> keyEventQueue;
+#if PLATFORM(WIN)
+    // Lyra: input method text that must not overtake the key events typed before it.
+    struct PendingInputMethodUpdate {
+        size_t keyEventsBefore { 0 };
+        Function<void()> send;
+    };
+    Deque<PendingInputMethodUpdate> pendingInputMethodUpdates;
+#endif
     WebCore::RectEdges<bool> mainFramePinnedState { true, true, true, true };
     WebCore::LayoutPoint maxStableLayoutViewportOrigin;
     WebCore::FloatSize maximumUnobscuredSize;

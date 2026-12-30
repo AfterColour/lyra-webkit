@@ -2256,6 +2256,9 @@ void WebPageProxy::close()
     flushPendingDragUpdateCallbacks();
 #endif
     internals().keyEventQueue.clear();
+#if PLATFORM(WIN)
+    internals().pendingInputMethodUpdates.clear();
+#endif
     m_pendingCrossProcessFocusSearchCount = 0;
     m_isDeferringKeyEventsForCrossProcessFocusSearch = false;
     flushPendingKeyEventCallbacks();
@@ -16462,6 +16465,8 @@ void WebPageProxy::compositionWasCanceled()
 #if PLATFORM(COCOA)
     if (RefPtr pageClient = this->pageClient())
         pageClient->notifyInputContextAboutDiscardedComposition();
+#elif PLATFORM(WIN)
+    didDiscardComposition();
 #endif
 }
 
@@ -17642,6 +17647,10 @@ void WebPageProxy::keyEventHandlingCompleted(bool handled)
     Ref event = internals().keyEventQueue.takeFirst();
 
 #if PLATFORM(WIN)
+    for (auto& update : internals().pendingInputMethodUpdates) {
+        if (update.keyEventsBefore)
+            --update.keyEventsBefore;
+    }
     if (!handled && event->type() == WebEventType::RawKeyDown)
         dispatchPendingCharEvents(event);
 #endif
@@ -17656,6 +17665,9 @@ void WebPageProxy::keyEventHandlingCompleted(bool handled)
             sendKeyEvent(WTF::move(nextEvent));
         }
     }
+#if PLATFORM(WIN)
+    sendPendingInputMethodUpdates();
+#endif
 
     // The call to doneWithKeyEvent may close this WebPage.
     // Protect against this being destroyed.
@@ -18775,6 +18787,9 @@ void WebPageProxy::resetStateAfterProcessExited(ProcessTerminationReason termina
     flushPendingDragUpdateCallbacks();
 #endif
     internals().keyEventQueue.clear();
+#if PLATFORM(WIN)
+    internals().pendingInputMethodUpdates.clear();
+#endif
     m_pendingCrossProcessFocusSearchCount = 0;
     m_isDeferringKeyEventsForCrossProcessFocusSearch = false;
     flushPendingKeyEventCallbacks();

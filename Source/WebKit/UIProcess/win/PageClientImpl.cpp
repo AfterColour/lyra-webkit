@@ -305,6 +305,16 @@ bool PageClientImpl::handleRunOpenPanel(const WebPageProxy&, const WebFrameProxy
     return false;
 }
 
+void PageClientImpl::editorStateDidChange()
+{
+    m_view.updateInputMethod();
+}
+
+void PageClientImpl::didDiscardComposition()
+{
+    m_view.discardInputMethodComposition();
+}
+
 void PageClientImpl::didChangeContentSize(const IntSize& size)
 {
     notImplemented();

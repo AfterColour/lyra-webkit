@@ -978,11 +978,17 @@ void TextureMapper::drawBlurred(const BitmapTexture& sourceTexture, const FloatR
     draw(rect, TransformationMatrix(), program.get(), GL_TRIANGLE_FAN, { });
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sourceTexture, const BlurFilterOperation& blurFilter)
+// The lengths of a filter are in the layer's own units, the surface it is applied to is in device pixels.
+static float filterScale(const TransformationMatrix& layerToSurface)
+{
+    return std::sqrt(std::abs(layerToSurface.m11() * layerToSurface.m22() - layerToSurface.m12() * layerToSurface.m21()));
+}
+
+RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sourceTexture, const BlurFilterOperation& blurFilter, const TransformationMatrix& layerToSurface)
 {
     const auto& textureSize = sourceTexture->size();
-    float radiusX = blurFilter.stdDeviation();
-    float radiusY = blurFilter.stdDeviation();
+    float radiusX = blurFilter.stdDeviation() * filterScale(layerToSurface);
+    float radiusY = radiusX;
 
     if (radiusX < MinBlurRadius && radiusY < MinBlurRadius)
         return sourceTexture;
@@ -1060,7 +1066,7 @@ RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sour
     return resultTexture;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>& sourceTexture, const DropShadowFilterOperation& dropShadowFilter)
+RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>& sourceTexture, const DropShadowFilterOperation& dropShadowFilter, const TransformationMatrix& layerToSurface)
 {
     const auto& textureSize = sourceTexture->size();
     auto& texturePool = BitmapTexturePool::singleton();
@@ -1068,7 +1074,7 @@ RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>
     RefPtr<BitmapTexture> contentTexture = texturePool.acquireTexture(textureSize, { BitmapTexture::Flags::SupportsAlpha });
     IntSize currentSize = textureSize;
     IntSize targetSize = currentSize;
-    float radius = float(dropShadowFilter.stdDeviation());
+    float radius = float(dropShadowFilter.stdDeviation()) * filterScale(layerToSurface);
     bool shouldBlur = radius >= MinBlurRadius;
 
     if (shouldBlur) {
@@ -1090,7 +1096,10 @@ RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>
             std::max((currentSize.height() + 1) / 2, targetSize.height())
         );
 
-        FloatPoint targetPoint = dropShadowFilter.location();
+        FloatPoint location = dropShadowFilter.location();
+        FloatPoint targetPoint(
+            location.x() * layerToSurface.m11() + location.y() * layerToSurface.m21(),
+            location.x() * layerToSurface.m12() + location.y() * layerToSurface.m22());
 
         if (shouldBlur) {
             float scaleX = float(nextSize.width()) / currentSize.width();
@@ -1205,7 +1214,7 @@ RefPtr<BitmapTexture> TextureMapper::applySinglePassFilter(RefPtr<BitmapTexture>
     return resultTexture;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceTexture, const FilterOperations& filters, bool defersLastPass)
+RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceTexture, const FilterOperations& filters, const TransformationMatrix& layerToSurface, bool defersLastPass)
 {
     if (filters.isEmpty())
         return sourceTexture;
@@ -1217,7 +1226,7 @@ RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceT
     size_t i = 0;
     for (const auto& filter : filters) {
         bool lastFilter = lastFilterIndex == i;
-        surface = applyFilter(surface, filter, defersLastPass && lastFilter);
+        surface = applyFilter(surface, filter, layerToSurface, defersLastPass && lastFilter);
         ++i;
     }
 
@@ -1225,7 +1234,7 @@ RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceT
     return surface;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTexture, const Ref<const FilterOperation>& filter, bool defersLastPass)
+RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTexture, const Ref<const FilterOperation>& filter, const TransformationMatrix& layerToSurface, bool defersLastPass)
 {
     switch (filter->type()) {
     case FilterOperation::Type::Grayscale:
@@ -1238,9 +1247,9 @@ RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTe
     case FilterOperation::Type::Opacity:
         return applySinglePassFilter(sourceTexture, filter, defersLastPass);
     case FilterOperation::Type::Blur:
-        return applyBlurFilter(sourceTexture, static_cast<const BlurFilterOperation&>(filter.get()));
+        return applyBlurFilter(sourceTexture, static_cast<const BlurFilterOperation&>(filter.get()), layerToSurface);
     case FilterOperation::Type::DropShadow:
-        return applyDropShadowFilter(sourceTexture, static_cast<const DropShadowFilterOperation&>(filter.get()));
+        return applyDropShadowFilter(sourceTexture, static_cast<const DropShadowFilterOperation&>(filter.get()), layerToSurface);
     default:
         ASSERT_NOT_REACHED();
         return nullptr;

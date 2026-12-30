@@ -134,6 +134,10 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderLayerCompositor);
 static const int canvasAreaThresholdRequiringCompositing = 50 * 100;
 #endif
 
+#if USE(GRAPHICS_LAYER_WC)
+static constexpr uint64_t filterAreaThresholdRequiringCompositing = 256 * 256;
+#endif
+
 using namespace HTMLNames;
 
 struct ScrollingTreeState {
@@ -3450,7 +3454,7 @@ bool RenderLayerCompositor::requiresCompositingLayer(const RenderLayer& layer, R
         || requiresCompositingForAnimation(renderer)
         || requiresCompositingForPosition(renderer, *rendererLayer, queryData)
         || requiresCompositingForCanvas(renderer)
-        || requiresCompositingForFilters(renderer)
+        || requiresCompositingForFilters(renderer, queryData)
         || requiresCompositingForWillChange(renderer)
         || requiresCompositingForBackfaceVisibility(renderer)
         || requiresCompositingForViewTransition(renderer)
@@ -3568,7 +3572,7 @@ bool RenderLayerCompositor::requiresOwnBackingStore(const RenderLayer& layer, co
         || requiresCompositingForAnimation(renderer)
         || requiresCompositingForPosition(renderer, layer, queryData)
         || requiresCompositingForCanvas(renderer)
-        || requiresCompositingForFilters(renderer)
+        || requiresCompositingForFilters(renderer, queryData)
         || requiresCompositingForWillChange(renderer)
         || requiresCompositingForBackfaceVisibility(renderer)
         || requiresCompositingForViewTransition(renderer)
@@ -3648,7 +3652,7 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
     if (requiresCompositingForAnimation(renderer))
         reasons.add(CompositingReason::Animation);
 
-    if (requiresCompositingForFilters(renderer))
+    if (requiresCompositingForFilters(renderer, queryData))
         reasons.add(CompositingReason::Filters);
 
     if (requiresCompositingForWillChange(renderer))
@@ -4233,7 +4237,21 @@ bool RenderLayerCompositor::requiresCompositingForCanvas(RenderLayerModelObject&
     return false;
 }
 
-bool RenderLayerCompositor::requiresCompositingForFilters(RenderLayerModelObject& renderer) const
+#if USE(GRAPHICS_LAYER_WC)
+// The compositor has no blend modes. What blends has to be painted into the same layer as what it blends with.
+static bool blendsWithOtherContent(const RenderLayer& layer)
+{
+    if (layer.hasBlendMode())
+        return true;
+    for (CheckedPtr ancestor = layer.parent(); ancestor; ancestor = ancestor->parent()) {
+        if (ancestor->hasNotIsolatedBlendingDescendants())
+            return true;
+    }
+    return false;
+}
+#endif
+
+bool RenderLayerCompositor::requiresCompositingForFilters(RenderLayerModelObject& renderer, RequiresCompositingData& queryData) const
 {
     if (renderer.hasBackdropFilter())
         return true;
@@ -4241,6 +4259,22 @@ bool RenderLayerCompositor::requiresCompositingForFilters(RenderLayerModelObject
 #if HAVE(CORE_MATERIAL)
     if (renderer.hasAppleVisualEffect())
         return true;
+#endif
+
+#if USE(GRAPHICS_LAYER_WC)
+    // Outside of compositing, the filter is applied by the CPU, again for every repaint of what is inside:
+    // a blurred banner with an animation in it ran at 5 frames per second. The compositor applies it on the GPU.
+    // Small elements stay where they are, they are cheap and there can be hundreds of them.
+    if (renderer.hasFilter() && !renderer.style().filter().hasReferenceFilter() && m_compositingPolicy == CompositingPolicy::Normal) {
+        if (queryData.layoutUpToDate == LayoutUpToDate::No) {
+            queryData.reevaluateAfterLayout = true;
+            return renderer.isComposited();
+        }
+        CheckedPtr layer = renderer.layer();
+        return layer && layer->size().unclampedArea() >= filterAreaThresholdRequiringCompositing && !blendsWithOtherContent(*layer);
+    }
+#else
+    UNUSED_PARAM(queryData);
 #endif
 
     if (!(m_compositingTriggers & ChromeClient::FilterTrigger))

@@ -568,7 +568,7 @@ private:
     bool requiresCompositingForViewTransition(RenderLayerModelObject&) const;
     bool requiresCompositingForVideo(RenderLayerModelObject&) const;
     bool requiresCompositingForCanvas(RenderLayerModelObject&) const;
-    NODELETE bool requiresCompositingForFilters(RenderLayerModelObject&) const;
+    bool requiresCompositingForFilters(RenderLayerModelObject&, RequiresCompositingData&) const;
     bool requiresCompositingForWillChange(RenderLayerModelObject&) const;
     NODELETE bool requiresCompositingForModel(RenderLayerModelObject&) const;
     NODELETE bool requiresCompositingForSpatialPortal(RenderLayerModelObject&) const;

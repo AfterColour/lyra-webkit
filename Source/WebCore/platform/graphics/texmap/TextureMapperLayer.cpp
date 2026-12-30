@@ -919,7 +919,9 @@ void TextureMapperLayer::paintIntoSurface(TextureMapperPaintOptions& options)
     bool hasMask = !!m_state.maskLayer;
     bool hasReplicaMask = options.replicaLayer == this && m_state.replicaLayer->m_state.maskLayer;
     bool defersLastFilterPass = !hasMask && !hasReplicaMask;
-    options.surface = options.textureMapper.applyFilters(options.surface, m_currentFilters, defersLastFilterPass);
+    TransformationMatrix layerToSurface(options.transform);
+    layerToSurface.multiply(m_layerTransforms.combined);
+    options.surface = options.textureMapper.applyFilters(options.surface, m_currentFilters, layerToSurface, defersLastFilterPass);
     options.textureMapper.bindSurface(options.surface.get());
     if (hasMask)
         m_state.maskLayer->applyMask(options);

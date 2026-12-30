@@ -53,27 +53,38 @@
 
 namespace WebKit {
 
+// Set a default sizes based on InspectorFrontendClientLocal.
+static constexpr unsigned s_defaultAttachedSize = 300;
+static constexpr unsigned s_minimumAttachedHeight = 250;
+static const float s_maximumAttachedHeightRatio = 0.75;
+static constexpr unsigned s_minimumAttachedWidth = 500;
+
+// What the page leaves free for the inspector until that has drawn, in pixels: Windows does not keep
+// what is drawn in a window that is covered altogether.
+static constexpr int placeBeforeDrawing = 1;
+
 static const LPCWSTR WebInspectorUIProxyPointerProp = L"WebInspectorUIProxyPointer";
 static const LPCWSTR WebInspectorUIProxyClassName = L"WebInspectorUIProxyClass";
 
-struct InspectedWindowInfo {
-    int left;
-    int top;
-    int viewWidth;
-    int viewHeight;
-    int parentWidth;
-    int parentHeight;
-};
-
-static InspectedWindowInfo getInspectedWindowInfo(HWND inspectedWindow, HWND parentWindow)
+// What was drawn while the window was covered is not always kept: it gets new frames when it comes
+// into view, or its background is seen for some time.
+static void drawAfterUncovering(WebPageProxy& page, unsigned times = 2)
 {
-    RECT rect;
-    ::GetClientRect(inspectedWindow, &rect);
-    ::MapWindowPoints(inspectedWindow, parentWindow, (LPPOINT)&rect, 2);
+    if (!page.hasRunningProcess())
+        return;
+    page.updateRenderingWithForcedRepaint([weakPage = WeakPtr { page }, times] {
+        RefPtr page = weakPage.get();
+        if (page && times > 1)
+            drawAfterUncovering(*page, times - 1);
+    });
+}
 
-    RECT parentRect;
-    ::GetClientRect(parentWindow, &parentRect);
-    return { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, parentRect.right - parentRect.left, parentRect.bottom - parentRect.top };
+static RECT rectInParent(HWND window)
+{
+    RECT rect { };
+    ::GetClientRect(window, &rect);
+    ::MapWindowPoints(window, ::GetParent(window), reinterpret_cast<POINT*>(&rect), 2);
+    return rect;
 }
 
 static String systemErrorMessage(DWORD errorCode)
@@ -136,17 +147,33 @@ void WebInspectorUIProxy::windowReceivedMessage(HWND hwnd, UINT msg, WPARAM, LPA
 {
     switch (msg) {
     case WM_WINDOWPOSCHANGING: {
-        if (!m_isAttached)
+        if (!m_isDocked)
             return;
 
         auto windowPos = reinterpret_cast<WINDOWPOS*>(lParam);
 
-        if (windowPos->flags & SWP_NOSIZE)
-            return;
+        // The inspector goes away and comes back together with its page (another tab).
+        if (windowPos->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))
+            ::ShowWindow(m_inspectorViewWindow, windowPos->flags & SWP_SHOWWINDOW ? SW_SHOWNA : SW_HIDE);
 
-        HWND parent = GetParent(hwnd);
-        RECT parentRect;
-        GetClientRect(parent, &parentRect);
+        if (windowPos->flags & SWP_NOSIZE) {
+            if (!(windowPos->flags & SWP_NOMOVE)) {
+                RECT inspectorRect = rectInParent(m_inspectorViewWindow);
+                int dx = windowPos->x - m_dockingArea.left;
+                int dy = windowPos->y - m_dockingArea.top;
+                ::SetWindowPos(m_inspectorViewWindow, 0, inspectorRect.left + dx, inspectorRect.top + dy, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+                ::OffsetRect(&m_dockingArea, dx, dy);
+                if (m_attachmentSide == AttachmentSide::Left)
+                    windowPos->x += m_hasDockedPlace ? inspectorRect.right - inspectorRect.left : placeBeforeDrawing;
+            }
+            return;
+        }
+
+        if (windowPos->flags & SWP_NOMOVE) {
+            windowPos->x = m_dockingArea.left;
+            windowPos->y = m_dockingArea.top;
+        }
+        m_dockingArea = { windowPos->x, windowPos->y, windowPos->x + windowPos->cx, windowPos->y + windowPos->cy };
 
         RECT inspectorRect;
         GetClientRect(m_inspectorViewWindow, &inspectorRect);
@@ -154,15 +181,21 @@ void WebInspectorUIProxy::windowReceivedMessage(HWND hwnd, UINT msg, WPARAM, LPA
         switch (m_attachmentSide) {
         case AttachmentSide::Bottom: {
             unsigned inspectorHeight = WebCore::InspectorFrontendClientLocal::constrainedAttachedWindowHeight(inspectorRect.bottom - inspectorRect.top, windowPos->cy);
-            windowPos->cy -= inspectorHeight;
-            ::SetWindowPos(m_inspectorViewWindow, 0, windowPos->x, windowPos->y + windowPos->cy, windowPos->cx, inspectorHeight, SWP_NOZORDER);
+            ::SetWindowPos(m_inspectorViewWindow, 0, windowPos->x, m_dockingArea.bottom - inspectorHeight, windowPos->cx, inspectorHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+            windowPos->cy -= m_hasDockedPlace ? inspectorHeight : placeBeforeDrawing;
             break;
         }
         case AttachmentSide::Left:
         case AttachmentSide::Right: {
             unsigned inspectorWidth = WebCore::InspectorFrontendClientLocal::constrainedAttachedWindowWidth(inspectorRect.right - inspectorRect.left, windowPos->cx);
-            windowPos->cx -= inspectorWidth;
-            ::SetWindowPos(m_inspectorViewWindow, 0, windowPos->x + windowPos->cx, windowPos->y, inspectorWidth, windowPos->cy, SWP_NOZORDER);
+            bool left = m_attachmentSide == AttachmentSide::Left;
+            ::SetWindowPos(m_inspectorViewWindow, 0, left ? m_dockingArea.left : m_dockingArea.right - inspectorWidth, windowPos->y, inspectorWidth, windowPos->cy, SWP_NOZORDER | SWP_NOACTIVATE);
+            int place = m_hasDockedPlace ? inspectorWidth : placeBeforeDrawing;
+            windowPos->cx -= place;
+            if (left) {
+                windowPos->x += place;
+                windowPos->flags &= ~SWP_NOMOVE;
+            }
             break;
         }
         default:
@@ -299,10 +332,15 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
         nullptr, // didRemoveNavigationGestureSnapshot
     };
 
-    RECT r = { 0, 0, static_cast<LONG>(initialWindowWidth), static_cast<LONG>(initialWindowHeight) };
     RefPtr page = inspectedPage();
     m_inspectedViewWindow = reinterpret_cast<HWND>(page->viewWidget());
     m_inspectedViewParentWindow = ::GetParent(m_inspectedViewWindow);
+    // It loads and draws outside of the parent window, in about the size it is going to have, and
+    // comes into view when it is ready.
+    RECT inspectedWindowRect;
+    ::GetClientRect(m_inspectedViewWindow, &inspectedWindowRect);
+    LONG width = std::max<LONG>(inspectedWindowRect.right, initialWindowWidth);
+    RECT r = { -width - 100, 0, -100, static_cast<LONG>(s_defaultAttachedSize * page->intrinsicDeviceScaleFactor()) };
     auto view = WebView::create(r, pageConfiguration, m_inspectedViewParentWindow);
     m_inspectorView = &view.leakRef();
     RefPtr inspectorPage = m_inspectorView->page();
@@ -319,9 +357,24 @@ void WebInspectorUIProxy::platformCloseFrontendPageAndWindow()
     WebCore::WindowMessageBroadcaster::removeListener(m_inspectedViewWindow, this);
     m_inspectorView = nullptr;
     m_inspectorPage = nullptr;
-    if (m_inspectorViewWindow) {
-        ::DestroyWindow(m_inspectorViewWindow);
-        m_inspectorViewWindow = nullptr;
+    if (HWND window = std::exchange(m_inspectorViewWindow, nullptr)) {
+        RefPtr inspectedPage = m_inspectedPage.get();
+        if (::GetParent(window) == m_inspectedViewParentWindow && inspectedPage && inspectedPage->hasRunningProcess()) {
+            // The inspector covers its place until the page, which has it back, has drawn there.
+            auto destroy = [window, parent = m_inspectedViewParentWindow, weakPage = WeakPtr { *inspectedPage }] {
+                if (!::IsWindow(window) || ::GetParent(window) != parent)
+                    return;
+                ::DestroyWindow(window);
+                if (RefPtr page = weakPage.get())
+                    drawAfterUncovering(*page);
+            };
+            inspectedPage->updateRenderingWithForcedRepaint([destroy] {
+                // (the GPU process has it now, and shows it in one of the next frames)
+                RunLoop::mainSingleton().dispatchAfter(100_ms, [destroy] { destroy(); });
+            });
+            RunLoop::mainSingleton().dispatchAfter(400_ms, [destroy] { destroy(); });
+        } else
+            ::DestroyWindow(window);
     }
     if (m_inspectorDetachWindow) {
         ::RemoveProp(m_inspectorDetachWindow, WebInspectorUIProxyPointerProp);
@@ -347,12 +400,6 @@ DebuggableInfoData WebInspectorUIProxy::infoForLocalDebuggable()
     // FIXME <https://webkit.org/b/205537>: this should infer more useful data.
     return DebuggableInfoData::empty();
 }
-
-// Set a default sizes based on InspectorFrontendClientLocal.
-static constexpr unsigned s_defaultAttachedSize = 300;
-static constexpr unsigned s_minimumAttachedHeight = 250;
-static const float s_maximumAttachedHeightRatio = 0.75;
-static constexpr unsigned s_minimumAttachedWidth = 500;
 
 bool WebInspectorUIProxy::platformCanAttach(bool)
 {
@@ -381,8 +428,9 @@ void WebInspectorUIProxy::platformAttach()
 
     WebCore::WindowMessageBroadcaster::addListener(m_inspectedViewWindow, this);
 
-    RECT inspectedWindowRect;
-    ::GetClientRect(m_inspectedViewWindow, &inspectedWindowRect);
+    if (!std::exchange(m_isDocked, true))
+        m_dockingArea = rectInParent(m_inspectedViewWindow);
+    RECT inspectedWindowRect = m_dockingArea;
 
     if (m_attachmentSide == AttachmentSide::Bottom) {
         unsigned inspectedWindowHeight = (inspectedWindowRect.bottom - inspectedWindowRect.top) / deviceScaleFactor;
@@ -398,6 +446,22 @@ void WebInspectorUIProxy::platformAttach()
 
 void WebInspectorUIProxy::platformDetach()
 {
+    m_hasDockedPlace = false;
+    if (std::exchange(m_isDocked, false) && ::IsWindow(m_inspectedViewWindow)) {
+        // The page gets its place back.
+        RECT area = m_dockingArea;
+        WebCore::WindowMessageBroadcaster::removeListener(m_inspectedViewWindow, this);
+        if (m_closing && m_inspectorViewWindow) {
+            // Just above the page, see platformCloseFrontendPageAndWindow.
+            HWND above = ::GetWindow(m_inspectedViewWindow, GW_HWNDPREV);
+            if (above != m_inspectorViewWindow)
+                ::SetWindowPos(m_inspectorViewWindow, above ? above : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        ::SetWindowPos(m_inspectedViewWindow, 0, area.left, area.top, area.right - area.left, area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (m_closing)
+        return; // (platformCloseFrontendPageAndWindow comes next)
+
     if (!protect(inspectedPage())->hasRunningProcess())
         return;
 
@@ -409,35 +473,62 @@ void WebInspectorUIProxy::platformDetach()
         ::SetProp(m_inspectorDetachWindow, WebInspectorUIProxyPointerProp, reinterpret_cast<HANDLE>(this));
     }
 
-    WebCore::WindowMessageBroadcaster::removeListener(m_inspectedViewWindow, this);
-
     RECT rect;
     ::GetClientRect(m_inspectorDetachWindow, &rect);
-    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow);
     ::SetParent(m_inspectorViewWindow, m_inspectorDetachWindow);
     ::SetWindowPos(m_inspectorViewWindow, 0, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER);
-    ::SetWindowPos(m_inspectedViewWindow, 0, windowInfo.left, windowInfo.top, windowInfo.parentWidth - windowInfo.left, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
 
     if (m_isVisible)
         ::ShowWindow(m_inspectorDetachWindow, SW_SHOW);
 }
 
+void WebInspectorUIProxy::layoutDocked(unsigned size)
+{
+    if (!m_isDocked)
+        return;
+    size *= protect(inspectorPage())->deviceScaleFactor();
+    RECT area = m_dockingArea;
+    int width = area.right - area.left;
+    int height = area.bottom - area.top;
+    // Until the page makes room for the inspector, it is behind the page.
+    if (m_attachmentSide == AttachmentSide::Bottom)
+        ::SetWindowPos(m_inspectorViewWindow, m_inspectedViewWindow, area.left, area.bottom - size, width, size, SWP_NOACTIVATE);
+    else
+        ::SetWindowPos(m_inspectorViewWindow, m_inspectedViewWindow, m_attachmentSide == AttachmentSide::Left ? area.left : area.right - size, area.top, size, height, SWP_NOACTIVATE);
+
+    layoutInspectedPage();
+    if (m_hasDockedPlace)
+        return;
+    // It draws there first, so that nothing black is seen in its place.
+    auto makeRoom = [this, protectedThis = Ref { *this }] {
+        if (!m_isDocked || std::exchange(m_hasDockedPlace, true))
+            return;
+        layoutInspectedPage();
+        if (RefPtr page = inspectorPage())
+            drawAfterUncovering(*page);
+    };
+    protect(inspectorPage())->updateRenderingWithForcedRepaint([makeRoom] {
+        // (the GPU process has it now, and shows it in one of the next frames)
+        RunLoop::mainSingleton().dispatchAfter(100_ms, [makeRoom] { makeRoom(); });
+    });
+    RunLoop::mainSingleton().dispatchAfter(400_ms, [makeRoom] { makeRoom(); });
+}
+
+void WebInspectorUIProxy::layoutInspectedPage()
+{
+    // (windowReceivedMessage takes the inspector's part off)
+    RECT area = m_dockingArea;
+    ::SetWindowPos(m_inspectedViewWindow, 0, area.left, area.top, area.right - area.left, area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void WebInspectorUIProxy::platformSetAttachedWindowHeight(unsigned height)
 {
-    auto deviceScaleFactor = protect(inspectorPage())->deviceScaleFactor();
-    height *= deviceScaleFactor;
-    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow);
-    ::SetWindowPos(m_inspectorViewWindow, 0, windowInfo.left, windowInfo.parentHeight - height, windowInfo.parentWidth - windowInfo.left, height, SWP_NOZORDER);
-    ::SetWindowPos(m_inspectedViewWindow, 0, windowInfo.left, windowInfo.top, windowInfo.parentWidth - windowInfo.left, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
+    layoutDocked(height);
 }
 
 void WebInspectorUIProxy::platformSetAttachedWindowWidth(unsigned width)
 {
-    auto deviceScaleFactor = protect(inspectorPage())->deviceScaleFactor();
-    width *= deviceScaleFactor;
-    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow);
-    ::SetWindowPos(m_inspectorViewWindow, 0, windowInfo.parentWidth - width, windowInfo.top, width, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
-    ::SetWindowPos(m_inspectedViewWindow, 0, windowInfo.left, windowInfo.top, windowInfo.parentWidth - windowInfo.left, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
+    layoutDocked(width);
 }
 
 void WebInspectorUIProxy::platformSetSheetRect(const WebCore::FloatRect&)

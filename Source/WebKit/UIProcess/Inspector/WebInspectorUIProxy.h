@@ -383,6 +383,13 @@ private:
     HWND m_inspectedViewParentWindow { nullptr };
     HWND m_inspectorViewWindow { nullptr };
     HWND m_inspectorDetachWindow { nullptr };
+    void layoutDocked(unsigned inspectorSize);
+    void layoutInspectedPage();
+    bool m_isDocked { false }; // the inspector's view is beside the page's
+    bool m_hasDockedPlace { false }; // the page has made room for it
+    // The place of both: what the page has without the inspector, given by its application. (Not the
+    // whole parent window: there can be other things in it.)
+    RECT m_dockingArea { };
     RefPtr<WebView> m_inspectorView;
 #endif
 };

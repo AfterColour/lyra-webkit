@@ -58,10 +58,13 @@ public:
     // The window's client size, which the swap chain follows.
     WebCore::IntSize clientSize() const;
     // Lyra: ANGLE gives the window's swap chain a new size only after a frame was presented, so
-    // the first frame after a resize is shown at the old size (a stale strip where the window
-    // grew). With the context current, resize it now when the window already has the height of
-    // the content about to be drawn (then the content lines up with the top of the window).
-    void fitSwapChainToWindow(int contentHeight);
+    // the first frame after a resize would be shown at the old size (a stale strip where the window
+    // grew). With the context current, resizes it now and returns its size. It is the viewport to draw
+    // with: content of another size (the page has not followed the window yet) then starts at the top
+    // left all the same. Empty if there is no window.
+    WebCore::IntSize fitSwapChainToWindow();
+    // The color around a frame that is smaller than the window; for the frames presented next.
+    void setWindowBackground(uint8_t red, uint8_t green, uint8_t blue);
 
     // Lyra: the scene that last painted this window for a layer tree update from its web process.
     // After a navigation to another web process the old page's scene stays alive for a while; it

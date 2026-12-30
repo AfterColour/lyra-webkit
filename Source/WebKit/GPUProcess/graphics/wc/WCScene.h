@@ -111,6 +111,9 @@ private:
     void paintAgainWhenSizeSettles();
     WebCore::IntSize m_presentedViewport;
     WebCore::IntSize m_presentedClientSize;
+    void prepareWindow();
+    WebCore::IntSize m_surfaceSize; // of the window's buffers, for the frame being drawn
+    WebCore::IntSize m_presentedSurfaceSize;
     MonotonicTime m_wholePresentsUntil; // the window has just got another size
     bool m_settleFrameScheduled { false };
 

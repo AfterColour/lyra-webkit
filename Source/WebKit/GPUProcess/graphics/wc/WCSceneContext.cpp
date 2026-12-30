@@ -78,16 +78,27 @@ std::unique_ptr<WebCore::TextureMapper> WCSceneContext::createTextureMapper()
     return WebCore::TextureMapper::create();
 }
 
-void WCSceneContext::fitSwapChainToWindow(int contentHeight)
+WebCore::IntSize WCSceneContext::fitSwapChainToWindow()
 {
-    RECT client;
-    if (!m_glContext || !GetClientRect(reinterpret_cast<HWND>(m_nativeWindow), &client))
-        return;
-    if (client.bottom - client.top != contentHeight)
-        return;
+    if (!m_glContext)
+        return { };
     // eglWaitNative makes ANGLE (D3D) compare the swap chain with the window's client size and
     // resize it if they differ; nothing happens when they match.
     eglWaitNative(EGL_CORE_NATIVE_ENGINE);
+    EGLint width = 0;
+    EGLint height = 0;
+    auto display = eglGetCurrentDisplay();
+    auto surface = eglGetCurrentSurface(EGL_DRAW);
+    if (!eglQuerySurface(display, surface, EGL_WIDTH, &width) || !eglQuerySurface(display, surface, EGL_HEIGHT, &height))
+        return { };
+    return { width, height };
+}
+
+void WCSceneContext::setWindowBackground(uint8_t red, uint8_t green, uint8_t blue)
+{
+    static auto setBackground = reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(GetModuleHandleW(L"libGLESv2.dll"), "LyraSetWindowBackground"));
+    if (setBackground)
+        setBackground(red | (green << 8) | (blue << 16));
 }
 
 // For tests: MYBROWSER_TEST_BLACK_PAGES=flip is a graphics driver whose flip-model frames never reach

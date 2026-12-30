@@ -98,6 +98,7 @@ class SwapChain11 final : public SwapChainD3D
 
     bool mFirstSwap;
     bool mFlipModel = false;  // Lyra: the back buffer alternates, so each present copies the whole frame
+    uint32_t mWindowBackground = 0;
     angle::ComPtr<IDXGISwapChain> mSwapChain;
     angle::ComPtr<IDXGISwapChain1> mSwapChain1;
     angle::ComPtr<IDXGIKeyedMutex> mKeyedMutex;

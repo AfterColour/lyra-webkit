@@ -156,12 +156,20 @@ HRESULT NativeWindow11Win32::createSwapChain(ID3D11Device *device,
         swapChainDesc.BufferUsage =
             DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT | DXGI_USAGE_BACK_BUFFER;
         swapChainDesc.BufferCount = 2;
-        swapChainDesc.Scaling     = DXGI_SCALING_STRETCH;
+        // Until the first frame of a new size the window shows the last one as it is, at the top left,
+        // and not squeezed or stretched (the rest gets the background color, see SwapChain11::present).
+        swapChainDesc.Scaling     = DXGI_SCALING_NONE;
         swapChainDesc.SwapEffect  = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         swapChainDesc.AlphaMode   = DXGI_ALPHA_MODE_IGNORE;
         angle::ComPtr<IDXGISwapChain1> swapChain1;
         HRESULT result = factory2->CreateSwapChainForHwnd(device, getNativeWindow(), &swapChainDesc,
                                                           nullptr, nullptr, &swapChain1);
+        if (FAILED(result))
+        {
+            swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
+            result = factory2->CreateSwapChainForHwnd(device, getNativeWindow(), &swapChainDesc,
+                                                      nullptr, nullptr, &swapChain1);
+        }
         if (SUCCEEDED(result))
         {
             factory2->MakeWindowAssociation(getNativeWindow(), DXGI_MWA_NO_ALT_ENTER);

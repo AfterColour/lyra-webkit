@@ -32,6 +32,14 @@
 #    define ANGLE_RESOURCE_SHARE_TYPE D3D11_RESOURCE_MISC_SHARED
 #endif
 
+// Lyra: the color (0x00BBGGRR) the frames presented next on this thread want around them, see
+// SwapChain11::present. WebKit's GPU process looks the function up by its name.
+static thread_local uint32_t gWindowBackground = 0;
+extern "C" __declspec(dllexport) void LyraSetWindowBackground(uint32_t color)
+{
+    gWindowBackground = color;
+}
+
 namespace rx
 {
 
@@ -646,7 +654,8 @@ EGLint SwapChain11::reset(DisplayD3D *displayD3D,
             }
         }
 
-        mSwapChain1 = angle::DynamicCastComObject<IDXGISwapChain1>(mSwapChain.Get());
+        mSwapChain1       = angle::DynamicCastComObject<IDXGISwapChain1>(mSwapChain.Get());
+        mWindowBackground = 0;  // (black, as a new swap chain has it)
 
         DXGI_SWAP_CHAIN_DESC swapChainDesc = {};
         mFlipModel = SUCCEEDED(mSwapChain->GetDesc(&swapChainDesc)) &&
@@ -898,6 +907,16 @@ EGLint SwapChain11::present(DisplayD3D *displayD3D, EGLint x, EGLint y, EGLint w
     if (!mSwapChain)
     {
         return EGL_SUCCESS;
+    }
+
+    // Lyra: what the window shows where it has grown and no frame of the new size has come yet.
+    if (mFlipModel && mSwapChain1 != nullptr && mWindowBackground != gWindowBackground)
+    {
+        mWindowBackground       = gWindowBackground;
+        const DXGI_RGBA color = {(mWindowBackground & 0xff) / 255.0f,
+                                 ((mWindowBackground >> 8) & 0xff) / 255.0f,
+                                 ((mWindowBackground >> 16) & 0xff) / 255.0f, 1.0f};
+        mSwapChain1->SetBackgroundColor(&color);
     }
 
     UINT swapInterval = mSwapInterval;

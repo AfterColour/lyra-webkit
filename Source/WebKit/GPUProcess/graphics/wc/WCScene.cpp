@@ -458,8 +458,10 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
             MEDIA_TRACE("scene %llu takes the window over from scene %llu", static_cast<unsigned long long>(m_sceneID), static_cast<unsigned long long>(m_context->activeSceneID));
             m_context->activeSceneID = m_sceneID;
         }
-        m_context->fitSwapChainToWindow(update.viewport.height());
-        glViewport(0, 0, update.viewport.width(), update.viewport.height());
+        prepareWindow();
+        // (the window has just got another size: its new buffers are empty)
+        if (m_surfaceSize != m_presentedSurfaceSize)
+            partialRect = std::nullopt;
         if (!update.remoteContextHostedIdentifier) {
             if (update.backgroundColor.isVisible())
                 m_backgroundColor = update.backgroundColor;
@@ -513,7 +515,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         dumpFrameIfAsked(m_sceneID, update.viewport);
         if (partialRect) {
             MEDIA_TRACE_TIME("GPU: present dirty rect");
-            if (!m_context->presentRect(*partialRect, update.viewport.height()))
+            if (!m_context->presentRect(*partialRect, m_surfaceSize.height()))
                 m_context->swapBuffers(); // the rest of the buffer still holds the previous frame
             exitIfDeviceLost("present");
         } else {
@@ -610,12 +612,23 @@ bool WCScene::requestRecomposite()
 
 // Lyra: the window's buffers keep earlier frames. Where no layer paints (tiles the main thread
 // has not painted yet, after a fast scroll on the scrolling thread) they showed through as smears.
+// The viewport is the window's, not the page's: they differ for some frames after a resize.
+void WCScene::prepareWindow()
+{
+    m_surfaceSize = m_context->fitSwapChainToWindow();
+    if (m_surfaceSize.isEmpty())
+        m_surfaceSize = m_lastViewport;
+    glViewport(0, 0, m_surfaceSize.width(), m_surfaceSize.height());
+}
+
 void WCScene::clearToBackground(std::optional<WebCore::IntRect> rect)
 {
     auto [r, g, b, a] = m_backgroundColor.toColorTypeLossy<WebCore::SRGBA<float>>().resolved();
+    auto windowColor = m_backgroundColor.toColorTypeLossy<WebCore::SRGBA<uint8_t>>().resolved();
+    m_context->setWindowBackground(windowColor.red, windowColor.green, windowColor.blue);
     if (rect) {
         glEnable(GL_SCISSOR_TEST);
-        glScissor(rect->x(), m_lastViewport.height() - rect->maxY(), rect->width(), rect->height());
+        glScissor(rect->x(), m_surfaceSize.height() - rect->maxY(), rect->width(), rect->height());
     } else
         glDisable(GL_SCISSOR_TEST);
     glClearColor(r, g, b, 1);
@@ -641,6 +654,7 @@ void WCScene::didPresentWholeWindow()
     if (m_presentedViewport != m_lastViewport || m_presentedClientSize != clientSize)
         m_wholePresentsUntil = MonotonicTime::now() + 300_ms;
     m_presentedViewport = m_lastViewport;
+    m_presentedSurfaceSize = m_surfaceSize;
     m_presentedClientSize = clientSize;
     if (MonotonicTime::now() < m_wholePresentsUntil)
         paintAgainWhenSizeSettles();
@@ -727,8 +741,7 @@ bool WCScene::recomposite()
         return false;
 
     root->texmapLayer->applyAnimationsRecursively(MonotonicTime::now());
-    m_context->fitSwapChainToWindow(m_lastViewport.height());
-    glViewport(0, 0, m_lastViewport.width(), m_lastViewport.height());
+    prepareWindow();
     clearToBackground();
     m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, nullptr);
     root->texmapLayer->paint(*m_textureMapper);

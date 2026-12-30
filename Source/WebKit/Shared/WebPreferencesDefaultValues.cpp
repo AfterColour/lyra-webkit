@@ -280,7 +280,9 @@ SUPPRESS_NODELETE bool defaultDigitalCredentialsEnabled()
 
 SUPPRESS_NODELETE bool defaultShouldEnableScreenOrientationAPI()
 {
-#if PLATFORM(MAC)
+#if PLATFORM(MAC) || PLATFORM(WIN)
+    // Lyra: every browser has it, and pages use it unchecked: without it the scripts of Apple's product
+    // pages stop at screen.orientation.addEventListener, before any of their videos and animations.
     return true;
 #elif PLATFORM(IOS_FAMILY)
     static bool shouldEnableScreenOrientationAPI = linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::ScreenOrientationAPIEnabled) || WTF::IOSApplication::isHoYoLAB();

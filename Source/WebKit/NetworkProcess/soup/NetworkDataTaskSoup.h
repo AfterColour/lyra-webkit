@@ -132,6 +132,7 @@ private:
     void cleanDownloadFiles();
 
     void didFail(const WebCore::ResourceError&);
+    bool retryAfterConnectionFailure(const GError&);
 
 #if HAVE(SOUP_COMPRESSION_DICTIONARY_SUPPORT)
     static gboolean requestCompressionDictionaryCallback(SoupMessage*, SoupCompressionDictionaryRequest*, NetworkDataTaskSoup*);
@@ -179,6 +180,7 @@ private:
     bool m_allowOverwriteDownload { false };
     WebCore::NetworkLoadMetrics m_networkLoadMetrics;
     bool m_isBlockingCookies { false };
+    unsigned m_connectionRetryCount { 0 };
     const RefPtr<WebCore::SecurityOrigin> m_sourceOrigin;
 #if HAVE(SOUP_COMPRESSION_DICTIONARY_SUPPORT)
     std::optional<CompressionDictionaryParameters> m_compressionDictionary;

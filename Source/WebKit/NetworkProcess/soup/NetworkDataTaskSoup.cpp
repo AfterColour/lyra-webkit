@@ -52,6 +52,7 @@
 #include <WebCore/SoupNetworkSession.h>
 #include <WebCore/TimingAllowOrigin.h>
 #include <wtf/MainThread.h>
+#include <wtf/RunLoop.h>
 #include <wtf/URLEscapeSequences.h>
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GMallocString.h>
@@ -416,10 +417,60 @@ void NetworkDataTaskSoup::sendRequestCallback(SoupSession* soupSession, GAsyncRe
 
     GUniqueOutPtr<GError> error;
     GRefPtr<GInputStream> inputStream = adoptGRef(soup_session_send_finish(soupSession, result, &error.outPtr()));
-    if (error)
-        task->didFail(ResourceError::httpError(data->soupMessage.get(), error.get()));
-    else
+    if (error) {
+        if (!task->retryAfterConnectionFailure(*error))
+            task->didFail(ResourceError::httpError(data->soupMessage.get(), error.get()));
+    } else
         task->didSendRequest(WTF::move(inputStream));
+}
+
+// Lyra: connections break: a handshake is reset, a phone changes from one network to another, a name
+// server does not answer once. libsoup makes a request again only if it went out on a connection that
+// was used before. A request that has no answer yet and changes nothing on the server (GET or HEAD
+// without a body) is made again here, before the page is told that it cannot be loaded.
+bool NetworkDataTaskSoup::retryAfterConnectionFailure(const GError& error)
+{
+    static constexpr unsigned maxRetries = 2;
+    static constexpr Seconds secondRetryDelay = 400_ms;
+
+    if (!m_soupMessage || isDownload() || m_connectionRetryCount >= maxRetries || soup_message_get_status(m_soupMessage.get()) != SOUP_STATUS_NONE)
+        return false;
+
+    auto& method = m_currentRequest.httpMethod();
+    if ((method != "GET"_s && method != "HEAD"_s) || m_currentRequest.httpBody())
+        return false;
+
+    bool isNameServerError = g_error_matches(&error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_TEMPORARY_FAILURE) || g_error_matches(&error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND);
+    if (!isNameServerError
+        && !g_error_matches(&error, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED)
+        && !g_error_matches(&error, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED)
+        && !g_error_matches(&error, G_IO_ERROR, G_IO_ERROR_HOST_UNREACHABLE)
+        && !g_error_matches(&error, G_IO_ERROR, G_IO_ERROR_NETWORK_UNREACHABLE)
+        && !g_error_matches(&error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT)
+        && !g_error_matches(&error, G_TLS_ERROR, G_TLS_ERROR_EOF)
+        && !g_error_matches(&error, G_TLS_ERROR, G_TLS_ERROR_MISC))
+        return false;
+
+    // The name server gets a moment, a broken connection is replaced at once.
+    Seconds delay = m_connectionRetryCount || isNameServerError ? secondRetryDelay : 0_s;
+    ++m_connectionRetryCount;
+
+    auto priority = soup_message_get_priority(m_soupMessage.get());
+    g_signal_handlers_disconnect_matched(m_soupMessage.get(), G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, this);
+    m_cancellable = nullptr;
+    createRequest(ResourceRequest { m_currentRequest }, m_isBlockingCookies ? WasBlockingCookies::Yes : WasBlockingCookies::No);
+    if (!m_soupMessage)
+        return true;
+    soup_message_set_priority(m_soupMessage.get(), priority);
+
+    RunLoop::mainSingleton().dispatchAfter(delay, [protectedThis = Ref { *this }, message = m_soupMessage] {
+        // (A task that was suspended meanwhile sends it when it goes on.)
+        if (protectedThis->m_state != State::Running || protectedThis->m_soupMessage != message || protectedThis->m_cancellable)
+            return;
+        protectedThis->m_state = State::Suspended;
+        protectedThis->resume();
+    });
+    return true;
 }
 
 enum class ShouldStartHTTPRedirection {

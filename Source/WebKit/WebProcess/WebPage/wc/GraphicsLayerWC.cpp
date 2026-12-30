@@ -784,7 +784,20 @@ TiledBacking* GraphicsLayerWC::tiledBacking() const
 
 RefPtr<WebCore::ImageBuffer> GraphicsLayerWC::createImageBuffer(WebCore::FloatSize size, float deviceScaleFactor)
 {
-    return m_observer->createImageBuffer(size, deviceScaleFactor);
+    return m_observer->createImageBuffer(size, deviceScaleFactor, isOpaqueAndUnscaled());
+}
+
+// Lyra: its tiles are opaque and shown pixel by pixel: text in them can be drawn with ClearType.
+bool GraphicsLayerWC::isOpaqueAndUnscaled() const
+{
+    if (!contentsOpaque())
+        return false;
+    // (the topmost layer's transform is the scale of the screen, which the tiles are painted in)
+    for (auto* layer = static_cast<const GraphicsLayer*>(this); layer->parent(); layer = layer->parent()) {
+        if (!layer->transform().isIdentityOrTranslation())
+            return false;
+    }
+    return true;
 }
 
 static inline bool accumulatesTransform(const GraphicsLayerWC& layer)

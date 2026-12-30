@@ -28,7 +28,30 @@
 
 #if USE(SKIA)
 
+#if OS(WINDOWS)
+#include <windows.h>
+#endif
+
 namespace WebCore {
+
+#if OS(WINDOWS)
+// ClearType and the order of the colors in a pixel, as they are set in Windows. Unknown: no ClearType.
+static SkPixelGeometry systemPixelGeometry()
+{
+    static const SkPixelGeometry geometry = [] {
+        BOOL smooth = TRUE;
+        UINT type = FE_FONTSMOOTHINGCLEARTYPE;
+        UINT order = FE_FONTSMOOTHINGORIENTATIONRGB;
+        ::SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &smooth, 0);
+        ::SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &type, 0);
+        ::SystemParametersInfoW(SPI_GETFONTSMOOTHINGORIENTATION, 0, &order, 0);
+        if (!smooth || type != FE_FONTSMOOTHINGCLEARTYPE)
+            return kUnknown_SkPixelGeometry;
+        return order == FE_FONTSMOOTHINGORIENTATIONBGR ? kBGR_H_SkPixelGeometry : kRGB_H_SkPixelGeometry;
+    }();
+    return geometry;
+}
+#endif
 
 FontRenderOptions::FontRenderOptions() = default;
 
@@ -81,6 +104,10 @@ SkFont::Edging FontRenderOptions::antialias() const
     if (m_followSystemSettings)
         return m_antialias;
 
+#if OS(WINDOWS)
+    if (systemPixelGeometry() != kUnknown_SkPixelGeometry)
+        return SkFont::Edging::kSubpixelAntiAlias;
+#endif
     return SkFont::Edging::kAntiAlias;
 }
 
@@ -111,6 +138,15 @@ SkPixelGeometry FontRenderOptions::subpixelOrder() const
         return m_subpixelOrder;
 
     return kUnknown_SkPixelGeometry;
+}
+
+SkPixelGeometry FontRenderOptions::subpixelOrderForOpaqueSurface() const
+{
+#if OS(WINDOWS)
+    if (!m_followSystemSettings)
+        return systemPixelGeometry();
+#endif
+    return subpixelOrder();
 }
 
 bool FontRenderOptions::useSubpixelPositioning() const

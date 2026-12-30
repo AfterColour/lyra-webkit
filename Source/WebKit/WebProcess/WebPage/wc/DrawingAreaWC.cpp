@@ -685,7 +685,7 @@ void DrawingAreaWC::sendUpdateNonAC()
     if (WebProcess::singleton().shouldUseRemoteRenderingFor(RenderingPurpose::DOM))
         image = webPage->ensureRemoteRenderingBackendProxy().createImageBuffer(bitmapSize, RenderingMode::Unaccelerated, RenderingPurpose::DOM, deviceScaleFactor, ColorSpace::SRGB(), { PixelFormat::BGRA8 });
     else
-        image = createImageBuffer(bitmapSize, deviceScaleFactor);
+        image = createImageBuffer(bitmapSize, deviceScaleFactor, false);
     auto rects = m_dirtyRegion.rects();
     if (shouldPaintBoundsRect(bounds, rects)) {
         rects.clear();
@@ -870,8 +870,10 @@ void DrawingAreaWC::recycleTileBuffers(Vector<RefPtr<ImageBuffer>>&& buffers)
     }
 }
 
-RefPtr<ImageBuffer> DrawingAreaWC::createImageBuffer(FloatSize size, float deviceScaleFactor)
+RefPtr<ImageBuffer> DrawingAreaWC::createImageBuffer(FloatSize size, float deviceScaleFactor, bool isOpaque)
 {
+    // (the format is what allows ClearType, see ImageBufferSkiaAcceleratedBackend; the pixels are the same)
+    auto pixelFormat = isOpaque && gpuPaintedTiles() ? PixelFormat::BGRX8 : PixelFormat::BGRA8;
     if (tilePoolEnabled()) {
         // Lyra: repainted rects come in all sizes; round the buffer up to 128-pixel steps so that a
         // pooled buffer fits most repaints. Only the repainted rect (top-left) is copied out of it.
@@ -881,7 +883,7 @@ RefPtr<ImageBuffer> DrawingAreaWC::createImageBuffer(FloatSize size, float devic
             size = { std::max(size.width(), roundUp(size.width())), std::max(size.height(), roundUp(size.height())) };
         for (size_t i = 0; i < m_freeTileBuffers.size(); ++i) {
             auto& candidate = m_freeTileBuffers[i];
-            if (candidate->logicalSize() != size || candidate->resolutionScale() != deviceScaleFactor)
+            if (candidate->logicalSize() != size || candidate->resolutionScale() != deviceScaleFactor || candidate->pixelFormat() != pixelFormat)
                 continue;
             RefPtr buffer = WTF::move(candidate);
             m_freeTileBuffers.removeAt(i);
@@ -895,7 +897,7 @@ RefPtr<ImageBuffer> DrawingAreaWC::createImageBuffer(FloatSize size, float devic
     }
 
     if (WebProcess::singleton().shouldUseRemoteRenderingFor(RenderingPurpose::DOM))
-        return Ref { m_webPage.get() }->ensureRemoteRenderingBackendProxy().createImageBuffer(size, gpuPaintedTiles() ? RenderingMode::Accelerated : RenderingMode::Unaccelerated, RenderingPurpose::DOM, deviceScaleFactor, ColorSpace::SRGB(), { PixelFormat::BGRA8 });
+        return Ref { m_webPage.get() }->ensureRemoteRenderingBackendProxy().createImageBuffer(size, gpuPaintedTiles() ? RenderingMode::Accelerated : RenderingMode::Unaccelerated, RenderingPurpose::DOM, deviceScaleFactor, ColorSpace::SRGB(), { pixelFormat });
     return ImageBuffer::create<ImageBufferShareableBitmapBackend>(size, deviceScaleFactor, ColorSpace::SRGB(), { PixelFormat::BGRA8 }, RenderingPurpose::DOM, { });
 }
 

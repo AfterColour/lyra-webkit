@@ -130,7 +130,9 @@ std::unique_ptr<ImageBufferSkiaAcceleratedBackend> ImageBufferSkiaAcceleratedBac
         flags |= SkSurfaceProps::kDynamicMSAA_Flag;
         msaaSampleCount = 1;
     }
-    SkSurfaceProps properties = FontRenderOptions::singleton().createSurfaceProps(flags);
+    auto& fontRenderOptions = FontRenderOptions::singleton();
+    auto pixelGeometry = pixelFormatIsOpaque(parameters.bufferFormat.pixelFormat) ? fontRenderOptions.subpixelOrderForOpaqueSurface() : fontRenderOptions.subpixelOrder();
+    SkSurfaceProps properties = fontRenderOptions.createSurfaceProps(flags, pixelGeometry);
     auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kYes, imageInfo, msaaSampleCount, kTopLeft_GrSurfaceOrigin, &properties);
     if (!surface || !surface->getCanvas())
         return nullptr;

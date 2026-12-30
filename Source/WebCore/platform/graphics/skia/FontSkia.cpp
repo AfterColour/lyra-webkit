@@ -218,6 +218,12 @@ bool Font::platformSupportsCodePoint(char32_t character, std::optional<char32_t>
 
 static inline SkFont::Edging edgingForFontSmoothingMode(const SkFont& font, FontSmoothingMode smoothingMode)
 {
+#if OS(WINDOWS)
+    // -webkit-font-smoothing is meant for the fonts of macOS. Many sites set it to "antialiased"; other
+    // browsers for Windows ignore it.
+    if (smoothingMode != FontSmoothingMode::None)
+        return font.getEdging();
+#endif
     switch (smoothingMode) {
     case FontSmoothingMode::Auto:
         return font.getEdging();

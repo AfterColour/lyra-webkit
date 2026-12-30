@@ -82,8 +82,14 @@ public:
     const cairo_font_options_t* fontOptions() const LIFETIME_BOUND { return m_fontOptions.get(); }
 #elif USE(SKIA)
     // Custom text settings make text look better at the expense of incorrect blending which is industry standard.
+#if OS(WINDOWS)
+    // As in Chromium for Windows (the gamma 0 is sRGB's). Without them the strokes of small text are thin and pale.
+    static constexpr SkScalar s_textContrast { 0.5 };
+    static constexpr SkScalar s_textGamma { 0 };
+#else
     static constexpr SkScalar s_textContrast { 0 };
     static constexpr SkScalar s_textGamma { 1 };
+#endif
 
     SkSurfaceProps createSurfaceProps(uint32_t flags = 0, std::optional<SkPixelGeometry> pixelGeometry = std::nullopt) const
     {
@@ -93,6 +99,9 @@ public:
     SkFontHinting hinting() const;
     SkFont::Edging antialias() const;
     SkPixelGeometry subpixelOrder() const;
+    // For surfaces that stay opaque and whose pixels are shown one to one. Text drawn for the parts of a
+    // pixel (ClearType) needs both; on every other surface it is greyscale.
+    SkPixelGeometry subpixelOrderForOpaqueSurface() const;
     void setUseSubpixelPositioning(bool enable) { m_useSubpixelPositioning = enable; }
     bool useSubpixelPositioning() const;
 #endif

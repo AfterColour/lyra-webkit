@@ -89,7 +89,7 @@ private:
     void commitLayerUpdateInfo(WCLayerUpdateInfo&&) override;
     bool mayPaintTileAhead() override;
     void scrollingHitTestPropertiesChanged(GraphicsLayerWC&) override;
-    RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor) override;
+    RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor, bool isOpaque) override;
 
     bool isCompositingMode();
     void updateRendering();

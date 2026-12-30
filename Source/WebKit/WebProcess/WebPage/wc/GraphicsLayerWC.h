@@ -49,7 +49,7 @@ public:
         // not, another frame follows.
         virtual bool mayPaintTileAhead() = 0;
         virtual void scrollingHitTestPropertiesChanged(GraphicsLayerWC&) = 0;
-        virtual RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor) = 0;
+        virtual RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor, bool isOpaque) = 0;
     };
 
     GraphicsLayerWC(Type layerType, WebCore::GraphicsLayerClient&, Observer&);
@@ -120,6 +120,7 @@ protected:
     friend WCTiledBacking;
 
     RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor);
+    bool isOpaqueAndUnscaled() const;
     
 private:
     struct VisibleAndCoverageRects {

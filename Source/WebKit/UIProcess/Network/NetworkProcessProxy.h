@@ -45,6 +45,7 @@
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/ImageBufferTransferIdentifier.h>
 #include <WebCore/NotificationEventType.h>
+#include <WebCore/PushPermissionState.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/Site.h>
 #include <memory>
@@ -463,6 +464,12 @@ private:
     void negotiatedLegacyTLS(WebPageProxyIdentifier);
     void didNegotiateModernTLS(WebPageProxyIdentifier, const URL&);
     void didBlockLoadToKnownTracker(WebPageProxyIdentifier, const URL&);
+#if PLATFORM(WPE)
+    void subscribeToPushService(PAL::SessionID, const URL& scopeURL, Vector<uint8_t>&& applicationServerKey, CompletionHandler<void(std::expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&&)>&&);
+    void unsubscribeFromPushService(PAL::SessionID, const URL& scopeURL, CompletionHandler<void(bool)>&&);
+    void getPushSubscription(PAL::SessionID, const URL& scopeURL, CompletionHandler<void(std::optional<WebCore::PushSubscriptionData>&&)>&&);
+    void getPushPermissionState(PAL::SessionID, const URL& scopeURL, CompletionHandler<void(WebCore::PushPermissionState)>&&);
+#endif
     void lyraResourceLoadEvent(WebPageProxyIdentifier, uint64_t loadID, uint8_t event, URL&&, int statusCode, String&& error, Vector<String>&& headerNames, Vector<String>&& headerValues, CompletionHandler<void(uint8_t, String&&, Vector<String>&&, Vector<String>&&)>&&);
     void lyraDecideResourceLoad(WebPageProxyIdentifier, uint64_t loadID, uint64_t frameID, bool mainFrame, URL&&, String&& method, String&& type, String&& initiator, Vector<String>&& headerNames, Vector<String>&& headerValues, CompletionHandler<void(uint8_t, String&&, Vector<String>&&, Vector<String>&&, String&&)>&&);
     void setWebProcessHasUploads(WebCore::ProcessIdentifier, bool);

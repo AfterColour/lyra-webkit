@@ -30,7 +30,10 @@
 #include "AuthenticationDecisionListener.h"
 #include "BackgroundFetchChange.h"
 #include "LoginDetectionMethod.h"
+#include <WebCore/ExceptionData.h>
 #include <WebCore/NotificationData.h>
+#include <WebCore/PushSubscriptionData.h>
+#include <expected>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Seconds.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -84,6 +87,27 @@ public:
     virtual HashMap<WTF::String, bool> notificationPermissions()
     {
         return { };
+    }
+
+    virtual bool cancelNotification(const WTF::UUID&)
+    {
+        return false;
+    }
+
+    // The push service of ports that have no webpushd.
+    virtual void subscribeToPushService(const URL&, Vector<uint8_t>&&, CompletionHandler<void(std::expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&&)>&& completionHandler)
+    {
+        completionHandler(makeUnexpected(WebCore::ExceptionData { WebCore::ExceptionCode::AbortError, "There is no push service"_s }));
+    }
+
+    virtual void unsubscribeFromPushService(const URL&, CompletionHandler<void(bool)>&& completionHandler)
+    {
+        completionHandler(false);
+    }
+
+    virtual void getPushSubscription(const URL&, CompletionHandler<void(std::optional<WebCore::PushSubscriptionData>&&)>&& completionHandler)
+    {
+        completionHandler(std::nullopt);
     }
 
     virtual bool hasGetDisplayedNotifications() const { return false; }

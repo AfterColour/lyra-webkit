@@ -521,6 +521,15 @@
 #include <WebCore/FontRenderOptions.h>
 #endif
 
+#if PLATFORM(WPE) && USE(SKIA)
+#include <WebCore/GraphicsContextSkia.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkStream.h>
+#include <skia/docs/SkPDFDocument.h>
+#include <skia/docs/SkPDFJpegHelpers.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#endif
+
 #if USE(CG)
 // FIXME: Move the CG-specific PDF painting code out of WebPage.cpp.
 #include <WebCore/GraphicsContextCG.h>
@@ -8248,6 +8257,66 @@ void WebPage::drawPagesForPrinting(FrameIdentifier frameID, const PrintInfo& pri
         return;
     }
     completionHandler(std::nullopt, { });
+}
+#endif
+
+#if PLATFORM(WPE)
+void WebPage::drawPagesForPrinting(FrameIdentifier frameID, const PrintInfo& printInfo, CompletionHandler<void(std::optional<SharedMemory::Handle>&&, WebCore::ResourceError&&)>&& completionHandler)
+{
+    PrintContextAccessScope scope { *this };
+    beginPrinting(frameID, printInfo);
+    RefPtr printContext = m_printContext;
+    if (!printContext) {
+        completionHandler(std::nullopt, { });
+        return;
+    }
+
+#if USE(SKIA)
+    SkPDF::Metadata metadata;
+    metadata.fCreator = "WebKit";
+    metadata.jpegDecoder = SkPDF::JPEG::Decode;
+    metadata.jpegEncoder = SkPDF::JPEG::Encode;
+    // The pictures of a page are already decoded: without this, a page with photos takes tens of megabytes.
+    metadata.fEncodingQuality = 90;
+    if (RefPtr frame = printContext->frame()) {
+        if (RefPtr document = frame->document()) {
+            auto title = makeUTF8CString(document->title());
+            auto characters = byteCast<char>(title.span());
+            metadata.fTitle = SkString(characters.data(), characters.size());
+        }
+    }
+
+    auto margin = computedPageMargin(*printContext, printInfo);
+    auto pageArea = computedPageAreaSize(*printContext, printInfo);
+    FloatSize paper { pageArea.width() + margin.left() + margin.right(), pageArea.height() + margin.top() + margin.bottom() };
+
+    SkDynamicMemoryWStream stream;
+    auto pdf = SkPDF::MakeDocument(&stream, metadata);
+    if (!pdf) {
+        completionHandler(std::nullopt, { });
+        return;
+    }
+
+    // A document without content still has one empty page.
+    size_t pageCount = printContext->pageCount();
+    for (size_t page = 0; page < std::max<size_t>(pageCount, 1); ++page) {
+        auto* canvas = pdf->beginPage(paper.width(), paper.height());
+        if (page < pageCount) {
+            canvas->translate(margin.left(), margin.top());
+            GraphicsContextSkia context(*canvas, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified);
+            printContext->spoolPage(context, page, pageArea.width());
+        }
+        pdf->endPage();
+    }
+    pdf->close();
+
+    std::optional<SharedMemory::Handle> handle;
+    if (RefPtr memory = SharedMemory::copyBuffer(SharedBuffer::create(stream.detachAsData())))
+        handle = memory->createHandle(SharedMemory::Protection::ReadOnly);
+    completionHandler(WTF::move(handle), { });
+#else
+    completionHandler(std::nullopt, { });
+#endif
 }
 #endif
 

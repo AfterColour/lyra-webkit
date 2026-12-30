@@ -3372,8 +3372,18 @@ void NetworkProcess::getPendingNotificationClicks(PAL::SessionID, CompletionHand
     callback({ });
 }
 
-void NetworkProcess::processPushMessage(PAL::SessionID, WebPushMessage&&, PushPermissionState, bool, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
+void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage&& pushMessage, PushPermissionState permissionState, bool, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
+#if PLATFORM(WPE)
+    if (CheckedPtr session = networkSession(sessionID); session && permissionState == PushPermissionState::Granted) {
+        protect(session->ensureSWServer())->processPushMessage(WTF::move(pushMessage.pushData), WTF::move(pushMessage.notificationPayload), WTF::move(pushMessage.registrationURL), WTF::move(callback));
+        return;
+    }
+#else
+    UNUSED_PARAM(sessionID);
+    UNUSED_PARAM(pushMessage);
+    UNUSED_PARAM(permissionState);
+#endif
     callback(false, std::nullopt);
 }
 

@@ -339,6 +339,15 @@ private:
     }
 #endif
 
+#if PLATFORM(WPE)
+    void printFrame(WebPageProxy&, WebFrameProxy&, const WebCore::FloatSize&, CompletionHandler<void()>&& completionHandler) final
+    {
+        // The page waits, so the application prints once it goes on.
+        completionHandler();
+        webkitWebViewPrintRequested(m_webView);
+    }
+#endif
+
     bool canRunModal() const final { return true; }
 
     void runModal(WebPageProxy&) final

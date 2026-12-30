@@ -91,6 +91,12 @@ public:
     void drawEllipse(const FloatRect&) final;
 
     void drawFocusRing(const Path&, float outlineWidth, const Color&, float zoomFactor) final;
+
+    // Links of a page that is printed to a PDF.
+    void setURLForRect(const URL&, const FloatRect&) final;
+    void setDestinationForRect(const String& name, const FloatRect&) final;
+    void addDestinationAtPoint(const String& name, const FloatPoint&) final;
+    bool supportsInternalLinks() const final { return true; }
     void drawFocusRing(const Vector<FloatRect>&, float outlineWidth, const Color&, float zoomFactor) final;
 
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final;

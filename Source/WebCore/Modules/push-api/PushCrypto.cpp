@@ -37,9 +37,10 @@ P256DHKeyPair P256DHKeyPair::generate(void)
     return { };
 }
 
-bool validateP256DHPublicKey(std::span<const uint8_t>)
+bool validateP256DHPublicKey(std::span<const uint8_t> publicKey)
 {
-    return false;
+    // An uncompressed point. The push service checks whether it is on the curve.
+    return publicKey.size() == p256dhPublicKeyLength && publicKey[0] == 0x04;
 }
 
 std::optional<Vector<uint8_t>> computeP256DHSharedSecret(std::span<const uint8_t>, const P256DHKeyPair&)

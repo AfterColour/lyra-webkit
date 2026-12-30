@@ -155,6 +155,15 @@ void WebSWServerConnection::resolveUnregistrationJobInClient(ServiceWorkerJobIde
             completionHandler(unregistrationResult);
         });
 
+#elif PLATFORM(WPE)
+        CheckedPtr checkedSession = session();
+        if (!checkedSession || !unregistrationResult) {
+            completionHandler(unregistrationResult);
+            return;
+        }
+        protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::UnsubscribeFromPushService { checkedSession->sessionID(), registrationKey.scope() }, [completionHandler = WTF::move(completionHandler), unregistrationResult](bool) mutable {
+            completionHandler(unregistrationResult);
+        });
 #else
         completionHandler(unregistrationResult);
 #endif
@@ -731,9 +740,35 @@ void WebSWServerConnection::updateThrottleState()
     }
 }
 
+#if PLATFORM(WPE)
+// The scope that a push subscription belongs to. Its session keeps nothing about it: the application does.
+std::optional<URL> WebSWServerConnection::pushScope(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier)
+{
+    RefPtr server = this->server();
+    RefPtr registration = server ? server->getRegistration(registrationIdentifier) : nullptr;
+    return registration && session() ? std::optional { registration->scopeURLWithoutFragment() } : std::nullopt;
+}
+#endif
+
 void WebSWServerConnection::subscribeToPushService(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier, Vector<uint8_t>&& applicationServerKey, CompletionHandler<void(std::expected<PushSubscriptionData, ExceptionData>&&)>&& completionHandler)
 {
-#if !ENABLE(WEB_PUSH_NOTIFICATIONS)
+#if PLATFORM(WPE)
+    auto scopeURL = pushScope(registrationIdentifier);
+    if (!scopeURL) {
+        completionHandler(makeUnexpected(ExceptionData { ExceptionCode::InvalidStateError, "Subscribing for push requires an active service worker"_s }));
+        return;
+    }
+    protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::SubscribeToPushService { session()->sessionID(), *scopeURL, applicationServerKey }, [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler), registrableDomain = RegistrableDomain(*scopeURL)] (std::expected<PushSubscriptionData, ExceptionData>&& result) mutable {
+        if (RefPtr protectedThis = weakThis) {
+            if (RefPtr resourceLoadStatistics = protectedThis->session() ? protectedThis->session()->resourceLoadStatistics() : nullptr; result && resourceLoadStatistics) {
+                return resourceLoadStatistics->setMostRecentWebPushInteractionTime(WTF::move(registrableDomain), [result = WTF::move(result), completionHandler = WTF::move(completionHandler)] () mutable {
+                    completionHandler(WTF::move(result));
+                });
+            }
+        }
+        completionHandler(WTF::move(result));
+    });
+#elif !ENABLE(WEB_PUSH_NOTIFICATIONS)
     UNUSED_PARAM(registrationIdentifier);
     UNUSED_PARAM(applicationServerKey);
     completionHandler(makeUnexpected(ExceptionData { ExceptionCode::AbortError, "Push service not implemented"_s }));
@@ -771,7 +806,15 @@ void WebSWServerConnection::subscribeToPushService(WebCore::ServiceWorkerRegistr
 
 void WebSWServerConnection::unsubscribeFromPushService(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier, WebCore::PushSubscriptionIdentifier subscriptionIdentifier, CompletionHandler<void(std::expected<bool, ExceptionData>&&)>&& completionHandler)
 {
-#if !ENABLE(WEB_PUSH_NOTIFICATIONS)
+#if PLATFORM(WPE)
+    UNUSED_PARAM(subscriptionIdentifier);
+    auto scopeURL = pushScope(registrationIdentifier);
+    if (!scopeURL)
+        return completionHandler(false);
+    protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::UnsubscribeFromPushService { session()->sessionID(), *scopeURL }, [completionHandler = WTF::move(completionHandler)](bool result) mutable {
+        completionHandler(result);
+    });
+#elif !ENABLE(WEB_PUSH_NOTIFICATIONS)
     UNUSED_PARAM(registrationIdentifier);
     UNUSED_PARAM(subscriptionIdentifier);
 
@@ -801,7 +844,14 @@ void WebSWServerConnection::unsubscribeFromPushService(WebCore::ServiceWorkerReg
 
 void WebSWServerConnection::getPushSubscription(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier, CompletionHandler<void(std::expected<std::optional<PushSubscriptionData>, ExceptionData>&&)>&& completionHandler)
 {
-#if !ENABLE(WEB_PUSH_NOTIFICATIONS)
+#if PLATFORM(WPE)
+    auto scopeURL = pushScope(registrationIdentifier);
+    if (!scopeURL)
+        return completionHandler(std::optional<PushSubscriptionData>(std::nullopt));
+    protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::GetPushSubscription { session()->sessionID(), *scopeURL }, [completionHandler = WTF::move(completionHandler)](std::optional<PushSubscriptionData>&& result) mutable {
+        completionHandler(WTF::move(result));
+    });
+#elif !ENABLE(WEB_PUSH_NOTIFICATIONS)
     UNUSED_PARAM(registrationIdentifier);
 
     completionHandler(std::optional<PushSubscriptionData>(std::nullopt));
@@ -830,7 +880,14 @@ void WebSWServerConnection::getPushSubscription(WebCore::ServiceWorkerRegistrati
 
 void WebSWServerConnection::getPushPermissionState(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier, CompletionHandler<void(std::expected<uint8_t, ExceptionData>&&)>&& completionHandler)
 {
-#if !ENABLE(WEB_PUSH_NOTIFICATIONS)
+#if PLATFORM(WPE)
+    auto scopeURL = pushScope(registrationIdentifier);
+    if (!scopeURL)
+        return completionHandler(static_cast<uint8_t>(PushPermissionState::Denied));
+    protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::GetPushPermissionState { session()->sessionID(), *scopeURL }, [completionHandler = WTF::move(completionHandler)](PushPermissionState state) mutable {
+        completionHandler(static_cast<uint8_t>(state));
+    });
+#elif !ENABLE(WEB_PUSH_NOTIFICATIONS)
     UNUSED_PARAM(registrationIdentifier);
 
     completionHandler(static_cast<uint8_t>(PushPermissionState::Denied));

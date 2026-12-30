@@ -842,6 +842,15 @@ else ()
             src/ports/SkLog_android.cpp
         )
         target_link_libraries(Skia PRIVATE EXPAT::EXPAT android log)
+
+        # Embed only the glyphs that a PDF uses: whole system fonts, as those for Chinese, take tens of megabytes.
+        # Linked statically, so that processes that never print do not load one more library.
+        get_filename_component(HarfBuzz_LIBRARY_DIR "${HarfBuzz_LIBRARY}" DIRECTORY)
+        find_library(HarfBuzz_SUBSET_STATIC_LIBRARY NAMES libharfbuzz-subset.a HINTS "${HarfBuzz_LIBRARY_DIR}")
+        if (HarfBuzz_SUBSET_STATIC_LIBRARY)
+            target_link_libraries(Skia PRIVATE ${HarfBuzz_SUBSET_STATIC_LIBRARY} HarfBuzz::HarfBuzz)
+            target_compile_definitions(Skia PRIVATE SK_PDF_USE_HARFBUZZ_SUBSET)
+        endif ()
     else ()
         target_sources(Skia PRIVATE
             src/ports/SkFontConfigInterface.cpp

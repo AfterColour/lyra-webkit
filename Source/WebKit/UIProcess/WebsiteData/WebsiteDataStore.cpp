@@ -2987,6 +2987,9 @@ bool WebsiteDataStore::showPersistentNotification(IPC::Connection* connection, c
 
 void WebsiteDataStore::cancelServiceWorkerNotification(const WTF::UUID& notificationID)
 {
+    if (m_client->cancelNotification(notificationID))
+        return;
+
     WebNotificationManagerProxy::serviceWorkerManagerSingleton().cancel(nullptr, notificationID);
 }
 

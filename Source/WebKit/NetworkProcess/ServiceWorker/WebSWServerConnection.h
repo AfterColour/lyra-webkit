@@ -180,6 +180,10 @@ private:
     void getNotifications(const URL& registrationURL, const String& tag, CompletionHandler<void(std::expected<Vector<WebCore::NotificationData>, WebCore::ExceptionData>&&)>&&);
 #endif
 
+#if PLATFORM(WPE)
+    std::optional<URL> pushScope(WebCore::ServiceWorkerRegistrationIdentifier);
+#endif
+
     // checkTopOrigin() without its MESSAGE_CHECK, for validation procedures.
     std::optional<IPC::ValidationFailure> topOriginValidationFailure(const WebCore::SecurityOriginData&) const;
     bool checkTopOrigin(const WebCore::SecurityOriginData&);

@@ -33,6 +33,7 @@
 #include "NotificationService.h"
 #include "PageLoadState.h"
 #include "PlatformXRSystem.h"
+#include "PrintInfo.h"
 #include "ProcessTerminationReason.h"
 #include "ProvisionalPageProxy.h"
 #include "RunJavaScriptParameters.h"
@@ -88,6 +89,7 @@
 #include <glib/gi18n-lib.h>
 #include <jsc/JSCContextPrivate.h>
 #include <libsoup/soup.h>
+#include <wtf/JSONValues.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -181,6 +183,9 @@ enum {
 
 #if PLATFORM(GTK)
     PRINT,
+#endif
+#if PLATFORM(WPE)
+    PRINT_REQUESTED,
 #endif
 
     RESOURCE_LOAD_STARTED,
@@ -372,8 +377,30 @@ struct FrameDisplayedCallback {
 };
 #endif // PLATFORM(WPE)
 
+#if PLATFORM(WPE)
+struct ResourceLoadHandler {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ResourceLoadHandler);
+    ~ResourceLoadHandler()
+    {
+        for (auto& decision : std::exchange(decisions, { }).values())
+            decision(0, { }, { }, { }, { });
+        if (destroyData)
+            destroyData(userData);
+    }
+
+    WebKitResourceLoadCallback callback { nullptr };
+    gpointer userData { nullptr };
+    GDestroyNotify destroyData { nullptr };
+    HashMap<uint64_t, WebPageProxy::LyraResourceLoadDecision> decisions;
+    uint64_t lastDecision { 0 };
+};
+#endif
+
 struct _WebKitWebViewPrivate {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(_WebKitWebViewPrivate);
+#if PLATFORM(WPE)
+    std::unique_ptr<ResourceLoadHandler> resourceLoadHandler;
+#endif
     ~_WebKitWebViewPrivate()
     {
         // For modal dialogs, make sure the main loop is stopped when finalizing the webView.
@@ -1352,6 +1379,11 @@ static void webkitWebViewDispose(GObject* object)
 #endif
 
     webkitWebViewDisconnectSettingsSignalHandlers(webView);
+
+#if PLATFORM(WPE)
+    if (webView->priv->resourceLoadHandler)
+        webkit_web_view_set_resource_load_handler(webView, nullptr, nullptr, nullptr);
+#endif
 
     if (RefPtr loadObserver = webView->priv->loadObserver) {
         getPage(webView).pageLoadState().removeObserver(*loadObserver);
@@ -2422,6 +2454,23 @@ static void webkit_web_view_class_init(WebKitWebViewClass* webViewClass)
         WEBKIT_TYPE_PRINT_OPERATION);
 #endif // PLATFORM(GTK)
 
+#if PLATFORM(WPE)
+    /**
+     * WebKitWebView::print-requested:
+     * @web_view: the #WebKitWebView on which the signal is emitted
+     *
+     * Emitted when the page asks to be printed, usually by a JavaScript call. The application
+     * can print it with webkit_web_view_print_to_pdf(), now or later.
+     */
+    signals[PRINT_REQUESTED] = g_signal_new(
+        "print-requested",
+        G_TYPE_FROM_CLASS(webViewClass),
+        G_SIGNAL_RUN_LAST,
+        0, nullptr, nullptr,
+        g_cclosure_marshal_VOID__VOID,
+        G_TYPE_NONE, 0);
+#endif // PLATFORM(WPE)
+
     /**
      * WebKitWebView::resource-load-started:
      * @web_view: the #WebKitWebView on which the signal is emitted
@@ -3156,6 +3205,239 @@ void webkitWebViewPrintFrame(WebKitWebView* webView, WebFrameProxy* frame)
     g_signal_connect(printOperation.leakRef(), "finished", G_CALLBACK(g_object_unref), 0);
 }
 #endif
+
+#if PLATFORM(WPE)
+void webkitWebViewPrintRequested(WebKitWebView* webView)
+{
+    g_signal_emit(webView, signals[PRINT_REQUESTED], 0);
+}
+
+/**
+ * webkit_web_view_print_to_pdf:
+ * @web_view: a #WebKitWebView
+ * @paper_width: the width of the paper, in points
+ * @paper_height: the height of the paper, in points
+ * @margin_top: the top margin, in points
+ * @margin_right: the right margin, in points
+ * @margin_bottom: the bottom margin, in points
+ * @margin_left: the left margin, in points
+ * @cancellable: (nullable): a #GCancellable or %NULL to ignore
+ * @callback: (scope async): a #GAsyncReadyCallback to call when the document is ready
+ * @user_data: (closure): the data to pass to callback function
+ *
+ * Asynchronously lay out the page in @web_view for paper, and draw it to a PDF document. The page
+ * can choose margins of its own.
+ *
+ * When the operation is finished, @callback will be called. You can then call
+ * webkit_web_view_print_to_pdf_finish() to get the document.
+ */
+void webkit_web_view_print_to_pdf(WebKitWebView* webView, gdouble paperWidth, gdouble paperHeight, gdouble marginTop, gdouble marginRight, gdouble marginBottom, gdouble marginLeft, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    g_return_if_fail(marginTop >= 0 && marginRight >= 0 && marginBottom >= 0 && marginLeft >= 0);
+    g_return_if_fail(paperWidth > marginLeft + marginRight && paperHeight > marginTop + marginBottom);
+
+    GRefPtr<GTask> task = adoptGRef(g_task_new(webView, cancellable, callback, userData));
+    g_task_set_source_tag(task.get(), reinterpret_cast<gpointer>(webkit_web_view_print_to_pdf));
+
+    auto& page = getPage(webView);
+    RefPtr mainFrame = page.mainFrame();
+    if (!mainFrame || !page.hasRunningProcess()) {
+        g_task_return_new_error_literal(task.get(), G_IO_ERROR, G_IO_ERROR_FAILED, _("There is no page to print"));
+        return;
+    }
+
+    PrintInfo printInfo(1, paperWidth - marginLeft - marginRight, paperHeight - marginTop - marginBottom, WebCore::FloatBoxExtent(static_cast<float>(marginTop), static_cast<float>(marginRight), static_cast<float>(marginBottom), static_cast<float>(marginLeft)));
+    page.drawPagesForPrinting(*mainFrame, printInfo, [task = WTF::move(task)](std::optional<SharedMemory::Handle>&& handle, WebCore::ResourceError&&) {
+        getPage(WEBKIT_WEB_VIEW(g_task_get_source_object(task.get()))).endPrinting();
+        RefPtr memory = handle ? SharedMemory::map(WTF::move(*handle), SharedMemory::Protection::ReadOnly) : nullptr;
+        if (!memory || !memory->size()) {
+            g_task_return_new_error_literal(task.get(), G_IO_ERROR, G_IO_ERROR_FAILED, _("There was an error printing the page"));
+            return;
+        }
+        auto data = memory->span();
+        g_task_return_pointer(task.get(), g_bytes_new(data.data(), data.size()), reinterpret_cast<GDestroyNotify>(g_bytes_unref));
+    });
+}
+
+/**
+ * webkit_web_view_print_to_pdf_finish:
+ * @web_view: a #WebKitWebView
+ * @result: a #GAsyncResult
+ * @error: return location for error or %NULL to ignore
+ *
+ * Finish an asynchronous operation started with webkit_web_view_print_to_pdf().
+ *
+ * Returns: (transfer full): the PDF document or %NULL in case of error.
+ */
+GBytes* webkit_web_view_print_to_pdf_finish(WebKitWebView* webView, GAsyncResult* result, GError** error)
+{
+    g_return_val_if_fail(WEBKIT_IS_WEB_VIEW(webView), nullptr);
+    g_return_val_if_fail(g_task_is_valid(result, webView), nullptr);
+
+    return static_cast<GBytes*>(g_task_propagate_pointer(G_TASK(result), error));
+}
+
+static void askAboutResourceLoad(WebKitWebView* webView, JSON::Object& load, const Vector<String>& headerNames, const Vector<String>& headerValues, WebPageProxy::LyraResourceLoadDecision&& decision)
+{
+    auto* handler = webView->priv->resourceLoadHandler.get();
+    if (!handler) {
+        decision(0, { }, { }, { }, { });
+        return;
+    }
+    auto headers = JSON::Array::create();
+    for (size_t i = 0; i < headerNames.size() && i < headerValues.size(); ++i) {
+        auto header = JSON::Array::create();
+        header->pushString(headerNames[i].impl());
+        header->pushString(headerValues[i].impl());
+        headers->pushArray(WTF::move(header));
+    }
+    load.setArray("headers"_s, WTF::move(headers));
+    auto identifier = ++handler->lastDecision;
+    handler->decisions.add(identifier, WTF::move(decision));
+    handler->callback(webView, makeUTF8CString(load.toJSONString()).legacyCStringPointer(), identifier, handler->userData);
+}
+
+/**
+ * webkit_web_view_set_resource_load_handler:
+ * @web_view: a #WebKitWebView
+ * @callback: (nullable) (scope notified): what decides, or %NULL to let all loads go on
+ * @user_data: the data to pass to @callback
+ * @destroy_data: (nullable): what frees @user_data
+ *
+ * Have @callback decide about each load of @web_view before it begins, which waits for that, and
+ * tell it about what becomes of the load. It gets a JSON object that has "id", "url", "headers" and "event":
+ *
+ * "request", a new load, with "method", "type", "initiator", "frame" and "isMain".
+ * "redirect" with "status", where "url" is the new address.
+ * "response" with "status" and its headers.
+ * "finished", and "failed" with "error", which need an answer, too, although it changes nothing.
+ */
+void webkit_web_view_set_resource_load_handler(WebKitWebView* webView, WebKitResourceLoadCallback callback, gpointer userData, GDestroyNotify destroyData)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+
+    Ref page = getPage(webView);
+    auto former = std::exchange(webView->priv->resourceLoadHandler, nullptr);
+    if (!callback) {
+        page->setLyraResourceLoadDecider({ });
+        page->m_lyraResourceLoadEventHandler = nullptr;
+        return;
+    }
+
+    webView->priv->resourceLoadHandler = makeUnique<ResourceLoadHandler>();
+    webView->priv->resourceLoadHandler->callback = callback;
+    webView->priv->resourceLoadHandler->userData = userData;
+    webView->priv->resourceLoadHandler->destroyData = destroyData;
+    page->m_lyraResourceLoadEventHandler = [webView](WebPageProxy::LyraResourceLoadEvent&& event, WebPageProxy::LyraResourceLoadDecision&& decision) {
+        static constexpr std::array names { "request"_s, "redirect"_s, "response"_s, "finished"_s, "failed"_s };
+        auto load = JSON::Object::create();
+        load->setString("event"_s, names[std::min<size_t>(event.event, names.size() - 1)]);
+        load->setDouble("id"_s, event.loadID);
+        load->setString("url"_s, event.url.string());
+        load->setInteger("status"_s, event.statusCode);
+        load->setString("error"_s, event.error.impl());
+        askAboutResourceLoad(webView, load, event.headerNames, event.headerValues, WTF::move(decision));
+    };
+    page->setLyraResourceLoadDecider([webView](WebPageProxy::LyraResourceLoadRequest&& request, WebPageProxy::LyraResourceLoadDecision&& decision) {
+        auto load = JSON::Object::create();
+        load->setString("event"_s, "request"_s);
+        load->setDouble("id"_s, request.loadID);
+        load->setString("url"_s, request.url.string());
+        load->setString("method"_s, request.method.impl());
+        load->setString("type"_s, request.type.impl());
+        load->setString("initiator"_s, request.initiator.impl());
+        load->setDouble("frame"_s, request.frameID);
+        load->setBoolean("isMain"_s, request.mainFrame);
+        askAboutResourceLoad(webView, load, request.headerNames, request.headerValues, WTF::move(decision));
+    });
+}
+
+/**
+ * webkit_web_view_decide_resource_load:
+ * @web_view: a #WebKitWebView
+ * @decision: the decision that the #WebKitResourceLoadCallback got
+ * @answer: (nullable): the answer, a JSON object, or %NULL to let the load go on as it is
+ *
+ * Answer the question about a load, now or later. The "action" of @answer is 0 to go on, 1 to block the
+ * load, 2 to load "url" instead, or 3 to take "body", in Base64, of the type "type" for the response. "headers" is an
+ * array of arrays of a name and a value, or null instead of the value to remove the header. They are those
+ * of the request, or those of the response if the event was "response".
+ */
+void webkit_web_view_decide_resource_load(WebKitWebView* webView, guint64 decision, const gchar* answer)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+
+    auto* handler = webView->priv->resourceLoadHandler.get();
+    auto complete = handler && decision ? handler->decisions.take(decision) : WebPageProxy::LyraResourceLoadDecision { };
+    if (!complete)
+        return;
+
+    RefPtr value = answer ? JSON::Value::parseJSON(String::fromUTF8(answer)) : nullptr;
+    RefPtr object = value ? value->asObject() : nullptr;
+    if (!object) {
+        complete(0, { }, { }, { }, { });
+        return;
+    }
+    auto action = std::clamp(object->getInteger("action"_s).value_or(0), 0, 3);
+    Vector<String> names, values;
+    if (RefPtr headers = object->getArray("headers"_s)) {
+        for (size_t i = 0; i < headers->length(); ++i) {
+            RefPtr header = headers->get(i)->asArray();
+            if (!header || header->length() != 2)
+                continue;
+            names.append(header->get(0)->asString());
+            values.append(header->get(1)->asString());
+        }
+    }
+    complete(static_cast<uint8_t>(action), action == 3 ? String { object->getString("type"_s) } : String { object->getString("url"_s) }, WTF::move(names), WTF::move(values), String { object->getString("body"_s) });
+}
+
+/**
+ * webkit_web_view_add_user_style:
+ * @web_view: a #WebKitWebView
+ * @source: a style sheet
+ * @all_frames: whether it is for all frames, or for the main one only
+ *
+ * Add @source to the page that is open in @web_view, and to those that come after it, with the
+ * priority of the user's styles.
+ */
+void webkit_web_view_add_user_style(WebKitWebView* webView, const gchar* source, gboolean allFrames)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    g_return_if_fail(source);
+
+    getPage(webView).lyraInjectUserStyleSheet(String::fromUTF8(source), allFrames);
+}
+
+/**
+ * webkit_web_view_remove_added_user_styles:
+ * @web_view: a #WebKitWebView
+ *
+ * Remove all that webkit_web_view_add_user_style() added.
+ */
+void webkit_web_view_remove_added_user_styles(WebKitWebView* webView)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+
+    getPage(webView).lyraRemoveInjectedUserStyleSheets();
+}
+
+/**
+ * webkit_web_view_set_media_volume:
+ * @web_view: a #WebKitWebView
+ * @volume: the volume, 1 for the one that the page chose
+ *
+ * Set how loud the media of @web_view are, on top of the volume that the page itself sets.
+ * Values above 1, up to 3, make them louder. It stays for the pages loaded later.
+ */
+void webkit_web_view_set_media_volume(WebKitWebView* webView, gdouble volume)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+
+    getPage(webView).setMediaVolume(std::clamp(volume, 0.0, 3.0));
+}
+#endif // PLATFORM(WPE)
 
 WebKitWebResourceLoadManager* webkitWebViewGetWebResourceLoadManager(WebKitWebView* webView)
 {

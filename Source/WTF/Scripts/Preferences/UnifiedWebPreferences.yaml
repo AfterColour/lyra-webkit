@@ -5543,7 +5543,11 @@ PushAPIEnabled:
   humanReadableName: "Push API"
   humanReadableDescription: "Enable Push API"
   inspectorOverride: true
-  defaultValue: false
+  defaultValue:
+    default: false
+    WebKit:
+      "PLATFORM(WPE)": true
+      default: false
   disableInLockdownMode: true
   sharedPreferenceForWebProcess: true
   richJavaScript: true

@@ -241,6 +241,7 @@
 [UnsafeWrapper] Vector<uint8_t> {
     [Legacy] MessageParamReply WebPage.BindRemoteAccessibilityFrames token
     [Legacy] MessageParam NetworkConnectionToWebProcess.NavigatorSubscribeToPushService applicationServerKey
+    [NotSentFromWebContent] MessageParam NetworkProcessProxy.SubscribeToPushService applicationServerKey
     [Legacy] MessageParam PushClientConnection.SubscribeToPushService vapidPublicKey
     [Legacy] MessageParam RemoteBuffer.CopyWithCopy data
     [Legacy] MessageParam RemoteQueue.WriteBufferWithCopy data

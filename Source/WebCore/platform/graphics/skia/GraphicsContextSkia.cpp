@@ -49,7 +49,9 @@
 #include <cmath>
 #include <ranges>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkAnnotation.h>
 #include <skia/core/SkColorFilter.h>
+#include <skia/core/SkData.h>
 #include <skia/core/SkImage.h>
 #include <skia/core/SkPathBuilder.h>
 #include <skia/core/SkPathEffect.h>
@@ -687,6 +689,30 @@ void GraphicsContextSkia::fillRect(const FloatRect& boundaries, const Gradient& 
     SkPaint paint = createFillPaint();
     paint.setShader(gradient.shader(alpha(), gradientSpaceTransform));
     drawSkiaRect(boundaries, paint);
+}
+
+static sk_sp<SkData> annotationText(const String& text)
+{
+    // Skia wants the zero at the end, too.
+    auto characters = makeUTF8CString(text);
+    return SkData::MakeWithCString(byteCast<char>(characters.span()).data());
+}
+
+void GraphicsContextSkia::setURLForRect(const URL& url, const FloatRect& rect)
+{
+    if (!url.isValid() || url.protocolIsJavaScript())
+        return;
+    SkAnnotateRectWithURL(&m_canvas, rect, annotationText(url.string()).get());
+}
+
+void GraphicsContextSkia::setDestinationForRect(const String& name, const FloatRect& rect)
+{
+    SkAnnotateLinkToDestination(&m_canvas, rect, annotationText(name).get());
+}
+
+void GraphicsContextSkia::addDestinationAtPoint(const String& name, const FloatPoint& point)
+{
+    SkAnnotateNamedDestination(&m_canvas, SkPoint { point.x(), point.y() }, annotationText(name).get());
 }
 
 void GraphicsContextSkia::resetClip()

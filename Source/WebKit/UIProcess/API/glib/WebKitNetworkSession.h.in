@@ -53,6 +53,24 @@ struct _WebKitNetworkSessionClass {
 
 WEBKIT_DECLARE_FINAL_TYPE (WebKitNetworkSession, webkit_network_session, WEBKIT, NETWORK_SESSION, GObject)
 
+#if PLATFORM(WPE)
+/**
+ * WebKitPushServiceCallback:
+ * @session: the #WebKitNetworkSession
+ * @operation: what is asked for, or told
+ * @details: what @operation is about, a JSON object
+ * @request: what to pass to webkit_network_session_complete_push_request(), or 0
+ * @user_data: the data that was passed to webkit_network_session_set_push_service()
+ *
+ * Carries out what sites want from a push service, and shows what they answer to its messages.
+ */
+typedef void (* WebKitPushServiceCallback)                       (WebKitNetworkSession         *session,
+                                                                  const gchar                  *operation,
+                                                                  const gchar                  *details,
+                                                                  guint64                       request,
+                                                                  gpointer                      user_data);
+#endif
+
 WEBKIT_API WebKitNetworkSession *
 webkit_network_session_get_default                               (void);
 
@@ -121,6 +139,50 @@ webkit_network_session_prefetch_dns                              (WebKitNetworkS
 WEBKIT_API WebKitDownload *
 webkit_network_session_download_uri                              (WebKitNetworkSession         *session,
                                                                   const char                   *uri);
+
+#if PLATFORM(WPE)
+WEBKIT_API void
+webkit_network_session_set_push_service                          (WebKitNetworkSession         *session,
+                                                                  WebKitPushServiceCallback     callback,
+                                                                  gpointer                      user_data,
+                                                                  GDestroyNotify                destroy_data);
+
+WEBKIT_API void
+webkit_network_session_complete_push_request                     (WebKitNetworkSession         *session,
+                                                                  guint64                       request,
+                                                                  const gchar                  *answer);
+
+WEBKIT_API void
+webkit_network_session_set_notification_permissions              (WebKitNetworkSession         *session,
+                                                                  const gchar * const          *allowed_origins,
+                                                                  const gchar * const          *denied_origins);
+
+WEBKIT_API void
+webkit_network_session_process_push_message                      (WebKitNetworkSession         *session,
+                                                                  const gchar                  *scope,
+                                                                  GBytes                       *message,
+                                                                  GCancellable                 *cancellable,
+                                                                  GAsyncReadyCallback           callback,
+                                                                  gpointer                      user_data);
+
+WEBKIT_API gboolean
+webkit_network_session_process_push_message_finish               (WebKitNetworkSession         *session,
+                                                                  GAsyncResult                 *result,
+                                                                  GError                      **error);
+
+WEBKIT_API void
+webkit_network_session_process_notification_event                (WebKitNetworkSession         *session,
+                                                                  const gchar                  *notification,
+                                                                  gboolean                      clicked,
+                                                                  GCancellable                 *cancellable,
+                                                                  GAsyncReadyCallback           callback,
+                                                                  gpointer                      user_data);
+
+WEBKIT_API gboolean
+webkit_network_session_process_notification_event_finish         (WebKitNetworkSession         *session,
+                                                                  GAsyncResult                 *result,
+                                                                  GError                      **error);
+#endif
 
 G_END_DECLS
 

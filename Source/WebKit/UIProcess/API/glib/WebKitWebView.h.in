@@ -541,6 +541,62 @@ webkit_web_view_set_is_muted                         (WebKitWebView             
 WEBKIT_API gboolean
 webkit_web_view_get_is_muted                         (WebKitWebView             *web_view);
 
+#if PLATFORM(WPE)
+/**
+ * WebKitResourceLoadCallback:
+ * @web_view: the #WebKitWebView
+ * @load: what happens to a load, a JSON object
+ * @decision: what to pass to webkit_web_view_decide_resource_load()
+ * @user_data: the data that was passed to webkit_web_view_set_resource_load_handler()
+ *
+ * Decides about the loads of a page.
+ */
+typedef void (* WebKitResourceLoadCallback)          (WebKitWebView             *web_view,
+                                                      const gchar               *load,
+                                                      guint64                    decision,
+                                                      gpointer                   user_data);
+
+WEBKIT_API void
+webkit_web_view_set_resource_load_handler            (WebKitWebView             *web_view,
+                                                      WebKitResourceLoadCallback callback,
+                                                      gpointer                   user_data,
+                                                      GDestroyNotify             destroy_data);
+
+WEBKIT_API void
+webkit_web_view_decide_resource_load                 (WebKitWebView             *web_view,
+                                                      guint64                    decision,
+                                                      const gchar               *answer);
+
+WEBKIT_API void
+webkit_web_view_add_user_style                       (WebKitWebView             *web_view,
+                                                      const gchar               *source,
+                                                      gboolean                   all_frames);
+
+WEBKIT_API void
+webkit_web_view_remove_added_user_styles             (WebKitWebView             *web_view);
+
+WEBKIT_API void
+webkit_web_view_set_media_volume                     (WebKitWebView             *web_view,
+                                                      gdouble                    volume);
+
+WEBKIT_API void
+webkit_web_view_print_to_pdf                         (WebKitWebView             *web_view,
+                                                      gdouble                    paper_width,
+                                                      gdouble                    paper_height,
+                                                      gdouble                    margin_top,
+                                                      gdouble                    margin_right,
+                                                      gdouble                    margin_bottom,
+                                                      gdouble                    margin_left,
+                                                      GCancellable              *cancellable,
+                                                      GAsyncReadyCallback        callback,
+                                                      gpointer                   user_data);
+
+WEBKIT_API GBytes *
+webkit_web_view_print_to_pdf_finish                  (WebKitWebView             *web_view,
+                                                      GAsyncResult              *result,
+                                                      GError                   **error);
+#endif
+
 WEBKIT_API guint64
 webkit_web_view_get_page_id                          (WebKitWebView             *web_view);
 

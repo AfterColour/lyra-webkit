@@ -2261,6 +2261,40 @@ void NetworkProcessProxy::openWindowFromServiceWorker(PAL::SessionID sessionID, 
     callback(std::nullopt);
 }
 
+#if PLATFORM(WPE)
+void NetworkProcessProxy::subscribeToPushService(PAL::SessionID sessionID, const URL& scopeURL, Vector<uint8_t>&& applicationServerKey, CompletionHandler<void(std::expected<PushSubscriptionData, ExceptionData>&&)>&& completionHandler)
+{
+    if (RefPtr store = websiteDataStoreFromSessionID(sessionID))
+        return store->client().subscribeToPushService(scopeURL, WTF::move(applicationServerKey), WTF::move(completionHandler));
+    completionHandler(makeUnexpected(ExceptionData { ExceptionCode::AbortError, "There is no such session"_s }));
+}
+
+void NetworkProcessProxy::unsubscribeFromPushService(PAL::SessionID sessionID, const URL& scopeURL, CompletionHandler<void(bool)>&& completionHandler)
+{
+    if (RefPtr store = websiteDataStoreFromSessionID(sessionID))
+        return store->client().unsubscribeFromPushService(scopeURL, WTF::move(completionHandler));
+    completionHandler(false);
+}
+
+void NetworkProcessProxy::getPushSubscription(PAL::SessionID sessionID, const URL& scopeURL, CompletionHandler<void(std::optional<PushSubscriptionData>&&)>&& completionHandler)
+{
+    if (RefPtr store = websiteDataStoreFromSessionID(sessionID))
+        return store->client().getPushSubscription(scopeURL, WTF::move(completionHandler));
+    completionHandler(std::nullopt);
+}
+
+void NetworkProcessProxy::getPushPermissionState(PAL::SessionID sessionID, const URL& scopeURL, CompletionHandler<void(PushPermissionState)>&& completionHandler)
+{
+    RefPtr store = websiteDataStoreFromSessionID(sessionID);
+    if (!store || !store->isPersistent())
+        return completionHandler(PushPermissionState::Denied);
+
+    auto permissions = store->client().notificationPermissions();
+    auto isGranted = permissions.getOptional(SecurityOriginData::fromURL(scopeURL).toString());
+    completionHandler(!isGranted ? PushPermissionState::Prompt : *isGranted ? PushPermissionState::Granted : PushPermissionState::Denied);
+}
+#endif
+
 void NetworkProcessProxy::reportConsoleMessage(PAL::SessionID sessionID, const URL& scriptURL, const WebCore::SecurityOriginData& clientOrigin, MessageSource source, MessageLevel level, const String& message, uint64_t requestIdentifier)
 {
     if (RefPtr store = websiteDataStoreFromSessionID(sessionID))

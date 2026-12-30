@@ -334,6 +334,7 @@
 #include <WebCore/RenderTreeAsText.h>
 #include <WebCore/RenderVideoInlines.h>
 #include <WebCore/RenderView.h>
+#include <WebCore/RenderingUpdateScheduler.h>
 #include <WebCore/Report.h>
 #include <WebCore/ReportingScope.h>
 #include <WebCore/ResourceLoadStatistics.h>
@@ -5976,7 +5977,12 @@ void WebPage::updatePreferences(const WebPreferencesStore& store)
     WebProcess::singleton().updateProcessPreferences(store);
 
     Settings& settings = m_page->settings();
+    bool wasNear60FPS = settings.preferPageRenderingUpdatesNear60FPSEnabled();
     updateSettings(store, settings);
+
+    // The scheduler keeps its frame rate until it is told to look again.
+    if (settings.preferPageRenderingUpdatesNear60FPSEnabled() != wasNear60FPS)
+        protect(m_page->renderingUpdateScheduler())->adjustRenderingUpdateFrequency();
 
     m_tabToLinks = store.getBoolValueForKey(WebPreferencesKey::tabsToLinksKey());
 

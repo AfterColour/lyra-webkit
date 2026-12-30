@@ -131,6 +131,7 @@ private:
     TaskCancellationGroup m_pendingAnimationsProcessingTaskCancellationGroup;
     WeakRef<Document, WeakPtrImplWithEventTargetData> m_document;
     FrameRateAligner m_frameRateAligner;
+    std::optional<FramesPerSecond> m_defaultTimelineFrameRate;
     Markable<ReducedResolutionSeconds> m_cachedCurrentTime;
     unsigned m_numberOfAnimationTimelineInvalidationsForTesting { 0 };
     bool m_isSuspended { false };

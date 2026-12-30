@@ -45,6 +45,8 @@ public:
     enum class ShouldUpdate : bool { No, Yes };
     ShouldUpdate updateFrameRate(FramesPerSecond);
 
+    void forgetFrameRate(FramesPerSecond);
+
     std::optional<Seconds> timeUntilNextUpdateForFrameRate(FramesPerSecond, ReducedResolutionSeconds) const;
     std::optional<FramesPerSecond> maximumFrameRate() const;
 

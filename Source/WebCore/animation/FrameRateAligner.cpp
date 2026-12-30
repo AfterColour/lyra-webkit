@@ -87,6 +87,11 @@ auto FrameRateAligner::updateFrameRate(FramesPerSecond frameRate) -> ShouldUpdat
     return ShouldUpdate::Yes;
 }
 
+void FrameRateAligner::forgetFrameRate(FramesPerSecond frameRate)
+{
+    m_frameRates.remove(frameRate);
+}
+
 // For two frame rates to be aligned, one must be the multitple of the other, or vice versa.
 NODELETE static bool frameRatesCanBeAligned(FramesPerSecond a, FramesPerSecond b)
 {

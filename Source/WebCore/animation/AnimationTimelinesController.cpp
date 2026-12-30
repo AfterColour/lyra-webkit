@@ -138,6 +138,12 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
     if (!m_isSuspended)
         cacheCurrentTime(timestamp);
 
+    // Animations without a frame rate of their own left the former default one in the aligner. If it was higher than
+    // the new one, it would remain the maximum. An animation that asks for it adds it again below.
+    if (m_defaultTimelineFrameRate && m_defaultTimelineFrameRate != defaultTimelineFrameRate)
+        m_frameRateAligner.forgetFrameRate(*m_defaultTimelineFrameRate);
+    m_defaultTimelineFrameRate = defaultTimelineFrameRate;
+
     m_frameRateAligner.beginUpdate(timestamp, previousTimelineFrameRate);
 
     Ref document = this->document();

@@ -147,21 +147,32 @@ bool WebPage::platformCanHandleRequest(const ResourceRequest&)
     return false;
 }
 
+static bool isInDomain(const URL& url, ASCIILiteral domain)
+{
+    auto host = url.host();
+    return host.endsWithIgnoringASCIICase(domain) && (host.length() == domain.length() || host[host.length() - domain.length() - 1] == '.');
+}
+
 // Sites that turn Safari on Windows away or warn about it (they take it for Safari 5), and do not when it is on a Mac.
 // The GTK port has such a list too: WebCore/platform/glib/UserAgentQuirks.cpp.
 static bool requiresMacintoshUserAgent(const URL& url)
 {
-    auto host = url.host();
-    for (auto domain : { "whatsapp.com"_s, "bankofamerica.com"_s }) {
-        if (host.endsWithIgnoringASCIICase(domain) && (host.length() == domain.length() || host[host.length() - domain.length() - 1] == '.'))
-            return true;
-    }
-    return false;
+    return isInDomain(url, "whatsapp.com"_s) || isInDomain(url, "bankofamerica.com"_s);
+}
+
+// The home page of Bing ends after the first screen in some countries (China) for browsers that are not based on
+// Chromium: /hp/api/model leaves the feed out. It works all the same. The rest of the site makes no difference.
+static bool requiresChromeUserAgent(const URL& url)
+{
+    return isInDomain(url, "bing.com"_s) && (url.path().isEmpty() || url.path() == "/"_s || url.path().startsWith("/hp/"_s));
 }
 
 String WebPage::platformUserAgent(const URL& url) const
 {
-    if (!m_page || !m_page->settings().needsSiteSpecificQuirks() || !requiresMacintoshUserAgent(url))
+    if (!m_page || !m_page->settings().needsSiteSpecificQuirks())
+        return { };
+    bool asChrome = requiresChromeUserAgent(url);
+    if (!asChrome && !requiresMacintoshUserAgent(url))
         return { };
 
     // Only our own user agent: a page can have another one, such as a phone's.
@@ -169,6 +180,8 @@ String WebPage::platformUserAgent(const URL& url) const
     auto end = m_userAgent.find(')', start == notFound ? 0 : start);
     if (start == notFound || end == notFound || !m_userAgent.contains(" Version/"_s))
         return { };
+    if (asChrome)
+        return makeString(StringView(m_userAgent).left(end + 1), " AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"_s);
     return makeString(StringView(m_userAgent).left(start), "(Macintosh; Intel Mac OS X 10_15_7)"_s, StringView(m_userAgent).substring(end + 1));
 }
 

@@ -122,6 +122,28 @@ static std::pair<bool, bool> computeSynthesisProperties(const SkTypeface& typefa
     return { syntheticBold, syntheticOblique };
 }
 
+#if OS(ANDROID) || PLATFORM(WIN)
+// The language of the text decides which font shows the characters that Chinese, Japanese and Korean share.
+// Null for all others: the system goes by the language of the user then.
+static const char* languageForUnifiedHan(const AtomString& locale)
+{
+    auto isLanguage = [&](ASCIILiteral language) {
+        return startsWithLettersIgnoringASCIICase(locale, language) && (locale.length() == language.length() || locale[language.length()] == '-' || locale[language.length()] == '_');
+    };
+    if (isLanguage("ja"_s))
+        return "ja";
+    if (isLanguage("ko"_s))
+        return "ko";
+    if (!isLanguage("zh"_s))
+        return nullptr;
+    for (auto traditional : { "hant"_s, "tw"_s, "hk"_s, "mo"_s }) {
+        if (locale.string().containsIgnoringASCIICase(traditional))
+            return "zh-Hant";
+    }
+    return "zh-Hans";
+}
+#endif
+
 RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription& description, const Font&, IsForPlatformFont, PreferColoredFont preferColoredFont, StringView stringView)
 {
     auto codePoints = stringView.codePoints();
@@ -134,11 +156,18 @@ RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription&
     bool isEmoji = (codePointsIterator != codePoints.end() && *codePointsIterator == emojiVariationSelector) || preferColoredFont == PreferColoredFont::Yes;
 
 #if OS(ANDROID) || PLATFORM(WIN)
-    // FIXME: handle locale.
     Vector<const char*, 1> bcp47;
     if (isEmoji)
         bcp47.append("und-Zsye");
-    auto typeface = fontManager().matchFamilyStyleCharacter(nullptr, { }, bcp47.mutableSpan().data(), bcp47.size(), baseCharacter);
+    else if (auto* language = languageForUnifiedHan(description.usedLocale()))
+        bcp47.append(language);
+    // Bold text gets the bold font of the family that has the character. Emboldening the regular one
+    // instead makes small Chinese characters unevenly heavy. Only bold or not: SystemFallbackFontCache keeps the
+    // result for the primary font, which can serve several weights, and a finer choice would go to the first of them.
+    SkFontStyle style;
+    if (!isEmoji && isFontWeightBold(description.weight()))
+        style = SkFontStyle::Bold();
+    auto typeface = fontManager().matchFamilyStyleCharacter(nullptr, style, bcp47.mutableSpan().data(), bcp47.size(), baseCharacter);
 #else
     auto typeface = m_skiaSystemFallbackFontCache.fontForCharacterCluster(isEmoji ? "und-Zsye"_s : description.usedLocale(), stringView);
 #endif

@@ -147,7 +147,16 @@ void Thread::signalHandlerSuspendResume(int, siginfo_t*, void* ucontext)
         return;
     }
 
+#if OS(LINUX) && CPU(ARM64)
+    // The handler itself may run on an alternative signal stack: the Go runtime, which the VPN of an
+    // application may bring into the process, adds SA_ONSTACK to all handlers that it finds. What counts
+    // is where the interrupted code was.
+    void* approximateStackPointer = reinterpret_cast<void*>(static_cast<ucontext_t*>(ucontext)->uc_mcontext.sp);
+#elif OS(LINUX) && CPU(X86_64)
+    void* approximateStackPointer = reinterpret_cast<void*>(static_cast<ucontext_t*>(ucontext)->uc_mcontext.gregs[REG_RSP]);
+#else
     void* approximateStackPointer = currentStackPointer();
+#endif
     if (!thread->m_stack.contains(approximateStackPointer)) {
         // This happens if we use an alternative signal stack.
         // 1. A user-defined signal handler is invoked with an alternative signal stack.

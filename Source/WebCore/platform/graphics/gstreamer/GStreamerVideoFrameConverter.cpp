@@ -118,6 +118,10 @@ GRefPtr<GstSample> GStreamerVideoFrameConverter::Pipeline::run(const GRefPtr<Gst
         GRefPtr<GstCaps> outputCaps = adoptGRef(gst_caps_copy(destinationCaps));
         gst_caps_set_features(outputCaps.get(), 0, gst_caps_features_new(GST_CAPS_FEATURE_MEMORY_GL_MEMORY, nullptr));
         gst_caps_set_simple(outputCaps.get(), "format", G_TYPE_STRING, "RGBA", nullptr);
+        // Hardware decoders of Android deliver external-oes textures, which gldownload is unable to
+        // map. In the DMABuf pipeline a filter after glcolorconvert takes care of the same.
+        if (m_type == Type::GLMemory)
+            gst_caps_set_simple(outputCaps.get(), "texture-target", G_TYPE_STRING, "2D", nullptr);
         g_object_set(m_capsfilter.get(), "caps", outputCaps.get(), nullptr);
     }
 #endif

@@ -2076,6 +2076,19 @@ MediaTime MediaPlayerPrivateGStreamer::playbackPosition() const
     } else if (m_canFallBackToLastFinishedSeekPosition || m_awaitingPositionAfterSeek)
         playbackPosition = m_seekTarget.time;
 
+    // The length of a fragmented MP4 file that does not tell it is at first the length of its first fragment.
+    if (!isMediaSource() && !m_isLiveStream.value_or(false) && duration().isFinite() && duration() > MediaTime::zeroTime() && playbackPosition > duration() + MediaTime::createWithDouble(0.25)) {
+        auto knownDuration = platformDuration();
+        m_cachedDuration = knownDuration.isValid() ? std::max(knownDuration, playbackPosition) : playbackPosition;
+        callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }] {
+            RefPtr self = weakThis.get();
+            if (!self)
+                return;
+            if (RefPtr player = self->m_player.get())
+                player->durationChanged();
+        });
+    }
+
     // Avoid exceeding the reported duration even by minuscule amounts.
     // The multiplatform layer could degrade us to HaveMetadata if we let that happen (e.g. in MSE monitorSourceBuffers()).
     // Don't apply this condition in the special zero duration case, since zero is a special value used when the duration

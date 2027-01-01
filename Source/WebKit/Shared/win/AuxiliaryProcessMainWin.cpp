@@ -28,6 +28,8 @@
 
 #include "CrashSlotWin.h"
 #include <JavaScriptCore/ExecutableAllocator.h>
+#include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -63,9 +65,78 @@ static LONG WINAPI reportCrash(EXCEPTION_POINTERS* pointers)
 }
 
 // abort() and the C runtime's parameter checks end the process without an exception a filter sees.
-static void raiseAbortException()
+// The report is made right here: raised as an exception, it would not reach the filter with JavaScript
+// on the stack (see reportCrashBelowJavaScript).
+static void reportAbort()
 {
-    ::RaiseException(abortExceptionCode, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+    CONTEXT context;
+    ::RtlCaptureContext(&context);
+    EXCEPTION_RECORD record { };
+    record.ExceptionCode = abortExceptionCode;
+    record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    record.ExceptionAddress = reinterpret_cast<void*>(context.Rip);
+    EXCEPTION_POINTERS pointers { &record, &context };
+    reportCrash(&pointers);
+    ::TerminateProcess(::GetCurrentProcess(), abortExceptionCode);
+}
+
+static DWORD64 moduleOf(DWORD64 address)
+{
+    void* base;
+    return reinterpret_cast<DWORD64>(::RtlPcToFileHeader(reinterpret_cast<void*>(address), &base));
+}
+
+// None of them handles such exceptions (their handlers are for C++ and stack checks).
+static std::array<DWORD64, 3> engineModules;
+
+// Windows looks for a handler by walking the stack. Compiled JavaScript and the interpreter have no unwind
+// data, so the walk ends at them, and the process with it: the filter, at the very end of the stack, is never
+// asked. This handler is asked first and walks the stack the same way. It makes the report if the walk cannot
+// get to the end and no code of another module, such as a driver that tries an address, could handle it.
+static LONG CALLBACK reportCrashBelowJavaScript(EXCEPTION_POINTERS* pointers)
+{
+    switch (pointers->ExceptionRecord->ExceptionCode) {
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_PRIV_INSTRUCTION:
+    case EXCEPTION_IN_PAGE_ERROR:
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:
+    case EXCEPTION_STACK_OVERFLOW:
+    case STATUS_HEAP_CORRUPTION:
+        break;
+    default:
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    static constexpr unsigned maximumFrames = 512;
+    auto* teb = reinterpret_cast<NT_TIB*>(::NtCurrentTeb());
+    auto stackLimit = reinterpret_cast<DWORD64>(teb->StackLimit);
+    auto stackBase = reinterpret_cast<DWORD64>(teb->StackBase);
+    CONTEXT context = *pointers->ContextRecord;
+    for (unsigned i = 0; i < maximumFrames && context.Rip; ++i) {
+        if (context.Rsp < stackLimit || context.Rsp > stackBase - sizeof(DWORD64) || context.Rsp % sizeof(DWORD64))
+            return reportCrash(pointers);
+        DWORD64 module;
+        auto* function = ::RtlLookupFunctionEntry(context.Rip, &module, nullptr);
+        if (!function) {
+            // Only the innermost function can do without unwind data, if it leaves the stack alone. A call
+            // through a bad pointer looks the same.
+            static constexpr DWORD64 lowestAddress = 64 * 1024;
+            auto caller = *reinterpret_cast<DWORD64*>(context.Rsp);
+            if (!i && (context.Rip < lowestAddress || moduleOf(context.Rip)) && moduleOf(caller)) {
+                context.Rip = caller;
+                context.Rsp += sizeof(DWORD64);
+                continue;
+            }
+            return reportCrash(pointers);
+        }
+        void* handlerData;
+        DWORD64 establisherFrame;
+        auto handler = ::RtlVirtualUnwind(UNW_FLAG_EHANDLER, module, context.Rip, function, &context, &handlerData, &establisherFrame, nullptr);
+        if (handler && std::ranges::find(engineModules, module) == engineModules.end())
+            return EXCEPTION_CONTINUE_SEARCH;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 static void installCrashReporter(const char* argument)
@@ -88,9 +159,11 @@ static void installCrashReporter(const char* argument)
     ULONG stackGuarantee = 32 * 1024;
     ::SetThreadStackGuarantee(&stackGuarantee);
     ::SetUnhandledExceptionFilter(reportCrash);
-    signal(SIGABRT, [](int) { raiseAbortException(); });
+    engineModules = { moduleOf(reinterpret_cast<DWORD64>(&reportCrash)), reinterpret_cast<DWORD64>(::GetModuleHandleW(L"WebCore.dll")), reinterpret_cast<DWORD64>(::GetModuleHandleW(L"JavaScriptCore.dll")) };
+    ::AddVectoredExceptionHandler(0, reportCrashBelowJavaScript);
+    signal(SIGABRT, [](int) { reportAbort(); });
     _set_abort_behavior(0, _WRITE_ABORT_MSG);
-    _set_purecall_handler(raiseAbortException);
+    _set_purecall_handler(reportAbort);
 }
 
 void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationParameters&)

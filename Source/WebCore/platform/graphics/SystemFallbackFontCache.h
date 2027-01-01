@@ -47,13 +47,14 @@ struct CharacterFallbackMapKey {
     String string;
     bool isForPlatformFont { false };
     ResolvedEmojiPolicy resolvedEmojiPolicy { ResolvedEmojiPolicy::NoPreference };
+    bool isBold { false }; // A primary font without a bold face of its own serves text of every weight.
 
     bool operator==(const CharacterFallbackMapKey& other) const = default;
 };
 
 inline void add(Hasher& hasher, const CharacterFallbackMapKey& key)
 {
-    add(hasher, key.locale, key.string, key.isForPlatformFont, key.resolvedEmojiPolicy);
+    add(hasher, key.locale, key.string, key.isForPlatformFont, key.resolvedEmojiPolicy, key.isBold);
 }
 
 class SystemFallbackFontCache {
@@ -70,7 +71,7 @@ public:
 
 private:
     struct CharacterFallbackMapKeyHashTraits : SimpleClassHashTraits<CharacterFallbackMapKey> {
-        static void constructDeletedValue(CharacterFallbackMapKey& slot) { new (NotNull, &slot) CharacterFallbackMapKey { { }, WTF::HashTableDeletedValue, { } }; }
+        static void constructDeletedValue(CharacterFallbackMapKey& slot) { new (NotNull, &slot) CharacterFallbackMapKey { { }, WTF::HashTableDeletedValue, { }, { }, { } }; }
         static bool isDeletedValue(const CharacterFallbackMapKey& key) { return key.string.isHashTableDeletedValue(); }
     };
 

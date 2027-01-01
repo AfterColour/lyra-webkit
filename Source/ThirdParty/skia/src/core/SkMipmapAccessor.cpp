@@ -65,10 +65,12 @@ SkMipmapAccessor::SkMipmapAccessor(const SkImage_Base* image, const SkMatrix& in
                                SkIntToScalar(pm.height()) / image->height());
     };
 
-    // Nearest mode uses this level, so we round to pick the nearest. In linear mode we use this
-    // level as the lower of the two to interpolate between, so we take the floor.
-    int levelNum = resolvedMode == SkMipmapMode::kNearest ? sk_float_round2int(level)
-                                                          : sk_float_floor2int(level);
+    // WebKit: nearest mode takes the floor as well. Rounding could pick a level smaller than what is
+    // drawn and enlarge it: an image drawn at 27 % of its size (a QR code) came from the 25 % level,
+    // blurred. The GPU backends have the same with fSharpenMipmappedTextures. Less than half of the
+    // level's size is never drawn from it, so bilinear filtering skips no pixels.
+    // In linear mode we use this level as the lower of the two to interpolate between.
+    int levelNum = sk_float_floor2int(level);
     float lowerWeight = level - levelNum;   // fract(level)
     SkASSERT(levelNum >= 0);
 

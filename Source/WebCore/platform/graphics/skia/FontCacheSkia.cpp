@@ -162,8 +162,8 @@ RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription&
     else if (auto* language = languageForUnifiedHan(description.usedLocale()))
         bcp47.append(language);
     // Bold text gets the bold font of the family that has the character. Emboldening the regular one
-    // instead makes small Chinese characters unevenly heavy. Only bold or not: SystemFallbackFontCache keeps the
-    // result for the primary font, which can serve several weights, and a finer choice would go to the first of them.
+    // instead makes small Chinese characters unevenly heavy. Only bold or not: that is what SystemFallbackFontCache
+    // tells apart, and a finer choice would go to the first weight that asks.
     SkFontStyle style;
     if (!isEmoji && isFontWeightBold(description.weight()))
         style = SkFontStyle::Bold();

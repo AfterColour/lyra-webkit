@@ -57,7 +57,7 @@ RefPtr<Font> SystemFallbackFontCache::systemFallbackFontForCharacterCluster(cons
 {
     auto fontAddResult = m_characterFallbackMaps.add(font, CharacterFallbackMap());
 
-    auto key = CharacterFallbackMapKey { description.usedLocale(), characterCluster.toString(), isForPlatformFont != IsForPlatformFont::No, resolvedEmojiPolicy };
+    auto key = CharacterFallbackMapKey { description.usedLocale(), characterCluster.toString(), isForPlatformFont != IsForPlatformFont::No, resolvedEmojiPolicy, isFontWeightBold(description.weight()) };
     // Keeps a newly created fallback font alive until it is returned, since the map only holds raw pointers.
     RefPtr<Font> fallbackFont;
     return fontAddResult.iterator->value.ensure(WTF::move(key), [&] {

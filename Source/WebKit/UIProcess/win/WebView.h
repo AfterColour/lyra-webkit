@@ -192,6 +192,7 @@ private:
     WebCore::Color pageBackgroundColor();
     WebCore::Color m_lastPageBackgroundColor;
     bool m_willPresentAgain { false };
+    size_t m_presentAgainStep { 0 };
     HWND m_topLevelParentWindow { nullptr };
     HWND m_toolTipWindow { nullptr };
     WTF::String m_toolTip;

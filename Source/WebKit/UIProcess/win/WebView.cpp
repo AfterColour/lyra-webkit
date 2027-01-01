@@ -1065,8 +1065,11 @@ void WebView::paint(HDC hdc, const IntRect& dirtyRect)
             auto info = SkImageInfo::MakeN32Premul(scaledRect.width(), scaledRect.height(), SkColorSpace::MakeSRGB());
             auto surface = SkSurfaces::Raster(info);
             auto canvas = surface->getCanvas();
-            if (auto color = pageBackgroundColor(); color.isValid())
-                canvas->clear(SkColor4f(color));
+            // Before the first page has drawn anything: the color of an empty page. (It was black.)
+            auto color = pageBackgroundColor();
+            if (!color.isValid())
+                color = m_useDarkAppearance ? WebCore::Color { WebCore::SRGBA<uint8_t> { 30, 30, 30 } } : WebCore::Color { WebCore::Color::white };
+            canvas->clear(SkColor4f(color));
             canvas->scale(intrinsicDeviceScaleFactor, intrinsicDeviceScaleFactor);
             canvas->translate(-dirtyRect.x(), -dirtyRect.y());
 
@@ -1811,7 +1814,8 @@ void WebView::gpuProcessDidExit()
 
 // (PrintWindow is over by then.)
 static constexpr UINT_PTR presentAgainTimer = 1;
-static constexpr UINT presentAgainDelay = 50;
+// Seen now and then right after a start: one more frame did not bring the page back. So there are later ones too.
+static constexpr UINT presentAgainDelays[] = { 50, 400, 2000 };
 
 LRESULT CALLBACK WebView::CompositingWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -1832,8 +1836,9 @@ LRESULT CALLBACK WebView::CompositingWindowProc(HWND hWnd, UINT message, WPARAM 
             // recording, window switchers). That takes the last frame of a low integrity process, as
             // the GPU process is, off the screen until it presents another one: the page stayed black
             // until something on it changed.
+            view->m_presentAgainStep = 0;
             if (!std::exchange(view->m_willPresentAgain, true))
-                ::SetTimer(hWnd, presentAgainTimer, presentAgainDelay, nullptr);
+                ::SetTimer(hWnd, presentAgainTimer, presentAgainDelays[0], nullptr);
         }
         ::EndPaint(hWnd, &paintStruct);
         return 0;
@@ -1844,7 +1849,9 @@ LRESULT CALLBACK WebView::CompositingWindowProc(HWND hWnd, UINT message, WPARAM 
         ::KillTimer(hWnd, presentAgainTimer);
         auto* view = reinterpret_cast<WebView*>(::GetWindowLongPtr(hWnd, GWLP_USERDATA));
         if (view && view->m_compositingWindow == hWnd) {
-            view->m_willPresentAgain = false;
+            view->m_willPresentAgain = ++view->m_presentAgainStep < std::size(presentAgainDelays);
+            if (view->m_willPresentAgain)
+                ::SetTimer(hWnd, presentAgainTimer, presentAgainDelays[view->m_presentAgainStep], nullptr);
             if (RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated())
                 gpuProcess->send(Messages::GPUProcess::PresentWindowAgain(reinterpret_cast<uint64_t>(hWnd)), 0);
         }

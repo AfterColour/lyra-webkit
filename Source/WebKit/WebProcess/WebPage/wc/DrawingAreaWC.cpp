@@ -499,6 +499,10 @@ void DrawingAreaWC::sendUpdateAC()
                 color = frameView->baseBackgroundColor();
             color = colorThroughRootFilter(*frameView, color);
             m_updateInfo.backgroundColor = color;
+            if (color.isVisible() && m_sentBackgroundColor != color) {
+                m_sentBackgroundColor = color;
+                send(Messages::DrawingAreaProxy::PageBackgroundColorDidChange(color));
+            }
         }
 #endif
 

@@ -29,6 +29,7 @@
 
 #include "BackingStore.h"
 #include "DrawingAreaProxy.h"
+#include <WebCore/Color.h>
 #include <wtf/RefCounted.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -50,6 +51,9 @@ public:
 
     void paint(PlatformPaintContextPtr, const WebCore::IntRect&, WebCore::Region& unpaintedRegion);
 
+    // Shown where no frame of the page has come yet. Invalid until the page has drawn.
+    const WebCore::Color& pageBackgroundColor() const LIFETIME_BOUND { return m_pageBackgroundColor; }
+
 private:
     DrawingAreaProxyWC(WebPageProxy&, WebProcessProxy&);
 
@@ -61,12 +65,14 @@ private:
     // message handers
     void update(uint64_t, UpdateInfo&&) override;
     void enterAcceleratedCompositingMode(uint64_t, const LayerTreeContext&) override;
+    void pageBackgroundColorDidChange(const WebCore::Color&) override;
 
     void incorporateUpdate(UpdateInfo&&);
     void discardBackingStore();
 
     uint64_t m_currentBackingStoreStateID { 0 };
     std::optional<BackingStore> m_backingStore;
+    WebCore::Color m_pageBackgroundColor;
 };
 
 } // namespace WebKit

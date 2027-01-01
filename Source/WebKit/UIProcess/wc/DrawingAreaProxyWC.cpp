@@ -87,6 +87,11 @@ void DrawingAreaProxyWC::enterAcceleratedCompositingMode(uint64_t backingStoreSt
     discardBackingStore();
 }
 
+void DrawingAreaProxyWC::pageBackgroundColorDidChange(const WebCore::Color& color)
+{
+    m_pageBackgroundColor = color;
+}
+
 void DrawingAreaProxyWC::incorporateUpdate(UpdateInfo&& updateInfo)
 {
     if (updateInfo.updateRectBounds.isEmpty())

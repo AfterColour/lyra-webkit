@@ -36,4 +36,8 @@ messages -> DrawingAreaProxy {
     Update(uint64_t stateID, struct WebKit::UpdateInfo updateInfo) CanDispatchOutOfOrder
     ExitAcceleratedCompositingMode(uint64_t backingStoreStateID, struct WebKit::UpdateInfo updateInfo)
 #endif
+
+#if USE(GRAPHICS_LAYER_WC)
+    PageBackgroundColorDidChange(WebCore::Color color)
+#endif
 }

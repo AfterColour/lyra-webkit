@@ -1065,6 +1065,8 @@ void WebView::paint(HDC hdc, const IntRect& dirtyRect)
             auto info = SkImageInfo::MakeN32Premul(scaledRect.width(), scaledRect.height(), SkColorSpace::MakeSRGB());
             auto surface = SkSurfaces::Raster(info);
             auto canvas = surface->getCanvas();
+            if (auto color = pageBackgroundColor(); color.isValid())
+                canvas->clear(SkColor4f(color));
             canvas->scale(intrinsicDeviceScaleFactor, intrinsicDeviceScaleFactor);
             canvas->translate(-dirtyRect.x(), -dirtyRect.y());
 
@@ -1119,13 +1121,52 @@ LRESULT WebView::onPrintClientEvent(HWND hWnd, UINT, WPARAM wParam, LPARAM, bool
     return 0;
 }
 
+WebCore::Color WebView::pageBackgroundColor()
+{
+#if USE(GRAPHICS_LAYER_WC)
+    if (RefPtr drawingArea = m_page ? dynamicDowncast<DrawingAreaProxyWC>(m_page->drawingArea()) : nullptr; drawingArea && drawingArea->pageBackgroundColor().isValid())
+        m_lastPageBackgroundColor = drawingArea->pageBackgroundColor();
+#endif
+    return m_lastPageBackgroundColor;
+}
+
+// Until the first frame of the new size comes, the place the window has grown by shows what is painted here.
+// The frames of a low integrity process get copied into the window: DXGI gives it no swap chain that could
+// bring a background color. The place needs no painting after that, which could go over the new frame.
+void WebView::fillRevealedArea(const RECT& oldRect, const RECT& newRect)
+{
+    auto color = pageBackgroundColor();
+    if (!color.isValid() || (newRect.right <= oldRect.right && newRect.bottom <= oldRect.bottom))
+        return;
+    HDC hdc = ::GetDC(m_compositingWindow);
+    if (!hdc)
+        return;
+    auto [red, green, blue, alpha] = color.toColorTypeLossy<WebCore::SRGBA<uint8_t>>().resolved();
+    ::SetDCBrushColor(hdc, RGB(red, green, blue));
+    const RECT areas[] = {
+        { oldRect.right, 0, newRect.right, newRect.bottom },
+        { 0, oldRect.bottom, std::min(oldRect.right, newRect.right), newRect.bottom },
+    };
+    for (auto& area : areas) {
+        if (area.left >= area.right || area.top >= area.bottom)
+            continue;
+        ::FillRect(hdc, &area, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+        ::ValidateRect(m_compositingWindow, &area);
+    }
+    ::ReleaseDC(m_compositingWindow, hdc);
+}
+
 LRESULT WebView::onSizeEvent(HWND hwnd, UINT, WPARAM, LPARAM lParam, bool& handled)
 {
     if (m_isPointerLocked)
         clipCursorToView();
     // (Before the drawing area learns the size: the GPU process sizes its frames by this window.)
-    if (m_compositingWindow)
+    if (m_compositingWindow) {
+        RECT oldRect { };
+        ::GetClientRect(m_compositingWindow, &oldRect);
         ::SetWindowPos(m_compositingWindow, nullptr, 0, 0, LOWORD(lParam), HIWORD(lParam), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        fillRevealedArea(oldRect, { 0, 0, LOWORD(lParam), HIWORD(lParam) });
+    }
     float intrinsicDeviceScaleFactor = deviceScaleFactorForWindow(hwnd);
     if (m_page)
         m_page->setIntrinsicDeviceScaleFactor(intrinsicDeviceScaleFactor);

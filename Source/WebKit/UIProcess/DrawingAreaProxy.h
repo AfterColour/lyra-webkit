@@ -51,6 +51,7 @@ class MachSendRight;
 #endif
 
 namespace WebCore {
+class Color;
 enum class DelegatedScrollingMode : uint8_t;
 using FramesPerSecond = unsigned;
 using PlatformDisplayID = uint32_t;
@@ -187,6 +188,9 @@ private:
 #if !USE(ACCELERATED_SURFACE) && (USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER))
     virtual void update(uint64_t /* backingStoreStateID */, UpdateInfo&&) { }
     virtual void exitAcceleratedCompositingMode(uint64_t /* backingStoreStateID */, UpdateInfo&&) { }
+#endif
+#if USE(GRAPHICS_LAYER_WC)
+    virtual void pageBackgroundColorDidChange(const WebCore::Color&) { }
 #endif
 
     WeakPtr<WebPageProxy> m_webPageProxy;

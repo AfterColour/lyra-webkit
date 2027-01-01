@@ -188,6 +188,9 @@ private:
 
     HWND m_window { nullptr };
     HWND m_compositingWindow { nullptr };
+    void fillRevealedArea(const RECT& oldRect, const RECT& newRect);
+    WebCore::Color pageBackgroundColor();
+    WebCore::Color m_lastPageBackgroundColor;
     bool m_willPresentAgain { false };
     HWND m_topLevelParentWindow { nullptr };
     HWND m_toolTipWindow { nullptr };

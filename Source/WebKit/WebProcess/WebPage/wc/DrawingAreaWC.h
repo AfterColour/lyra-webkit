@@ -130,6 +130,7 @@ private:
     Seconds m_displayFrameInterval { 1_s / 60 }; // Windows: one refresh of the display
     bool m_isForceRepaintCompletionHandlerDeferred { false };
     WCUpdateInfo m_updateInfo;
+    WebCore::Color m_sentBackgroundColor;
     Vector<RootLayerInfo, 1> m_rootLayers;
     const Ref<WorkQueue> m_commitQueue;
     int64_t m_backingStoreStateID { 0 };

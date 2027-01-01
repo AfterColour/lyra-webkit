@@ -16082,7 +16082,7 @@ void WebPageProxy::restartXRSessionActivityOnProcessResumeIfNeeded()
 }
 #endif
 
-void WebPageProxy::showColorPicker(const WebCore::Color& initialColor, const IntRect& elementRect, ColorControlSupportsAlpha supportsAlpha, Vector<WebCore::Color>&& suggestions, std::optional<WebCore::FrameIdentifier>&& rootFrameID)
+void WebPageProxy::showColorPicker(const WebCore::Color& initialColor, const IntRect& elementRect, ColorControlSupportsAlpha supportsAlpha, Vector<WebCore::Color>&& suggestions, std::optional<WebCore::FrameIdentifier>&& rootFrameID, bool useDarkAppearance)
 {
     RefPtr pageClient = this->pageClient();
     if (!pageClient)
@@ -16092,8 +16092,10 @@ void WebPageProxy::showColorPicker(const WebCore::Color& initialColor, const Int
     internals().colorPicker = colorPicker;
 
     // FIXME: Remove this conditional once all ports have a functional PageClientImpl::createColorPicker.
-    if (colorPicker)
+    if (colorPicker) {
+        colorPicker->setUsesDarkAppearance(useDarkAppearance);
         colorPicker->showColorPicker(initialColor, elementRect);
+    }
 }
 
 void WebPageProxy::setColorPickerColor(const WebCore::Color& color)

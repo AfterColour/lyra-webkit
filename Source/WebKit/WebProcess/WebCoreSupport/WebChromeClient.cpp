@@ -1109,7 +1109,7 @@ RefPtr<DataListSuggestionPicker> WebChromeClient::createDataListSuggestionPicker
 
 bool WebChromeClient::canShowDataListSuggestionLabels() const
 {
-#if PLATFORM(MAC)
+#if PLATFORM(MAC) || PLATFORM(WIN)
     return true;
 #else
     return false;

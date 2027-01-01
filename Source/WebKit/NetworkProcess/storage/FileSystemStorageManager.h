@@ -46,6 +46,9 @@ class FileSystemStorageManager final : public RefCountedAndCanMakeWeakPtr<FileSy
 public:
     using QuotaCheckFunction = Function<void(uint64_t spaceRequested, CompletionHandler<void(bool)>&&)>;
     static Ref<FileSystemStorageManager> create(WorkQueue&, String&& path, FileSystemStorageHandleRegistry&, const WebCore::ClientOrigin&, QuotaCheckFunction&&);
+#if OS(WINDOWS)
+    String createTemporaryPath() const;
+#endif
     ~FileSystemStorageManager();
     const WebCore::ClientOrigin& origin() const LIFETIME_BOUND { return m_origin; }
 

@@ -48,6 +48,7 @@ struct DataListSuggestionInformation {
     Vector<DataListSuggestion> suggestions;
     IntRect elementRect;
     std::optional<FrameIdentifier> rootFrameID;
+    bool useDarkAppearance { false };
 };
 
 } // namespace WebCore

@@ -21,6 +21,7 @@
 
 #include "Damage.h"
 #include "FilterOperations.h"
+#include "GraphicsTypes.h"
 #include "TextureMapperAnimation.h"
 #include "TextureMapperSolidColorLayer.h"
 #include <wtf/CheckedRef.h>
@@ -82,6 +83,10 @@ public:
     WEBCORE_EXPORT void setContentsClippingRect(const FloatRoundedRect&);
     WEBCORE_EXPORT void setContentsRectClipsDescendants(bool);
     WEBCORE_EXPORT void setFilters(const FilterOperations&);
+    // Lyra: how the layer with all it contains is put over what is below it, and whether the blending
+    // of the layers inside ends at this layer.
+    WEBCORE_EXPORT void setBlendMode(BlendMode);
+    WEBCORE_EXPORT void setIsolatesBlending(bool);
 
     bool hasFilters() const
     {
@@ -127,6 +132,7 @@ private:
         if (m_parent) {
             if (m_parent->flattensAsLeafOf3DSceneOr3DPerspective()
                 || m_parent->m_state.opacity < 1
+                || m_parent->m_state.blendMode != BlendMode::Normal
                 || m_parent->hasMask()
                 || m_parent->hasFilters()) {
                 return *m_parent;
@@ -165,6 +171,7 @@ private:
     IntRect filterSourceClipBounds(const IntRect&, TextureMapperPaintOptions&) const;
 
     void paintRecursive(TextureMapperPaintOptions&);
+    void paintAsGroup(TextureMapperPaintOptions&);
     void paintFlattened(TextureMapperPaintOptions&);
     void paintWith3DRenderingContext(TextureMapperPaintOptions&);
     void paintSelfChildrenReplicaFilterAndMask(TextureMapperPaintOptions&);
@@ -214,6 +221,8 @@ private:
         TransformationMatrix transform;
         TransformationMatrix childrenTransform;
         float opacity;
+        BlendMode blendMode { BlendMode::Normal };
+        bool isolatesBlending { false };
         FloatRect contentsRect;
         FloatSize contentsTileSize;
         FloatSize contentsTilePhase;

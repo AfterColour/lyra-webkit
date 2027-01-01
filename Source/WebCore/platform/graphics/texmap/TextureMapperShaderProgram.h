@@ -50,6 +50,8 @@ namespace WebCore {
     macro(gaussianKernelOffset) \
     macro(gaussianKernelHalfSize) \
     macro(blurDirection) \
+    macro(blendMode) \
+    macro(backdropRows) \
     macro(roundedRectNumber) \
     macro(roundedRect) \
     macro(roundedRectInverseTransformMatrix)
@@ -85,6 +87,7 @@ class TextureMapperShaderProgram : public RefCounted<TextureMapperShaderProgram>
 public:
     enum Option {
         TextureRGB       = 1L << 0,
+        BlendWithBackdrop = 1L << 1,
         SolidColor       = 1L << 2,
         Opacity          = 1L << 3,
         Antialiasing     = 1L << 5,

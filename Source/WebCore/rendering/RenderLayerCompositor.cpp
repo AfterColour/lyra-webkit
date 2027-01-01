@@ -1538,6 +1538,9 @@ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestor
     if (layer.isolatesCompositedBlending() != isolatedCompositedBlending) {
         // isolatedCompositedBlending affects the result of clippedByAncestor().
         layer.setChildrenNeedCompositingGeometryUpdate();
+#if USE(GRAPHICS_LAYER_WC)
+        layer.setNeedsCompositingConfigurationUpdate();
+#endif
     }
 
     ASSERT(!layer.hasNotIsolatedCompositedBlendingDescendants() || layer.hasNotIsolatedBlendingDescendants());
@@ -4237,20 +4240,6 @@ bool RenderLayerCompositor::requiresCompositingForCanvas(RenderLayerModelObject&
     return false;
 }
 
-#if USE(GRAPHICS_LAYER_WC)
-// The compositor has no blend modes. What blends has to be painted into the same layer as what it blends with.
-static bool blendsWithOtherContent(const RenderLayer& layer)
-{
-    if (layer.hasBlendMode())
-        return true;
-    for (CheckedPtr ancestor = layer.parent(); ancestor; ancestor = ancestor->parent()) {
-        if (ancestor->hasNotIsolatedBlendingDescendants())
-            return true;
-    }
-    return false;
-}
-#endif
-
 bool RenderLayerCompositor::requiresCompositingForFilters(RenderLayerModelObject& renderer, RequiresCompositingData& queryData) const
 {
     if (renderer.hasBackdropFilter())
@@ -4271,7 +4260,7 @@ bool RenderLayerCompositor::requiresCompositingForFilters(RenderLayerModelObject
             return renderer.isComposited();
         }
         CheckedPtr layer = renderer.layer();
-        return layer && layer->size().unclampedArea() >= filterAreaThresholdRequiringCompositing && !blendsWithOtherContent(*layer);
+        return layer && layer->size().unclampedArea() >= filterAreaThresholdRequiringCompositing;
     }
 #else
     UNUSED_PARAM(queryData);

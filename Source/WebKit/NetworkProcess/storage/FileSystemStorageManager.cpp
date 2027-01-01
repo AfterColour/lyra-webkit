@@ -37,6 +37,11 @@ namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FileSystemStorageManager);
 
+#if OS(WINDOWS)
+// What a page writes before it closes the stream. In the folder of the site, beside the one with its files.
+static constexpr auto temporaryFilePrefix = "FileSystemWritableStream-"_s;
+#endif
+
 Ref<FileSystemStorageManager> FileSystemStorageManager::create(WorkQueue& queue, String&& path, FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin, QuotaCheckFunction&& quotaCheckFunction)
 {
     return adoptRef(*new FileSystemStorageManager(queue, WTF::move(path), registry, origin, WTF::move(quotaCheckFunction)));
@@ -50,7 +55,23 @@ FileSystemStorageManager::FileSystemStorageManager(WorkQueue& queue, String&& pa
     , m_queue(queue)
 {
     assertIsCurrent(m_queue);
+
+#if OS(WINDOWS)
+    // Left by a process that did not come to an end by itself.
+    auto directory = FileSystem::parentPath(m_path.impl());
+    for (auto& name : FileSystem::listDirectory(directory.get())) {
+        if (name && StringView { *name }.startsWith(temporaryFilePrefix))
+            FileSystem::deleteFile(FileSystem::pathByAppendingComponent(StringView { directory.get() }, StringView { *name }).get());
+    }
+#endif
 }
+
+#if OS(WINDOWS)
+String FileSystemStorageManager::createTemporaryPath() const
+{
+    return FileSystem::pathByAppendingComponent(String { FileSystem::parentPath(m_path.impl()).get() }, makeString(temporaryFilePrefix, WTF::UUID::createVersion4(), ".tmp"_s));
+}
+#endif
 
 FileSystemStorageManager::~FileSystemStorageManager()
 {

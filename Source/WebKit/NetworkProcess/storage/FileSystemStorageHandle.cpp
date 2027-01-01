@@ -36,6 +36,8 @@
 #include <wtf/FileSystem.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/StringBuilder.h>
+#include <wtf/HexNumber.h>
 
 namespace WebKit {
 
@@ -112,6 +114,70 @@ bool FileSystemStorageHandle::isSameEntry(WebCore::FileSystemHandleIdentifier id
     return m_path == path;
 }
 
+#if OS(WINDOWS)
+
+// Sites choose the names, and any of them is fine for a site: "a:b", "NUL", "what?", both "File" and "file".
+// On the disk a ':' would start a stream of another file, "NUL" is a device, and "File" is "file".
+// Such characters are written as in encodeForFileName(), an upper case letter as '^' and the lower case one.
+static String diskName(const String& name)
+{
+    auto isReserved = [&] {
+        auto base = StringView { name }.left(std::min<size_t>(name.find('.'), name.length()));
+        for (auto device : { "con"_s, "prn"_s, "aux"_s, "nul"_s, "conin$"_s, "conout$"_s }) {
+            if (equalIgnoringASCIICase(base, device))
+                return true;
+        }
+        return base.length() == 4 && (base.startsWithIgnoringASCIICase("com"_s) || base.startsWithIgnoringASCIICase("lpt"_s));
+    };
+
+    StringBuilder result;
+    bool escapesFirst = isReserved();
+    for (unsigned i = 0; i < name.length(); ++i) {
+        char16_t character = name[i];
+        bool isLast = i + 1 == name.length();
+        bool isUnpaired = (U16_IS_LEAD(character) && (isLast || !U16_IS_TRAIL(name[i + 1]))) || (U16_IS_TRAIL(character) && (!i || !U16_IS_LEAD(name[i - 1])));
+        if (isUnpaired)
+            result.append("%+"_s, hex(static_cast<uint8_t>(character >> 8), 2), hex(static_cast<uint8_t>(character), 2));
+        else if (character < 0x20 || character == 0x7F || (!i && escapesFirst) || (isLast && (character == '.' || character == ' ')) || StringView { "\"%*/:<>?\\^|"_s }.contains(character))
+            result.append('%', hex(static_cast<uint8_t>(character), 2, Lowercase));
+        else if (isASCIIUpper(character))
+            result.append('^', toASCIILower(character));
+        else
+            result.append(character);
+    }
+    return result.toString();
+}
+
+static String nameFromDiskName(const String& diskName)
+{
+    StringBuilder result;
+    for (unsigned i = 0; i < diskName.length(); ++i) {
+        if (diskName[i] == '^' && i + 1 < diskName.length())
+            result.append(toASCIIUpper(diskName[++i]));
+        else
+            result.append(diskName[i]);
+    }
+    return FileSystem::decodeFromFilename(result.toString().impl());
+}
+
+static bool isValidFileName(const String&, const String& name)
+{
+    // https://fs.spec.whatwg.org/#valid-file-name
+    return !name.isEmpty() && name != "."_s && name != ".."_s && !name.contains('/') && !name.contains('\\');
+}
+
+#else
+
+static String diskName(const String& name)
+{
+    return name;
+}
+
+static String nameFromDiskName(const String& diskName)
+{
+    return diskName;
+}
+
 static bool isValidFileName(const String& directory, const String& name)
 {
     // https://fs.spec.whatwg.org/#valid-file-name
@@ -120,6 +186,8 @@ static bool isValidFileName(const String& directory, const String& name)
 
     return equal(FileSystem::pathFileName(FileSystem::pathByAppendingComponent(directory, name)), name.impl());
 }
+
+#endif
 
 std::expected<std::pair<WebCore::FileSystemHandleGlobalIdentifier, WebCore::FileSystemHandleIdentifier>, FileSystemStorageError> FileSystemStorageHandle::requestCreateHandle(IPC::Connection::UniqueID connection, Type type, String&& name, bool createIfNecessary)
 {
@@ -133,7 +201,7 @@ std::expected<std::pair<WebCore::FileSystemHandleGlobalIdentifier, WebCore::File
     if (!isValidFileName(m_path, name))
         return makeUnexpected(FileSystemStorageError::InvalidName);
 
-    auto path = FileSystem::pathByAppendingComponent(m_path, name);
+    auto path = FileSystem::pathByAppendingComponent(m_path, diskName(name));
     return manager->createHandle(connection, type, WTF::move(path), WTF::move(name), createIfNecessary);
 }
 
@@ -155,7 +223,7 @@ std::optional<FileSystemStorageError> FileSystemStorageHandle::removeEntry(const
     if (!isValidFileName(m_path, name))
         return FileSystemStorageError::InvalidName;
 
-    auto path = FileSystem::pathByAppendingComponent(m_path, name);
+    auto path = FileSystem::pathByAppendingComponent(m_path, diskName(name));
     if (!FileSystem::fileExists(path))
         return FileSystemStorageError::FileNotFound;
 
@@ -209,7 +277,9 @@ std::expected<std::optional<Vector<String>>, FileSystemStorageError> FileSystemS
     if (!restPath.isEmpty() && !restPath.startsWith(FileSystem::pathSeparator))
         return { std::nullopt };
 
-    return { restPath.split(FileSystem::pathSeparator) };
+    return { restPath.split(FileSystem::pathSeparator).map([](auto& component) {
+        return nameFromDiskName(component);
+    }) };
 }
 
 std::expected<FileSystemSyncAccessHandleInfo, FileSystemStorageError> FileSystemStorageHandle::createSyncAccessHandle()
@@ -278,14 +348,19 @@ std::expected<WebCore::FileSystemWritableFileStreamIdentifier, FileSystemStorage
             manager->releaseLockForFile(m_path);
     });
 
+#if OS(WINDOWS)
+    // The sandbox keeps the process out of the folder for temporary files.
+    String path = manager->createTemporaryPath();
+#else
     auto path = FileSystem::createTemporaryFile("FileSystemWritableStream"_s);
+#endif
     if (keepExistingData)
-        FileSystem::copyFile(path, m_path.impl());
+        FileSystem::copyFile(path.impl(), m_path.impl());
 
     auto streamIdentifier = WebCore::FileSystemWritableFileStreamIdentifier::generate();
     ASSERT(!m_activeWritableFiles.contains(streamIdentifier));
 
-    auto activeWritableFile = FileSystem::openFile(path, FileSystem::FileOpenMode::ReadWrite);
+    auto activeWritableFile = FileSystem::openFile(path.impl(), FileSystem::FileOpenMode::ReadWrite);
     if (!activeWritableFile)
         return makeUnexpected(FileSystemStorageError::Unknown);
 
@@ -313,6 +388,12 @@ std::optional<FileSystemStorageError> FileSystemStorageHandle::closeWritable(Web
     }
 
     ASSERT(!activeWritableFile->path.isEmpty());
+#if OS(WINDOWS)
+    activeWritableFile->handle = { };
+    auto temporaryFileRemover = makeScopeExit([&] {
+        FileSystem::deleteFile(activeWritableFile->path.impl());
+    });
+#endif
     if (!FileSystem::copyFile(m_path.impl(), activeWritableFile->path.impl()))
         return FileSystemStorageError::Unknown;
 
@@ -454,7 +535,7 @@ std::expected<Vector<String>, FileSystemStorageError> FileSystemStorageHandle::g
         return makeUnexpected(FileSystemStorageError::TypeMismatch);
 
     return WTF::map(FileSystem::listDirectory(m_path.impl()), [](auto&& name) -> String {
-        return WTF::move(name);
+        return nameFromDiskName(WTF::move(name));
     });
 }
 
@@ -496,7 +577,7 @@ std::optional<FileSystemStorageError> FileSystemStorageHandle::move(WebCore::Fil
     if (!isValidFileName(path, newName))
         return FileSystemStorageError::InvalidName;
 
-    auto destinationPath = FileSystem::pathByAppendingComponent(path, newName);
+    auto destinationPath = FileSystem::pathByAppendingComponent(path, diskName(newName));
     if (!FileSystem::moveFile(m_path.impl(), destinationPath))
         return FileSystemStorageError::Unknown;
 

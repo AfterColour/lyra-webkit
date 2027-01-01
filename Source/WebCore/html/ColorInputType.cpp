@@ -55,6 +55,7 @@
 #include "ScopedEventQueue.h"
 #include "ScriptDisallowedScope.h"
 #include "ShadowRoot.h"
+#include "StyleColorOptions.h"
 #include "TypedElementDescendantIteratorInlines.h"
 #include "UserAgentParts.h"
 #include "UserGestureIndicator.h"
@@ -334,6 +335,15 @@ IntRect ColorInputType::elementRectRelativeToMainFrameView() const
 std::optional<FrameIdentifier> ColorInputType::rootFrameID() const
 {
     return element()->document().view()->rootFrameID();
+}
+
+bool ColorInputType::useDarkAppearance() const
+{
+    RefPtr element = this->element();
+    if (!element)
+        return false;
+    CheckedPtr style = element->computedStyle();
+    return protect(element->document())->styleColorOptions(style.get(), StyleColorOptionsPurpose::Rendering).contains(StyleColorOptions::UseDarkAppearance);
 }
 
 bool ColorInputType::supportsAlpha() const

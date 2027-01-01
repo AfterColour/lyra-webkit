@@ -36,6 +36,7 @@
 #include "NativeWebKeyboardEvent.h"
 #include "NativeWebMouseEvent.h"
 #include "NativeWebWheelEvent.h"
+#include "PickerWindowWin.h"
 #include "WKAPICast.h"
 #include "WebContextMenuProxyWin.h"
 #include "WebEditCommandProxy.h"
@@ -381,6 +382,13 @@ LRESULT WebView::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     LRESULT lResult = 0;
     bool handled = true;
+
+    // A calendar, a color palette or a list of suggestions that is open at a field of the page.
+    if (auto* openPicker = PickerWindowWin::openAt(hWnd)) {
+        Ref picker = *openPicker;
+        if (picker->handleHostMessage(message, wParam, lParam))
+            return 0;
+    }
 
     switch (message) {
     case WM_CLOSE:

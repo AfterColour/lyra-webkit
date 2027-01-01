@@ -89,6 +89,8 @@ public:
     void setMasksToBounds(bool) override;
     void setBackgroundColor(const WebCore::Color&) override;
     void setOpacity(float) override;
+    void setBlendMode(WebCore::BlendMode) override;
+    void setIsolatesBlending(bool) override;
     void setContentsRect(const WebCore::FloatRect&) override;
     void setContentsClippingRect(const WebCore::FloatRoundedRect&) override;
     void setContentsRectClipsDescendants(bool) override;

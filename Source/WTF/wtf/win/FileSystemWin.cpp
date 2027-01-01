@@ -47,6 +47,7 @@
 #include <wtf/text/StringHash.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/win/WCharStringExtras.h>
+#include <wtf/win/LongPathWin.h>
 #include <wtf/win/PathWalker.h>
 
 namespace WTF::FileSystemImpl {
@@ -55,7 +56,7 @@ static const ULONGLONG kSecondsFromFileTimeToTimet = 11644473600;
 
 static bool getFindData(StringImpl* path, WIN32_FIND_DATAW& findData)
 {
-    HANDLE handle = FindFirstFileW(wideCharacters(path).span().data(), &findData);
+    HANDLE handle = FindFirstFileW(pathForSystemCall(path).wideCharacters().span().data(), &findData);
     if (handle == INVALID_HANDLE_VALUE)
         return false;
     FindClose(handle);
@@ -352,7 +353,8 @@ FileHandle openFile(StringImpl* path, FileOpenMode mode, FileAccessPermission, O
     case FileOpenMode::Read:
         desiredAccess = GENERIC_READ;
         creationDisposition = OPEN_EXISTING;
-        shareMode = FILE_SHARE_READ;
+        // As on other systems: a file that somebody writes to can be read.
+        shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         break;
     case FileOpenMode::Truncate:
         desiredAccess = GENERIC_WRITE;
@@ -361,13 +363,14 @@ FileHandle openFile(StringImpl* path, FileOpenMode mode, FileAccessPermission, O
     case FileOpenMode::ReadWrite:
         desiredAccess = GENERIC_READ | GENERIC_WRITE;
         creationDisposition = OPEN_ALWAYS;
+        shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         break;
     }
 
     if (failIfFileExists)
         creationDisposition = CREATE_NEW;
 
-    return FileHandle::adopt(CreateFile(wideCharacters(path).span().data(), desiredAccess, shareMode, nullptr, creationDisposition, FILE_ATTRIBUTE_NORMAL, nullptr), lockMode);
+    return FileHandle::adopt(CreateFile(pathForSystemCall(path).wideCharacters().span().data(), desiredAccess, shareMode, nullptr, creationDisposition, FILE_ATTRIBUTE_NORMAL, nullptr), lockMode);
 }
 
 RefPtr<StringImpl> localUserSpecificStorageDirectory()

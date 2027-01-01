@@ -61,6 +61,7 @@ header: "WCUpdateInfo.h"
     ContentsClippingRect,
     PlatformLayer,
     RemoteFrame,
+    Blending,
 }
 
 [Nested] struct WebKit::WCLayerUpdateInfo::BackgroundChanges {
@@ -74,6 +75,11 @@ header: "WCUpdateInfo.h"
 [Nested] struct WebKit::WCLayerUpdateInfo::PlatformLayerChanges {
     bool hasLayer;
     Vector<WebKit::WCContentBufferIdentifier> identifiers;
+}
+
+[Nested] struct WebKit::WCLayerUpdateInfo::BlendingChanges {
+    WebCore::BlendMode blendMode;
+    bool isolatesBlending;
 }
 
 [CustomHeader] struct WebKit::WCLayerUpdateInfo {
@@ -108,6 +114,7 @@ header: "WCUpdateInfo.h"
     [OptionalTupleBit=WebKit::WCLayerChange::ContentsClippingRect] WebCore::FloatRoundedRect contentsClippingRect;
     [OptionalTupleBit=WebKit::WCLayerChange::PlatformLayer] WebKit::WCLayerUpdateInfo::PlatformLayerChanges platformLayer;
     [OptionalTupleBit=WebKit::WCLayerChange::RemoteFrame] Markable<WebCore::LayerHostingContextIdentifier> hostIdentifier;
+    [OptionalTupleBit=WebKit::WCLayerChange::Blending] WebKit::WCLayerUpdateInfo::BlendingChanges blending;
 }
 
 struct WebKit::WCScrollingLayerUpdate {

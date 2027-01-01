@@ -66,6 +66,7 @@
 #include "ScriptDisallowedScope.h"
 #include "Settings.h"
 #include "ShadowRoot.h"
+#include "StyleColorOptions.h"
 #include "StylePropertiesInlines.h"
 #include "TaskSource.h"
 #include "TextControlInnerElements.h"
@@ -215,8 +216,15 @@ auto TextFieldInputType::handleKeydownEvent(KeyboardEvent& event) -> ShouldCallB
         return ShouldCallBaseEventHandler::Yes;
     const String& key = event.keyIdentifier();
     if (RefPtr suggestionPicker = m_suggestionPicker; suggestionPicker && (key == "Enter"_s || key == "Up"_s || key == "Down"_s || key == "U+001B"_s)) {
-        suggestionPicker->handleKeydownWithIdentifier(key);
-        event.setDefaultHandled();
+        if (key == "Enter"_s && !m_didMoveThroughSuggestions) {
+            // No suggestion is chosen: the key is for what was typed, and submits the form.
+            closeSuggestions();
+        } else {
+            if (key == "Up"_s || key == "Down"_s)
+                m_didMoveThroughSuggestions = true;
+            suggestionPicker->handleKeydownWithIdentifier(key);
+            event.setDefaultHandled();
+        }
     }
     RefPtr frame = element->document().frame();
     if (frame && protect(frame->editor())->doTextFieldCommandFromEvent(element.get(), &event))
@@ -962,6 +970,15 @@ std::optional<FrameIdentifier> TextFieldInputType::rootFrameID() const
     return view->rootFrameID();
 }
 
+bool TextFieldInputType::useDarkAppearance() const
+{
+    RefPtr element = this->element();
+    if (!element)
+        return false;
+    CheckedPtr style = element->computedStyle();
+    return protect(element->document())->styleColorOptions(style.get(), StyleColorOptionsPurpose::Rendering).contains(StyleColorOptions::UseDarkAppearance);
+}
+
 Vector<DataListSuggestion> TextFieldInputType::suggestions()
 {
     // FIXME: Suggestions are "typing completions" and so should probably use the findPlainText algorithm rather than the simplistic "ignoring ASCII case" rules.
@@ -1031,6 +1048,7 @@ void TextFieldInputType::displaySuggestions(DataListSuggestionActivationType typ
     }
 
     if (RefPtr suggestionPicker = m_suggestionPicker) {
+        m_didMoveThroughSuggestions = false;
         setPopupIsVisible(true);
         suggestionPicker->displayWithActivationType(type);
     }

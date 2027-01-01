@@ -29,7 +29,10 @@
 
 #include "APIOpenPanelParameters.h"
 #include "DrawingAreaProxyCoordinatedGraphics.h"
+#include "WebColorPickerWin.h"
 #include "WebContextMenuProxyWin.h"
+#include "WebDataListSuggestionsDropdownWin.h"
+#include "WebDateTimePickerWin.h"
 #include "WebOpenPanelResultListenerProxy.h"
 #include "WebPageProxy.h"
 #include "WebPopupMenuProxyWin.h"
@@ -206,6 +209,21 @@ void PageClientImpl::doneWithKeyEvent(const NativeWebKeyboardEvent& event, bool 
 RefPtr<WebPopupMenuProxy> PageClientImpl::createPopupMenuProxy(WebPageProxy& page)
 {
     return WebPopupMenuProxyWin::create(&m_view, page.popupMenuClient());
+}
+
+RefPtr<WebColorPicker> PageClientImpl::createColorPicker(WebPageProxy& page, const WebCore::Color& initialColor, ColorControlSupportsAlpha supportsAlpha, Vector<WebCore::Color>&& suggestions, std::optional<WebCore::FrameIdentifier> frameID)
+{
+    return WebColorPickerWin::create(m_view, page, initialColor, supportsAlpha, WTF::move(suggestions), frameID);
+}
+
+RefPtr<WebDataListSuggestionsDropdown> PageClientImpl::createDataListSuggestionsDropdown(WebPageProxy& page)
+{
+    return WebDataListSuggestionsDropdownWin::create(m_view, page);
+}
+
+RefPtr<WebDateTimePicker> PageClientImpl::createDateTimePicker(WebPageProxy& page)
+{
+    return WebDateTimePickerWin::create(m_view, page);
 }
 
 #if ENABLE(CONTEXT_MENUS)

@@ -48,6 +48,7 @@ class TextureMapperGPUBuffer;
 class TextureMapperShaderProgram;
 class FilterOperations;
 class FloatRoundedRect;
+enum class BlendMode : uint8_t;
 enum class TextureMapperFlags : uint16_t;
 
 class TextureMapper {
@@ -75,6 +76,8 @@ public:
     void drawNumber(int number, const Color&, const FloatPoint&, const TransformationMatrix&);
 
     WEBCORE_EXPORT void drawTexture(const BitmapTexture&, const FloatRect& target, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0f, AllEdgesExposed = AllEdgesExposed::Yes);
+    // Lyra: blends the texture with what has been drawn to the current surface at that place. In device pixels.
+    void drawTextureBlended(const BitmapTexture&, const IntRect& targetRect, BlendMode, float opacity);
     void drawTextureWithPhysicalSize(const BitmapTexture&, const FloatRect& target, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0f, AllEdgesExposed = AllEdgesExposed::Yes);
 
     // Exported for the D3D11 video layer in the GPU process (RemoteWCVideoSurface).

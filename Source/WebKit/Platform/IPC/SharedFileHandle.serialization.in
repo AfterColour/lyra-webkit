@@ -33,4 +33,7 @@ headers: <wtf/unix/UnixFileDescriptor.h> "ArgumentCodersUnix.h"
 #if USE(UNIX_DOMAIN_SOCKETS)
     UnixFileDescriptor toUnixFileDescriptor();
 #endif
+#if OS(WINDOWS)
+    Win32Handle toWin32Handle();
+#endif
 };

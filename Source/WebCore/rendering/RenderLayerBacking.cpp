@@ -1142,6 +1142,11 @@ void RenderLayerBacking::updateBlendMode(const Style::ComputedStyle& style)
         graphicsLayer->setBlendMode(BlendMode::Normal);
     } else
         graphicsLayer->setBlendMode(style.usedBlendMode());
+
+#if USE(GRAPHICS_LAYER_WC)
+    // The background of the page is painted by the layer of the view: what blends in the root element blends with it.
+    graphicsLayer->setIsolatesBlending(m_owningLayer->isolatesCompositedBlending() && !m_owningLayer->isRenderViewLayer() && !renderer().isDocumentElementRenderer());
+#endif
 }
 
 #if ENABLE(VIDEO)

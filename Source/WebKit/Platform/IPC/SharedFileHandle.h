@@ -33,6 +33,10 @@
 #include <wtf/unix/UnixFileDescriptor.h>
 #endif
 
+#if OS(WINDOWS)
+#include <wtf/win/Win32Handle.h>
+#endif
+
 namespace IPC {
 
 class Decoder;
@@ -50,6 +54,11 @@ public:
 #if USE(UNIX_DOMAIN_SOCKETS)
     explicit SharedFileHandle(UnixFileDescriptor&&);
     UnixFileDescriptor toUnixFileDescriptor() const;
+#endif
+
+#if OS(WINDOWS)
+    explicit SharedFileHandle(Win32Handle&&);
+    Win32Handle toWin32Handle() const;
 #endif
 
     SharedFileHandle() = default;

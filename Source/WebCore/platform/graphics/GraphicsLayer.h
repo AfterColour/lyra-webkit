@@ -188,6 +188,12 @@ public:
     virtual void setIsBackdropRoot(bool isBackdropRoot) { m_isBackdropRoot = isBackdropRoot; }
     bool isBackdropRoot() const { return m_isBackdropRoot; }
 
+#if USE(GRAPHICS_LAYER_WC)
+    // The layers inside blend with each other, not with what is below this layer.
+    virtual void setIsolatesBlending(bool isolatesBlending) { m_isolatesBlending = isolatesBlending; }
+    bool isolatesBlending() const { return m_isolatesBlending; }
+#endif
+
     // The given layer will replicate this layer and its children; the replica renders behind this layer.
     WEBCORE_EXPORT virtual void setReplicatedByLayer(RefPtr<GraphicsLayer>&&);
     // Whether this layer is being replicated by another layer.
@@ -697,6 +703,9 @@ protected:
     bool m_showFrameProcessBorders : 1;
     bool m_isMaskLayer : 1;
     bool m_isBackdropRoot : 1;
+#if USE(GRAPHICS_LAYER_WC)
+    bool m_isolatesBlending { false };
+#endif
     bool m_hidesFromScreenCapture : 1;
     bool m_isPortalSourceLayer : 1;
     bool m_isTrackingDisplayListReplay : 1;

@@ -69,6 +69,7 @@ private:
     void didEndChooser() final;
     IntRect elementRectRelativeToMainFrameView() const final;
     std::optional<FrameIdentifier> rootFrameID() const final;
+    bool useDarkAppearance() const final;
     bool isMouseFocusable() const final;
     bool isKeyboardFocusable(const FocusEventData&) const final;
     bool isPresentingAttachedView() const final { return m_popupIsVisible; }

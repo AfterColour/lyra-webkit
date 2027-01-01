@@ -497,6 +497,96 @@ void TextureMapper::drawTexture(const BitmapTexture& texture, const FloatRect& t
     drawTexture(texture.id(), texture.colorConvertFlags() | (texture.isOpaque() ? OptionSet<TextureMapperFlags> { } : TextureMapperFlags::ShouldBlend), targetRect, matrix, opacity, allEdgesExposed);
 }
 
+static int shaderBlendMode(BlendMode mode)
+{
+    switch (mode) {
+    case BlendMode::Normal:
+    case BlendMode::PlusDarker: // Skia has none either.
+        return 0;
+    case BlendMode::Multiply:
+        return 1;
+    case BlendMode::Screen:
+        return 2;
+    case BlendMode::Darken:
+        return 3;
+    case BlendMode::Lighten:
+        return 4;
+    case BlendMode::Overlay:
+        return 5;
+    case BlendMode::ColorDodge:
+        return 6;
+    case BlendMode::ColorBurn:
+        return 7;
+    case BlendMode::HardLight:
+        return 8;
+    case BlendMode::SoftLight:
+        return 9;
+    case BlendMode::Difference:
+        return 10;
+    case BlendMode::Exclusion:
+        return 11;
+    case BlendMode::Hue:
+        return 12;
+    case BlendMode::Saturation:
+        return 13;
+    case BlendMode::Color:
+        return 14;
+    case BlendMode::Luminosity:
+        return 15;
+    case BlendMode::PlusLighter:
+        return 16;
+    }
+    return 0;
+}
+
+void TextureMapper::drawTextureBlended(const BitmapTexture& texture, const IntRect& targetRect, BlendMode blendMode, float opacity)
+{
+    if (clipStack().isCurrentScissorBoxEmpty())
+        return;
+
+    int mode = shaderBlendMode(blendMode);
+    if (!mode) {
+        drawTexture(texture, targetRect, { }, opacity);
+        return;
+    }
+
+    // A shader cannot read the surface it draws to, so it gets a copy. The rows of a window start at the bottom.
+    auto backdrop = BitmapTexturePool::singleton().acquireTexture(targetRect.size(), { BitmapTexture::Flags::SupportsAlpha });
+    bool startsAtBottom = !data().currentSurface && data().flipY == FlipY::No;
+    IntPoint origin = targetRect.location();
+    if (!data().currentSurface) {
+        WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN // GLib/Win port
+        if (startsAtBottom)
+            origin.setY(data().viewport[3] - targetRect.maxY());
+        origin.move(data().viewport[0], data().viewport[1]);
+        WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, backdrop->id());
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, origin.x(), origin.y(), targetRect.width(), targetRect.height());
+
+    TextureMapperShaderProgram::Options options { TextureMapperShaderProgram::TextureRGB, TextureMapperShaderProgram::BlendWithBackdrop };
+    if (opacity < 1)
+        options.add(TextureMapperShaderProgram::Opacity);
+    if (clipStack().isRoundedRectClipEnabled())
+        options.add(TextureMapperShaderProgram::RoundedRectClip);
+
+    Ref program = data().getShaderProgram(options);
+    if (clipStack().isRoundedRectClipEnabled())
+        prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
+
+    glUseProgram(program->programID());
+    glUniform1i(program->blendModeLocation(), mode);
+    glUniform2f(program->backdropRowsLocation(), startsAtBottom ? 1 : 0, startsAtBottom ? -1 : 1);
+
+    Vector<std::pair<GLuint, GLuint>> texturesAndSamplers {
+        { texture.id(), program->samplerLocation() },
+        { backdrop->id(), program->contentTextureLocation() }
+    };
+    drawTexturedQuadWithProgram(program.get(), texturesAndSamplers, texture.colorConvertFlags() | TextureMapperFlags::ShouldBlend, targetRect, { }, opacity);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 void TextureMapper::drawTextureWithPhysicalSize(const BitmapTexture& texture, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, AllEdgesExposed allEdgesExposed)
 {
     // When allocated size differs from logical size (e.g., super-tiled textures aligned to 64x64),

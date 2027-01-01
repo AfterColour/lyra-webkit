@@ -43,6 +43,7 @@ public:
     virtual IntRect elementRectInMainFrameViewCoordinates() const = 0;
     virtual Vector<DataListSuggestion> suggestions() = 0;
     virtual std::optional<FrameIdentifier> rootFrameID() const = 0;
+    virtual bool useDarkAppearance() const { return false; }
 
     virtual void didSelectDataListOption(const String&) = 0;
     virtual void didCloseSuggestions() = 0;

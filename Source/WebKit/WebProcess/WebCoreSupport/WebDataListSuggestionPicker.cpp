@@ -102,7 +102,7 @@ void WebDataListSuggestionPicker::displayWithActivationType(WebCore::DataListSug
 
     page->setActiveDataListSuggestionPicker(*this);
 
-    WebCore::DataListSuggestionInformation info { type, WTF::move(suggestions), WTF::move(elementRectInMainFrameViewCoordinates), client->rootFrameID() };
+    WebCore::DataListSuggestionInformation info { type, WTF::move(suggestions), WTF::move(elementRectInMainFrameViewCoordinates), client->rootFrameID(), client->useDarkAppearance() };
     protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebPageProxy::ShowDataListSuggestions(info), page->identifier());
 }
 

@@ -50,6 +50,7 @@ public:
     virtual bool supportsAlpha() const = 0;
     virtual Vector<Color> suggestedColors() const = 0;
     virtual std::optional<FrameIdentifier> rootFrameID() const = 0;
+    virtual bool useDarkAppearance() const { return false; }
 };
 
 } // namespace WebCore

@@ -64,6 +64,7 @@ public:
     virtual void endPicker();
     virtual void setSelectedColor(const WebCore::Color&);
     virtual void showColorPicker(const WebCore::Color&, const WebCore::IntRect&);
+    virtual void setUsesDarkAppearance(bool) { }
 
     std::optional<WebCore::FrameIdentifier> frameID() const { return m_frameID; }
 

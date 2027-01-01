@@ -32,6 +32,7 @@ list(APPEND WTF_PUBLIC_HEADERS
 
     win/DbgHelperWin.h
     win/GDIObject.h
+    win/LongPathWin.h
     win/PathWalker.h
     win/SoftLinking.h
     win/WTFCRTDebug.h

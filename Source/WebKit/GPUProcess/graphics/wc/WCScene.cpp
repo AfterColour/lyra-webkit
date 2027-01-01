@@ -331,6 +331,10 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
             layer->texmapLayer->setRepaintCount(layerUpdate.repaintCount);
         if (layerUpdate.changes & WCLayerChange::Opacity)
             layer->texmapLayer->setOpacity(layerUpdate.opacity);
+        if (layerUpdate.changes & WCLayerChange::Blending) {
+            layer->texmapLayer->setBlendMode(layerUpdate.blending.blendMode);
+            layer->texmapLayer->setIsolatesBlending(layerUpdate.blending.isolatesBlending);
+        }
         if (layerUpdate.changes & WCLayerChange::Transform)
             layer->texmapLayer->setTransform(layerUpdate.transform);
         if (layerUpdate.changes & WCLayerChange::ChildrenTransform)

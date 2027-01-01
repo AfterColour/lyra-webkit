@@ -80,8 +80,7 @@ std::optional<uint64_t> FileHandle::write(std::span<const uint8_t> data)
 
 bool FileHandle::flush()
 {
-    // Not implemented.
-    return false;
+    return m_handle && ::FlushFileBuffers(*m_handle);
 }
 
 bool FileHandle::truncate(int64_t offset)

@@ -998,6 +998,11 @@ void TextureMapperLayer::paintRecursive(TextureMapperPaintOptions& options)
 
     SetForScope scopedOpacity(options.opacity, options.opacity * m_currentOpacity);
 
+    if (m_state.blendMode != BlendMode::Normal || (m_state.isolatesBlending && !preserves3D())) {
+        paintAsGroup(options);
+        return;
+    }
+
     if (preserves3D())
         paintWith3DRenderingContext(options);
     else if (isFlattened())
@@ -1006,6 +1011,55 @@ void TextureMapperLayer::paintRecursive(TextureMapperPaintOptions& options)
         paintUsingOverlapRegions(options);
     else
         paintSelfChildrenReplicaFilterAndMask(options);
+}
+
+void TextureMapperLayer::paintAsGroup(TextureMapperPaintOptions& options)
+{
+    Region region;
+    Region unused;
+    ComputeOverlapRegionData data {
+        m_state.maskLayer ? ComputeOverlapRegionMode::Mask : ComputeOverlapRegionMode::Union,
+        options.textureMapper.clipBounds(),
+        region,
+        unused
+    };
+    data.clipBounds.move(-options.offset);
+    if (m_state.contentsVisible)
+        computeOverlapRegions(data, options.transform);
+    else {
+        // visibility: hidden, what is inside may be visible.
+        for (auto* child : m_children)
+            child->computeOverlapRegions(data, options.transform);
+    }
+
+    auto bounds = region.bounds();
+    bounds.intersect(data.clipBounds);
+    IntSize maxTextureSize = options.textureMapper.maxTextureSize();
+    for (int x = bounds.x(); x < bounds.maxX(); x += maxTextureSize.width()) {
+        for (int y = bounds.y(); y < bounds.maxY(); y += maxTextureSize.height()) {
+            IntRect rect(IntPoint(x, y), maxTextureSize);
+            rect.intersect(bounds);
+
+            auto surface = BitmapTexturePool::singleton().acquireTexture(rect.size(), { BitmapTexture::Flags::SupportsAlpha });
+            {
+                SetForScope scopedSurface(options.surface, surface.ptr());
+                SetForScope scopedOffset(options.offset, -toIntSize(rect.location()));
+                SetForScope scopedOpacity(options.opacity, 1);
+
+                options.textureMapper.bindSurface(options.surface.get());
+                if (preserves3D())
+                    paintWith3DRenderingContext(options);
+                else if (isFlattened())
+                    paintFlattened(options);
+                else
+                    paintSelfChildrenReplicaFilterAndMask(options);
+            }
+
+            rect.move(options.offset);
+            options.textureMapper.bindSurface(options.surface.get());
+            options.textureMapper.drawTextureBlended(surface.get(), rect, m_state.blendMode, options.opacity);
+        }
+    }
 }
 
 void TextureMapperLayer::paintFlattened(TextureMapperPaintOptions& options)
@@ -1231,6 +1285,16 @@ void TextureMapperLayer::setBackfaceVisibility(bool backfaceVisibility)
 void TextureMapperLayer::setOpacity(float opacity)
 {
     m_state.opacity = opacity;
+}
+
+void TextureMapperLayer::setBlendMode(BlendMode blendMode)
+{
+    m_state.blendMode = blendMode;
+}
+
+void TextureMapperLayer::setIsolatesBlending(bool isolatesBlending)
+{
+    m_state.isolatesBlending = isolatesBlending;
 }
 
 void TextureMapperLayer::setShowDebugBorder(bool showDebugBorder)

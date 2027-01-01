@@ -343,6 +343,8 @@ static const char* fragmentTemplateCommon =
         uniform float u_filterAmount;
         uniform mat4 u_yuvToRgb;
         uniform vec4 u_color;
+        uniform int u_blendMode;
+        uniform vec2 u_backdropRows;
         uniform vec2 u_texelSize;
         uniform vec2 u_uvMax;
         uniform float u_gaussianKernel[GAUSSIAN_KERNEL_MAX_HALF_SIZE];
@@ -558,6 +560,100 @@ static const char* fragmentTemplateCommon =
 
         void applySolidColor(inout vec4 color) { color *= u_color; }
 
+        // https://drafts.fxtf.org/compositing/#blending, the numbers are those of TextureMapper::drawTextureBlended().
+        float hardLight(float backdrop, float source)
+        {
+            return source <= 0.5 ? backdrop * 2. * source : backdrop + (2. * source - 1.) * (1. - backdrop);
+        }
+
+        float softLight(float backdrop, float source)
+        {
+            if (source <= 0.5)
+                return backdrop - (1. - 2. * source) * backdrop * (1. - backdrop);
+            float d = backdrop <= 0.25 ? ((16. * backdrop - 12.) * backdrop + 4.) * backdrop : sqrt(backdrop);
+            return backdrop + (2. * source - 1.) * (d - backdrop);
+        }
+
+        float blendChannel(float backdrop, float source)
+        {
+            if (u_blendMode == 1)
+                return backdrop * source;
+            if (u_blendMode == 2)
+                return backdrop + source - backdrop * source;
+            if (u_blendMode == 3)
+                return min(backdrop, source);
+            if (u_blendMode == 4)
+                return max(backdrop, source);
+            if (u_blendMode == 5)
+                return hardLight(source, backdrop);
+            if (u_blendMode == 6) {
+                if (backdrop <= 0.)
+                    return 0.;
+                return source >= 1. ? 1. : min(1., backdrop / (1. - source));
+            }
+            if (u_blendMode == 7) {
+                if (backdrop >= 1.)
+                    return 1.;
+                return source <= 0. ? 0. : 1. - min(1., (1. - backdrop) / source);
+            }
+            if (u_blendMode == 8)
+                return hardLight(backdrop, source);
+            if (u_blendMode == 9)
+                return softLight(backdrop, source);
+            if (u_blendMode == 10)
+                return abs(backdrop - source);
+            return backdrop + source - 2. * backdrop * source;
+        }
+
+        float luminosity(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+        float saturation(vec3 c) { return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b); }
+
+        vec3 withLuminosity(vec3 c, float l)
+        {
+            c += l - luminosity(c);
+            float low = min(min(c.r, c.g), c.b);
+            float high = max(max(c.r, c.g), c.b);
+            if (low < 0.)
+                c = l + (c - l) * l / (l - low);
+            if (high > 1.)
+                c = l + (c - l) * (1. - l) / (high - l);
+            return c;
+        }
+
+        vec3 withSaturation(vec3 c, float s)
+        {
+            float low = min(min(c.r, c.g), c.b);
+            float range = saturation(c);
+            return range > 0. ? (c - low) * s / range : vec3(0.);
+        }
+
+        // The result is drawn over the backdrop in the usual way, so that clips and smooth edges work as ever.
+        void applyBlendWithBackdrop(inout vec4 color, vec2 texCoord)
+        {
+            vec4 backdrop = texture2D(s_contentTexture, vec2(texCoord.x, u_backdropRows.x + u_backdropRows.y * texCoord.y));
+            if (u_blendMode == 16) {
+                color.rgb = min(vec3(1.), color.rgb + backdrop.rgb) - backdrop.rgb * (1. - color.a);
+                return;
+            }
+            if (color.a <= 0. || backdrop.a <= 0.)
+                return;
+
+            vec3 source = min(vec3(1.), color.rgb / color.a);
+            vec3 below = min(vec3(1.), backdrop.rgb / backdrop.a);
+            vec3 blended;
+            if (u_blendMode == 12)
+                blended = withLuminosity(withSaturation(source, saturation(below)), luminosity(below));
+            else if (u_blendMode == 13)
+                blended = withLuminosity(withSaturation(below, saturation(source)), luminosity(below));
+            else if (u_blendMode == 14)
+                blended = withLuminosity(source, luminosity(below));
+            else if (u_blendMode == 15)
+                blended = withLuminosity(below, luminosity(source));
+            else
+                blended = vec3(blendChannel(below.r, source.r), blendChannel(below.g, source.g), blendChannel(below.b, source.b));
+            color.rgb = color.a * mix(source, blended, backdrop.a);
+        }
+
         float ellipsisDist(highp vec2 p, highp vec2 radius)
         {
             if (radius == vec2(0, 0))
@@ -669,6 +765,7 @@ static const char* fragmentTemplateCommon =
             applyContentTextureIfNeeded(color, texCoord);
             applyAntialiasingIfNeeded(color);
             applyOpacityIfNeeded(color);
+            applyBlendWithBackdropIfNeeded(color, texCoord);
             applyGrayscaleFilterIfNeeded(color);
             applySepiaFilterIfNeeded(color);
             applySaturateFilterIfNeeded(color);
@@ -705,6 +802,7 @@ Ref<TextureMapperShaderProgram> TextureMapperShaderProgram::create(TextureMapper
     SET_APPLIER_FROM_OPTIONS(ToneMapPQ);
     SET_APPLIER_FROM_OPTIONS(SolidColor);
     SET_APPLIER_FROM_OPTIONS(Opacity);
+    SET_APPLIER_FROM_OPTIONS(BlendWithBackdrop);
     SET_APPLIER_FROM_OPTIONS(Antialiasing);
     SET_APPLIER_FROM_OPTIONS(GrayscaleFilter);
     SET_APPLIER_FROM_OPTIONS(SepiaFilter);

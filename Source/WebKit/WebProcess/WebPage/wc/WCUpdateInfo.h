@@ -74,6 +74,7 @@ enum class WCLayerChange : uint32_t {
     ContentsClippingRect         = 1 << 26,
     PlatformLayer                = 1 << 27,
     RemoteFrame                  = 1 << 28,
+    Blending                     = 1 << 29,
 };
 
 struct WCLayerUpdateInfo {
@@ -121,6 +122,11 @@ struct WCLayerUpdateInfo {
     } platformLayer { };
 
     Markable<WebCore::LayerHostingContextIdentifier> hostIdentifier { };
+
+    struct BlendingChanges {
+        WebCore::BlendMode blendMode { WebCore::BlendMode::Normal };
+        bool isolatesBlending { false };
+    } blending { };
 };
 
 struct WCUpdateInfo {

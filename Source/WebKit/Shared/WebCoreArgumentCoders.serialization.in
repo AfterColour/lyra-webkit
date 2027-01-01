@@ -1743,6 +1743,7 @@ struct WebCore::DataListSuggestionInformation {
     Vector<WebCore::DataListSuggestion> suggestions;
     WebCore::IntRect elementRect;
     std::optional<WebCore::FrameIdentifier> rootFrameID;
+    bool useDarkAppearance;
 };
 
 struct WebCore::ClientOrigin {

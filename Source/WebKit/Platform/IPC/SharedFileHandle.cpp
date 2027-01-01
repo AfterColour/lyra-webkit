@@ -48,6 +48,33 @@ UnixFileDescriptor SharedFileHandle::toUnixFileDescriptor() const
     return UnixFileDescriptor { m_handle.platformHandle(), UnixFileDescriptor::Duplicate };
 }
 
+#elif OS(WINDOWS)
+
+std::optional<SharedFileHandle> SharedFileHandle::create(FileSystem::FileHandle&& handle)
+{
+    if (!handle)
+        return std::nullopt;
+
+    return SharedFileHandle { WTF::move(handle) };
+}
+
+SharedFileHandle::SharedFileHandle(Win32Handle&& handle)
+{
+    if (handle)
+        m_handle = FileSystem::FileHandle::adopt(handle.leak());
+}
+
+Win32Handle SharedFileHandle::toWin32Handle() const
+{
+    if (!m_handle)
+        return { };
+
+    HANDLE duplicate = nullptr;
+    if (!::DuplicateHandle(::GetCurrentProcess(), m_handle.platformHandle(), ::GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return { };
+    return Win32Handle::adopt(duplicate);
+}
+
 #elif !PLATFORM(COCOA)
 
 std::optional<SharedFileHandle> SharedFileHandle::create(FileSystem::FileHandle&&)

@@ -52,11 +52,15 @@
 #include <wtf/StdFilesystem.h>
 #endif
 
+#if OS(WINDOWS)
+#include <wtf/win/LongPathWin.h>
+#endif
+
 namespace WTF::FileSystemImpl {
 
 #if HAVE(STD_FILESYSTEM) || HAVE(STD_EXPERIMENTAL_FILESYSTEM)
 
-static std::filesystem::path toStdFileSystemPath(StringView path)
+static std::filesystem::path toLexicalStdFileSystemPath(StringView path)
 {
 #if HAVE(MISSING_U8STRING)
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
@@ -64,6 +68,16 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
 ALLOW_DEPRECATED_DECLARATIONS_END
 #else
     return { std::u8string(makeUTF8CString(path).data()) };
+#endif
+}
+
+// For calls that open or look at the file. To take a path apart or to make one, use the function above.
+static std::filesystem::path toStdFileSystemPath(StringView path)
+{
+#if OS(WINDOWS)
+    return toLexicalStdFileSystemPath(pathForSystemCall(path));
+#else
+    return toLexicalStdFileSystemPath(path);
 #endif
 }
 
@@ -729,7 +743,7 @@ std::optional<FileType> fileTypeFollowingSymlinks(StringImpl* path)
 
 RefPtr<StringImpl> pathFileName(StringImpl* path)
 {
-    return fromStdFileSystemPath(toStdFileSystemPath(path).filename());
+    return fromStdFileSystemPath(toLexicalStdFileSystemPath(path).filename());
 }
 
 StringView pathExtension(StringView path LIFETIME_BOUND)
@@ -744,12 +758,12 @@ StringView pathExtension(StringView path LIFETIME_BOUND)
 
 RefPtr<StringImpl> parentPath(StringImpl* path)
 {
-    return fromStdFileSystemPath(toStdFileSystemPath(path).parent_path());
+    return fromStdFileSystemPath(toLexicalStdFileSystemPath(path).parent_path());
 }
 
 RefPtr<StringImpl> lexicallyNormal(StringImpl* path)
 {
-    return fromStdFileSystemPath(toStdFileSystemPath(path).lexically_normal());
+    return fromStdFileSystemPath(toLexicalStdFileSystemPath(path).lexically_normal());
 }
 
 bool isAncestor(StringImpl* possibleAncestor, StringImpl* possibleChild)
@@ -871,14 +885,14 @@ bool makeAllDirectories(StringImpl* path)
 
 RefPtr<StringImpl> pathByAppendingComponent(StringView path, StringView component)
 {
-    return fromStdFileSystemPath(toStdFileSystemPath(path) / toStdFileSystemPath(component));
+    return fromStdFileSystemPath(toLexicalStdFileSystemPath(path) / toLexicalStdFileSystemPath(component));
 }
 
 RefPtr<StringImpl> pathByAppendingComponents(StringView path, std::span<const StringView> components)
 {
-    auto fsPath = toStdFileSystemPath(path);
+    auto fsPath = toLexicalStdFileSystemPath(path);
     for (auto& component : components)
-        fsPath /= toStdFileSystemPath(component);
+        fsPath /= toLexicalStdFileSystemPath(component);
     return fromStdFileSystemPath(fsPath);
 }
 

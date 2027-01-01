@@ -137,6 +137,7 @@ private:
     IntRect elementRectInMainFrameViewCoordinates() const final;
     Vector<DataListSuggestion> suggestions() final;
     std::optional<FrameIdentifier> rootFrameID() const final;
+    bool useDarkAppearance() const final;
     void didSelectDataListOption(const String&) final;
     void didCloseSuggestions() final;
 
@@ -147,6 +148,7 @@ private:
 
     std::pair<String, Vector<DataListSuggestion>> m_cachedSuggestions;
     RefPtr<DataListSuggestionPicker> m_suggestionPicker;
+    bool m_didMoveThroughSuggestions { false };
 
     RefPtr<HTMLElement> m_container;
     RefPtr<HTMLElement> m_innerBlock;

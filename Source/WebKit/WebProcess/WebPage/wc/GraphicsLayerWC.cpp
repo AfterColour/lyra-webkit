@@ -346,7 +346,8 @@ void GraphicsLayerWC::resyncWithNewCompositor()
         WCLayerChange::SolidColor, WCLayerChange::DebugBorderColor, WCLayerChange::Opacity, WCLayerChange::DebugBorderWidth,
         WCLayerChange::RepaintCount, WCLayerChange::ContentsRect, WCLayerChange::Background, WCLayerChange::Transform,
         WCLayerChange::ChildrenTransform, WCLayerChange::Filters, WCLayerChange::BackdropFilters,
-        WCLayerChange::BackdropFiltersRect, WCLayerChange::ContentsClippingRect, WCLayerChange::PlatformLayer
+        WCLayerChange::BackdropFiltersRect, WCLayerChange::ContentsClippingRect, WCLayerChange::PlatformLayer,
+        WCLayerChange::Blending
     };
     // "No remote frame" tells the scene to release one, so only send it when there is one.
     if (m_hostIdentifier)
@@ -460,6 +461,22 @@ void GraphicsLayerWC::setBackgroundColor(const WebCore::Color& value)
         return;
     GraphicsLayer::setBackgroundColor(value);
     noteLayerPropertyChanged(WCLayerChange::Background);
+}
+
+void GraphicsLayerWC::setBlendMode(BlendMode value)
+{
+    if (value == blendMode())
+        return;
+    GraphicsLayer::setBlendMode(value);
+    noteLayerPropertyChanged(WCLayerChange::Blending);
+}
+
+void GraphicsLayerWC::setIsolatesBlending(bool value)
+{
+    if (value == isolatesBlending())
+        return;
+    GraphicsLayer::setIsolatesBlending(value);
+    noteLayerPropertyChanged(WCLayerChange::Blending);
 }
 
 void GraphicsLayerWC::setOpacity(float value)
@@ -751,6 +768,8 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
         update.repaintCount = repaintCount();
     if (update.changes & WCLayerChange::Opacity)
         update.opacity = opacity();
+    if (update.changes & WCLayerChange::Blending)
+        update.blending = { blendMode(), isolatesBlending() };
     if (update.changes & WCLayerChange::Transform)
         update.transform = transform();
     if (update.changes & WCLayerChange::ChildrenTransform)

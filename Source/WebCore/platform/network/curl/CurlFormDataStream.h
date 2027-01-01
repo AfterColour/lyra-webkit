@@ -59,6 +59,7 @@ private:
     size_t m_elementPosition { 0 };
 
     FileSystem::FileHandle m_fileHandle;
+    uint64_t m_fileBytesLeft { 0 };
     size_t m_dataOffset { 0 };
 };
 

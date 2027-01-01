@@ -36,6 +36,7 @@
 
 #if USE(CURL)
 
+#include "BlobData.h"
 #include "BlobRegistry.h"
 #include "Logging.h"
 #include <wtf/MainThread.h>
@@ -134,15 +135,29 @@ std::optional<size_t> CurlFormDataStream::read(char* buffer, size_t size)
 
 std::optional<size_t> CurlFormDataStream::readFromFile(const FormDataElement::EncodedFileData& fileData, char* buffer, size_t size)
 {
-    if (!m_fileHandle)
-        m_fileHandle = FileSystem::openFile(fileData.filename.impl(), FileSystem::FileOpenMode::Read);
-
     if (!m_fileHandle) {
-        LOG_WITH_STREAM(Network, stream << "Curl - Failed while trying to open "_s << fileData.filename << " for upload"_s);
-        return std::nullopt;
+        m_fileHandle = FileSystem::openFile(fileData.filename.impl(), FileSystem::FileOpenMode::Read);
+        if (!m_fileHandle) {
+            LOG_WITH_STREAM(Network, stream << "Curl - Failed while trying to open "_s << fileData.filename << " for upload"_s);
+            return std::nullopt;
+        }
+
+        // Only a part of the file may be wanted (Blob.slice()).
+        if (fileData.fileStart > 0 && !m_fileHandle.seek(fileData.fileStart, FileSystem::FileSeekOrigin::Beginning)) {
+            LOG_WITH_STREAM(Network, stream << "Curl - Failed while trying to seek in "_s << fileData.filename << " for upload"_s);
+            m_fileHandle = { };
+            return std::nullopt;
+        }
+        m_fileBytesLeft = fileData.fileLength == BlobDataItem::toEndOfFile ? std::numeric_limits<uint64_t>::max() : static_cast<uint64_t>(std::max<int64_t>(fileData.fileLength, 0));
     }
 
-    auto readBytes = m_fileHandle.read({ byteCast<uint8_t>(buffer), size });
+    if (!m_fileBytesLeft) {
+        m_fileHandle = { };
+        ++m_elementPosition;
+        return 0;
+    }
+
+    auto readBytes = m_fileHandle.read({ byteCast<uint8_t>(buffer), static_cast<size_t>(std::min<uint64_t>(size, m_fileBytesLeft)) });
     if (!readBytes) {
         LOG_WITH_STREAM(Network, stream << "Curl - Failed while trying to read "_s << fileData.filename << " for upload"_s);
         m_fileHandle = { };
@@ -152,7 +167,8 @@ std::optional<size_t> CurlFormDataStream::readFromFile(const FormDataElement::En
     if (!*readBytes) {
         m_fileHandle = { };
         ++m_elementPosition;
-    }
+    } else
+        m_fileBytesLeft -= *readBytes;
 
     return *readBytes;
 }

@@ -4836,6 +4836,11 @@ void FrameLoader::continueLoadAfterNewWindowPolicy(ResourceRequest&& request,
 
     auto name = isBlankTargetFrameName(frameName) ? emptyAtom() : frameName;
     RefPtr mainFrame = m_client->dispatchCreatePage(action, openerPolicy, name);
+    // https://html.spec.whatwg.org/#the-rules-for-choosing-a-navigable
+    // Consume user activation when a new browsing context is created. (A page without an opener is made and
+    // loaded by the UI process: there is no frame to tell it by.)
+    if (RefPtr window = frame->window())
+        window->consumeTransientActivation();
     if (!mainFrame)
         return;
 
@@ -5630,8 +5635,12 @@ std::pair<RefPtr<Frame>, CreatedNewPage> createWindow(LocalFrame& openerFrame, F
     action.setShouldOpenExternalURLsPolicy(shouldOpenExternalURLsPolicy);
     action.setNewFrameOpenerPolicy(features.wantsNoOpener() ? NewFrameOpenerPolicy::Suppress : NewFrameOpenerPolicy::Allow);
     RefPtr page = oldPage->chrome().createWindow(openerFrame, openedMainFrameName, features, action);
-    if (!page)
+    if (!page) {
+        // A page without an opener is made by the UI process and not returned: it uses up the activation as well.
+        if (RefPtr openerWindow = openerFrame.window())
+            openerWindow->consumeTransientActivation();
         return { nullptr, CreatedNewPage::No };
+    }
 
     Ref frame = page->mainFrame();
 

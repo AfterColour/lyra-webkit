@@ -418,8 +418,14 @@ bool LocalDOMWindow::allowPopUp(LocalFrame& firstFrame)
             return false;
     }
 
-    return UserGestureIndicator::processingUserGesture()
-        || firstFrame.settings().javaScriptCanOpenWindowsAutomatically();
+    if (UserGestureIndicator::processingUserGesture() || firstFrame.settings().javaScriptCanOpenWindowsAutomatically())
+        return true;
+
+    // https://html.spec.whatwg.org/#the-rules-for-choosing-a-navigable
+    // A page that answers a click only after a request has no gesture any more, but it may still open a window:
+    // the activation lasts some seconds, and opening a window uses it up.
+    RefPtr window = firstFrame.window();
+    return window && window->hasTransientActivation();
 }
 
 bool LocalDOMWindow::allowPopUp()

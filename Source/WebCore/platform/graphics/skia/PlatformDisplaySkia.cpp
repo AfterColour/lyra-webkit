@@ -367,11 +367,13 @@ private:
         // lookup which is a slow-path in certain tiled GPUs (such as Vivante/etnaviv). Since we
         // don't use any mipmapping, it's safe to disable that, and avoid performance hits.
         options.fSharpenMipmappedTextures = false;
-#if PLATFORM(WIN)
+#if PLATFORM(WIN) || OS(ANDROID)
         // Lyra: images drawn smaller do use mipmaps here (GraphicsContextSkia.cpp). Without the bias the level
         // is rounded to the nearest one, which can be smaller than what is drawn: a QR code at 27 % of its size
         // came enlarged from the 25 % level, blurred. (SkMipmapAccessor does the same for the CPU.)
         options.fSharpenMipmappedTextures = true;
+#endif
+#if PLATFORM(WIN)
         // MyBrowser: on Windows, thread_local destructors run at thread exit under the loader lock,
         // and ~SkThreadPool joins its threads, which need that lock to exit: the GPU process hung
         // forever when a rendering thread ended. One pool for the process, never destroyed.

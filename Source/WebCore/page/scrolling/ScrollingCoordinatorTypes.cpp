@@ -202,6 +202,7 @@ TextStream& operator<<(TextStream& ts, WheelEventProcessingSteps steps)
     case WheelEventProcessingSteps::SynchronousScrolling: ts << "synchronous scrolling"_s; break;
     case WheelEventProcessingSteps::NonBlockingDOMEventDispatch: ts << "non-blocking DOM event dispatch"_s; break;
     case WheelEventProcessingSteps::BlockingDOMEventDispatch: ts << "blocking DOM event dispatch"_s; break;
+    case WheelEventProcessingSteps::DoNotForwardToRemoteFrame: ts << "do not forward to remote frame"_s; break;
     }
     return ts;
 }

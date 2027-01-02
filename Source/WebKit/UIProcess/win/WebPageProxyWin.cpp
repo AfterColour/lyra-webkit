@@ -111,14 +111,16 @@ void WebPageProxy::didDiscardComposition()
 void WebPageProxy::setComposition(const String& text, Vector<WebCore::CompositionUnderline>&& underlines, uint64_t cursor, uint64_t anchor)
 {
     sendAfterPendingKeyEvents([this, text, underlines = WTF::move(underlines), cursor, anchor] {
-        protect(legacyMainFrameProcess())->send(Messages::WebPage::SetComposition(text, underlines, cursor, anchor), webPageIDInMainFrameProcess());
+        Ref process = processContainingFrame(focusedOrMainFrame() ? std::optional(focusedOrMainFrame()->frameID()) : std::nullopt);
+        process->send(Messages::WebPage::SetComposition(text, underlines, cursor, anchor), webPageIDInProcess(process));
     });
 }
 
 void WebPageProxy::confirmComposition(const String& text)
 {
     sendAfterPendingKeyEvents([this, text] {
-        protect(legacyMainFrameProcess())->send(Messages::WebPage::ConfirmComposition(text), webPageIDInMainFrameProcess());
+        Ref process = processContainingFrame(focusedOrMainFrame() ? std::optional(focusedOrMainFrame()->frameID()) : std::nullopt);
+        process->send(Messages::WebPage::ConfirmComposition(text), webPageIDInProcess(process));
     });
 }
 

@@ -2411,6 +2411,10 @@ public:
     RefPtr<WebCore::ShareableBitmap> shareableBitmapForNodeIncludingOffscreen(WebCore::Node&);
 
     void paintRemoteFrameContents(WebCore::FrameIdentifier, const WebCore::IntRect&, WebCore::GraphicsContext&);
+#if PLATFORM(WIN)
+    void setRemoteFrameImage(WebCore::FrameIdentifier, std::optional<WebCore::ShareableBitmapHandle>&&);
+    void clearRemoteFrameImages();
+#endif
 #if ENABLE(GPU_PROCESS) && ENABLE(PDF_PLUGIN)
     bool recordPDFPageIntoRemoteSnapshot(WebCore::GraphicsContext&, PDFPluginIdentifier, NOESCAPE const Function<RefPtr<WebCore::SharedBuffer>()>& documentData, unsigned pageIndex, const WebCore::FloatRect& pageRect, WebCore::ImageBuffer& fallback);
 #endif
@@ -3637,6 +3641,10 @@ private:
         SelectionInSnapshot selectionInSnapshot { SelectionInSnapshot::Include };
     };
     std::optional<RemoteSnapshotState> m_remoteSnapshotState;
+#endif
+#if PLATFORM(WIN)
+    // What frames hosted elsewhere look like in a snapshot or on paper.
+    HashMap<WebCore::FrameIdentifier, Ref<WebCore::ShareableBitmap>> m_remoteFrameImages;
 #endif
     struct FixedContainerEdgeSampling {
         WebCore::RectEdges<bool> sides;

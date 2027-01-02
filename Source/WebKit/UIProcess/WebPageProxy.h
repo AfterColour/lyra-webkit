@@ -2237,6 +2237,9 @@ public:
 #if PLATFORM(WIN)
     void drawPageToImageForPrinting(WebFrameProxy&, const PrintInfo&, uint32_t pageIndex, float scale, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
     void setVideoPictureInPictureWindow(uint64_t window, bool redraw);
+    // Frames hosted in other processes than their parents are painted there, and their parents get the images.
+    void withRemoteFrameImages(std::optional<WebCore::FrameIdentifier> rootFrameID, bool forScreen, CompletionHandler<void(CompletionHandler<void()>&&)>&&);
+    void collectRemoteFrameImages(Vector<WebCore::FrameIdentifier>&&, bool forScreen, CompletionHandler<void()>&&);
 #endif
     void getPDFFirstPageSize(WebCore::FrameIdentifier, CompletionHandler<void(WebCore::FloatSize)>&&);
 #if PLATFORM(COCOA)
@@ -3980,6 +3983,7 @@ private:
 
     void handleWheelEvent(Ref<WebWheelEvent>&&);
     void sendWheelEvent(WebCore::FrameIdentifier, Ref<WebWheelEvent>&&, OptionSet<WebCore::WheelEventProcessingSteps>, WebCore::RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, std::optional<bool> willStartSwipe, bool wasHandledForScrolling);
+    void sendWheelEventToFrameInMainThread(WebCore::FrameIdentifier, Ref<WebWheelEvent>&&, OptionSet<WebCore::WheelEventProcessingSteps>, Vector<std::pair<WebCore::FrameIdentifier, Ref<WebWheelEvent>>>&& containingFrames);
     void handleWheelEventReply(IPC::Connection*, const WebWheelEvent&, std::optional<WebCore::FrameIdentifier> defaultHandlingFrameID, std::optional<WebCore::ScrollingNodeID>, std::optional<WebCore::WheelScrollGestureState>, bool wasHandledForScrolling, bool wasHandledByWebProcess);
 
     void cacheWheelEventScrollingAccelerationCurve(const NativeWebWheelEvent&);

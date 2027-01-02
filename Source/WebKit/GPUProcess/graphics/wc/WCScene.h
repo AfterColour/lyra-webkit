@@ -29,6 +29,7 @@
 
 #include "UpdateInfo.h"
 #include <WebCore/GraphicsLayer.h>
+#include <WebCore/LayerHostingContextIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <WebCore/TextureMapperFPSCounter.h>
 #include <wtf/Forward.h>
@@ -37,6 +38,7 @@
 #include <wtf/TZoneMalloc.h>
 
 namespace WebCore {
+class BitmapTexture;
 class TextureMapper;
 class TextureMapperLayer;
 class TextureMapperPlatformLayer;
@@ -119,6 +121,20 @@ private:
 
     bool applyScrollingLayerUpdate(Layer&, uint64_t sequence, const WCScrollingLayerUpdate&);
     bool ownsWindow() const;
+
+    // Lyra: frames of this scene that are shown inside of another scene (site isolation). Each is painted
+    // into a texture of its own, and the scene around it is painted again when the texture changes.
+    struct HostedRoot {
+        std::optional<WebCore::PlatformLayerIdentifier> rootLayer;
+        WebCore::IntSize viewport;
+        bool needsRecomposite { false };
+    };
+    HashMap<WebCore::LayerHostingContextIdentifier, HostedRoot> m_hostedRoots;
+    bool canRecompositeWindow() const;
+    void scheduleRecomposite();
+    void recompositeHostedRoot(WebCore::LayerHostingContextIdentifier);
+    void showHostedTexture(WebCore::LayerHostingContextIdentifier, RefPtr<WebCore::BitmapTexture>&&);
+    void hostedFrameDidChange(WebCore::LayerHostingContextIdentifier);
 };
 
 } // namespace WebKit

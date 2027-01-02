@@ -30,6 +30,7 @@
 #include <WebCore/LayerHostingContextIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <wtf/HashMap.h>
+#include <wtf/Vector.h>
 
 namespace WebCore {
 class BitmapTexture;
@@ -42,10 +43,13 @@ class WCRemoteFrameHostLayerManager {
 public:
     static WCRemoteFrameHostLayerManager& singleton();
 
-    WebCore::TextureMapperPlatformLayer* acquireRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier, WebCore::ProcessIdentifier);
-    void releaseRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier);
+    // Each acquired layer has to be released. A page that makes its layers again has the new one acquired before
+    // the old one is released, so a layer lives until the last release.
+    WebCore::TextureMapperPlatformLayer* acquireRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier, WebCore::ProcessIdentifier, uint64_t sceneID);
+    void releaseRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier, uint64_t sceneID);
 
-    void updateTexture(WebCore::LayerHostingContextIdentifier, WebCore::ProcessIdentifier, RefPtr<WebCore::BitmapTexture>);
+    // Returns the scenes that show the frame: they have to be painted again.
+    Vector<uint64_t> updateTexture(WebCore::LayerHostingContextIdentifier, WebCore::ProcessIdentifier, RefPtr<WebCore::BitmapTexture>);
     void removeAllLayersForProcess(WebCore::ProcessIdentifier);
 
 private:

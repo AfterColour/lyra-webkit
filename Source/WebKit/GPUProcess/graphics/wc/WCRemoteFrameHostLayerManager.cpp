@@ -66,10 +66,19 @@ public:
     void setWebProcessIdentifier(WebCore::ProcessIdentifier webProcessIdentifier) { m_webProcessIdentifier = webProcessIdentifier; }
     WCRemoteFrameHostLayer& layer() { return m_layer; }
 
+    void addUser(uint64_t sceneID) { m_users.append(sceneID); }
+    bool removeUser(uint64_t sceneID)
+    {
+        m_users.removeFirst(sceneID);
+        return m_users.isEmpty();
+    }
+    const Vector<uint64_t>& users() const { return m_users; }
+
 private:
     // A web process identifier currently owning the texture. Remote frame process or frame host process.
     WebCore::ProcessIdentifier m_webProcessIdentifier;
     WCRemoteFrameHostLayer m_layer;
+    Vector<uint64_t> m_users; // scenes, one entry for each layer
 };
 
 WCRemoteFrameHostLayerManager& WCRemoteFrameHostLayerManager::singleton()
@@ -78,33 +87,39 @@ WCRemoteFrameHostLayerManager& WCRemoteFrameHostLayerManager::singleton()
     return manager;
 }
 
-WebCore::TextureMapperPlatformLayer* WCRemoteFrameHostLayerManager::acquireRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier layerHostingContextIdentifier, WebCore::ProcessIdentifier webProcessIdentifier)
+WebCore::TextureMapperPlatformLayer* WCRemoteFrameHostLayerManager::acquireRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier layerHostingContextIdentifier, WebCore::ProcessIdentifier webProcessIdentifier, uint64_t sceneID)
 {
     auto& data = *m_layers.ensure(layerHostingContextIdentifier, [&] {
         return makeUnique<RemoteFrameHostLayerData>(webProcessIdentifier);
     }).iterator->value;
     // Transfer the data ownership to the frame host process.
     data.setWebProcessIdentifier(webProcessIdentifier);
+    data.addUser(sceneID);
     return &data.layer();
 }
 
-void WCRemoteFrameHostLayerManager::releaseRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier layerHostingContextIdentifier)
+void WCRemoteFrameHostLayerManager::releaseRemoteFrameHostLayer(WebCore::LayerHostingContextIdentifier layerHostingContextIdentifier, uint64_t sceneID)
 {
-    m_layers.remove(layerHostingContextIdentifier);
+    auto it = m_layers.find(layerHostingContextIdentifier);
+    if (it != m_layers.end() && it->value->removeUser(sceneID))
+        m_layers.remove(it);
 }
 
-void WCRemoteFrameHostLayerManager::updateTexture(WebCore::LayerHostingContextIdentifier layerHostingContextIdentifier, WebCore::ProcessIdentifier webProcessIdentifier, RefPtr<WebCore::BitmapTexture> texture)
+Vector<uint64_t> WCRemoteFrameHostLayerManager::updateTexture(WebCore::LayerHostingContextIdentifier layerHostingContextIdentifier, WebCore::ProcessIdentifier webProcessIdentifier, RefPtr<WebCore::BitmapTexture> texture)
 {
-    m_layers.ensure(layerHostingContextIdentifier, [&] {
+    auto& data = *m_layers.ensure(layerHostingContextIdentifier, [&] {
         // Create a new data if the frame host didn't create it yet. The initial owner is the remote frame process.
         return makeUnique<RemoteFrameHostLayerData>(webProcessIdentifier);
-    }).iterator->value->layer().setTexture(WTF::move(texture));
+    }).iterator->value;
+    data.layer().setTexture(WTF::move(texture));
+    return data.users();
 }
 
 void WCRemoteFrameHostLayerManager::removeAllLayersForProcess(WebCore::ProcessIdentifier webProcessIdentifier)
 {
     m_layers.removeIf([&](auto& iterator) {
-        return iterator.value->webProcessIdentifier() == webProcessIdentifier;
+        // The scenes that still use a layer release it when they go away.
+        return iterator.value->webProcessIdentifier() == webProcessIdentifier && iterator.value->users().isEmpty();
     });
 }
 

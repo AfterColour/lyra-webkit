@@ -118,7 +118,7 @@ void EventDispatcher::initializeConnection(IPC::Connection& connection)
     connection.addMessageReceiver(m_queue.get(), *this, Messages::EventDispatcher::messageReceiverName());
 }
 
-void EventDispatcher::internalWheelEvent(PageIdentifier pageID, const WebWheelEvent& wheelEvent, RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, CompletionHandler<void(bool)>&& completionHandler)
+void EventDispatcher::internalWheelEvent(PageIdentifier pageID, const WebWheelEvent& wheelEvent, RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, WheelEventCompletionHandler&& completionHandler)
 {
     auto processingSteps = OptionSet<WebCore::WheelEventProcessingSteps> { WheelEventProcessingSteps::SynchronousScrolling, WheelEventProcessingSteps::BlockingDOMEventDispatch };
 
@@ -181,12 +181,12 @@ void EventDispatcher::internalWheelEvent(PageIdentifier pageID, const WebWheelEv
                     dispatchWheelEventViaMainThread(pageID, wheelEvent, result.steps, WTF::move(completionHandler));
                     return;
                 }
-                dispatchWheelEventViaMainThread(pageID, wheelEvent, result.steps, CompletionHandler<void(bool)>([](bool) { }, CompletionHandlerCallThread::AnyThread));
+                dispatchWheelEventViaMainThread(pageID, wheelEvent, result.steps, WheelEventCompletionHandler([](bool, std::optional<RemoteUserInputEventData>) { }, CompletionHandlerCallThread::AnyThread));
             }
 
             // If we scrolled on the scrolling thread (even if we send the event to the main thread for passive event handlers)
             // respond to the UI process that the event was handled.
-            completionHandler(result.wasHandled);
+            completionHandler(result.wasHandled, std::nullopt);
         });
     } while (false);
 #else
@@ -196,12 +196,12 @@ void EventDispatcher::internalWheelEvent(PageIdentifier pageID, const WebWheelEv
 #endif
 }
 
-void EventDispatcher::wheelEvent(PageIdentifier pageID, Ref<WebWheelEvent>&& wheelEventMoveIn, RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, CompletionHandler<void(bool)>&& completionHandler)
+void EventDispatcher::wheelEvent(PageIdentifier pageID, Ref<WebWheelEvent>&& wheelEventMoveIn, RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, WheelEventCompletionHandler&& completionHandler)
 {
     const Ref wheelEvent = WTF::move(wheelEventMoveIn);
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER)
     if (m_momentumEventDispatcher->handleWheelEvent(pageID, wheelEvent, rubberBandableEdges)) {
-        completionHandler(true);
+        completionHandler(true, std::nullopt);
         return;
     }
 #endif
@@ -341,7 +341,7 @@ void EventDispatcher::touchEvent(PageIdentifier pageID, FrameIdentifier frameID,
 }
 #endif
 
-void EventDispatcher::dispatchWheelEventViaMainThread(WebCore::PageIdentifier pageID, const WebWheelEvent& wheelEvent, OptionSet<WheelEventProcessingSteps> processingSteps, CompletionHandler<void(bool)>&& completionHandler)
+void EventDispatcher::dispatchWheelEventViaMainThread(WebCore::PageIdentifier pageID, const WebWheelEvent& wheelEvent, OptionSet<WheelEventProcessingSteps> processingSteps, WheelEventCompletionHandler&& completionHandler)
 {
     ASSERT(!RunLoop::isMain());
     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, pageID, wheelEvent = Ref<const WebWheelEvent> { wheelEvent }, steps = processingSteps - WheelEventProcessingSteps::AsyncScrolling, completionHandler = WTF::move(completionHandler)] mutable {
@@ -349,19 +349,21 @@ void EventDispatcher::dispatchWheelEventViaMainThread(WebCore::PageIdentifier pa
     });
 }
 
-void EventDispatcher::dispatchWheelEvent(PageIdentifier pageID, const WebWheelEvent& wheelEvent, OptionSet<WheelEventProcessingSteps> processingSteps, CompletionHandler<void(bool)>&& completionHandler)
+void EventDispatcher::dispatchWheelEvent(PageIdentifier pageID, const WebWheelEvent& wheelEvent, OptionSet<WheelEventProcessingSteps> processingSteps, WheelEventCompletionHandler&& completionHandler)
 {
     RELEASE_ASSERT(RunLoop::isMain());
 
     RefPtr webPage = WebProcess::singleton().webPage(pageID);
 
     bool handled = false;
+    std::optional<RemoteUserInputEventData> remoteUserInputEventData;
     if (webPage && webPage->mainFrame()) {
         auto [result, _] = webPage->wheelEvent(webPage->mainFrame()->frameID(), wheelEvent, processingSteps);
         handled = result.wasHandled();
+        remoteUserInputEventData = result.remoteUserInputEventData();
     }
 
-    completionHandler(handled);
+    completionHandler(handled, WTF::move(remoteUserInputEventData));
 }
 
 #if ENABLE(MAC_GESTURE_EVENTS)
@@ -426,7 +428,7 @@ void EventDispatcher::setScrollingAccelerationCurve(PageIdentifier pageID, std::
 
 void EventDispatcher::handleSyntheticWheelEvent(WebCore::PageIdentifier pageIdentifier, const WebWheelEvent& event, WebCore::RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges)
 {
-    internalWheelEvent(pageIdentifier, event, rubberBandableEdges, [](bool) { });
+    internalWheelEvent(pageIdentifier, event, rubberBandableEdges, [](bool, std::optional<RemoteUserInputEventData>) { });
 }
 
 void EventDispatcher::startDisplayDidRefreshCallbacks(WebCore::PlatformDisplayID displayID)

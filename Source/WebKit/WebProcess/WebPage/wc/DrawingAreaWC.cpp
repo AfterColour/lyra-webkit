@@ -50,6 +50,7 @@
 #if OS(WINDOWS)
 #include <windows.h>
 #endif
+#include <WebCore/DocumentView.h>
 #include <WebCore/LocalFrame.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/LocalFrameView.h>
@@ -199,6 +200,13 @@ void DrawingAreaWC::addRootFrame(WebCore::FrameIdentifier frameID)
         nullptr,
         nullptr,
         frameID
+    });
+}
+
+void DrawingAreaWC::removeRootFrame(WebCore::FrameIdentifier frameID)
+{
+    m_rootLayers.removeAllMatching([frameID] (auto& rootLayer) {
+        return rootLayer.frameID == frameID;
     });
 }
 
@@ -467,6 +475,15 @@ void DrawingAreaWC::updateRendering()
 
 void DrawingAreaWC::sendUpdateAC()
 {
+    m_rootLayers.removeAllMatching([] (auto& rootLayer) {
+        return !WebProcess::singleton().webFrame(rootLayer.frameID);
+    });
+    if (m_rootLayers.isEmpty()) {
+        // All frames of this process are gone from the page. Nothing will be shown, and a next one must not wait for it.
+        displayDidRefresh();
+        return;
+    }
+
     bool didProcessMainFrame = false;
     Borrow rootLayers = m_rootLayers;
     for (size_t i = 0; i < rootLayers->size(); i++) {
@@ -483,8 +500,8 @@ void DrawingAreaWC::sendUpdateAC()
         IntSize size;
         if (isMainFrame)
             size = m_webPage->size();
-        else
-            size = frame->size();
+        else if (RefPtr frameView = frame->coreLocalFrame() ? frame->coreLocalFrame()->view() : nullptr)
+            size = frameView->size();
         FloatSize viewport { size };
         viewport.scale(m_webPage->intrinsicDeviceScaleFactor());
         m_updateInfo.viewport = WebCore::expandedIntSize(viewport);

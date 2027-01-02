@@ -1765,11 +1765,8 @@ std::optional<Cursor> EventHandler::selectCursor(const HitTestResult& result, bo
         return std::nullopt;
 
 #if ENABLE(PAN_SCROLLING)
-    auto* localFrame = dynamicDowncast<LocalFrame>(m_frame->mainFrame());
-    if (!localFrame)
-        return std::nullopt;
-
-    if (localFrame->eventHandler().panScrollInProgress())
+    // With site isolation the main frame may be in another process.
+    if (auto* localFrame = dynamicDowncast<LocalFrame>(m_frame->mainFrame()); localFrame && localFrame->eventHandler().panScrollInProgress())
         return std::nullopt;
 #endif
 
@@ -2191,11 +2188,8 @@ HandleUserInputEventResult EventHandler::handleMousePressEvent(const PlatformMou
 #if ENABLE(PAN_SCROLLING)
     // We store whether pan scrolling is in progress before calling stopAutoscrollTimer()
     // because it will set m_autoscrollType to NoAutoscroll on return.
-    auto* localFrame = dynamicDowncast<LocalFrame>(frame->mainFrame());
-    if (!localFrame)
-        return false;
-
-    bool isPanScrollInProgress = Ref(*localFrame)->eventHandler().panScrollInProgress();
+    RefPtr localMainFrame = dynamicDowncast<LocalFrame>(frame->mainFrame());
+    bool isPanScrollInProgress = (localMainFrame ? localMainFrame->eventHandler() : *this).panScrollInProgress();
     stopAutoscrollTimer();
     if (isPanScrollInProgress) {
         // We invalidate the click when exiting pan scrolling so that we don't inadvertently navigate
@@ -3858,8 +3852,10 @@ HandleUserInputEventResult EventHandler::handleWheelEventInternal(const Platform
     if (element) {
         if (isOverWidget) {
             if (RefPtr remoteSubframe = dynamicDowncast<RemoteFrame>(subframeForTargetNode(protect(result.targetNode()).get()))) {
-                if (auto wheelEventDataForRemoteFrame = userInputEventDataForRemoteFrame(remoteSubframe.get(), result.doublePointInInnerNodeFrame()))
-                    return *wheelEventDataForRemoteFrame;
+                if (!processingSteps.contains(WheelEventProcessingSteps::DoNotForwardToRemoteFrame)) {
+                    if (auto wheelEventDataForRemoteFrame = userInputEventDataForRemoteFrame(remoteSubframe.get(), result.doublePointInInnerNodeFrame()))
+                        return *wheelEventDataForRemoteFrame;
+                }
             } else if (RefPtr widget = widgetForElement(*element)) {
                 if (passWheelEventToWidget(event, *widget, processingSteps))
                     return completeWidgetWheelEvent(event, widget, scrollableArea);
@@ -4532,11 +4528,8 @@ bool EventHandler::internalKeyEvent(const PlatformKeyboardEvent& initialKeyEvent
         capsLockStateMayHaveChanged();
 
 #if ENABLE(PAN_SCROLLING)
-    auto* localFrame = dynamicDowncast<LocalFrame>(frame->mainFrame());
-    if (!localFrame)
-        return false;
-
-    if (Ref(*localFrame)->eventHandler().panScrollInProgress()) {
+    RefPtr localMainFrame = dynamicDowncast<LocalFrame>(frame->mainFrame());
+    if ((localMainFrame ? localMainFrame->eventHandler() : *this).panScrollInProgress()) {
         // If a key is pressed while the panScroll is in progress then we want to stop
         if (initialKeyEvent.type() == PlatformEvent::Type::KeyDown || initialKeyEvent.type() == PlatformEvent::Type::RawKeyDown)
             stopAutoscrollTimer();

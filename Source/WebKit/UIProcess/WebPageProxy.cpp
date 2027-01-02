@@ -5971,10 +5971,16 @@ void WebPageProxy::sendWheelEvent(WebCore::FrameIdentifier frameID, Ref<WebWheel
     Ref process = processContainingFrame(frameID);
     if (protect(drawingArea())->shouldSendWheelEventsToEventDispatcher()) {
         sendWheelEventScrollingAccelerationCurveIfNecessary(frameID, event);
-        sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::EventDispatcher::WheelEvent(webPageIDInProcess(process), WTF::move(event), rubberBandableEdges), [weakThis = WeakPtr { *this }] (IPC::Connection* connection, bool handled) mutable {
+        sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::EventDispatcher::WheelEvent(webPageIDInProcess(process), event.copyRef(), rubberBandableEdges), [weakThis = WeakPtr { *this }, frameID, wheelEvent = event->copy()] (IPC::Connection* connection, bool handled, std::optional<RemoteUserInputEventData> remoteUserInputEventData) mutable {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis || !connection)
                 return;
+            if (RefPtr targetFrame = remoteUserInputEventData ? protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID) : nullptr) {
+                Ref eventInTargetFrame = wheelEvent->copy();
+                eventInTargetFrame->setPosition(roundedIntPoint(remoteUserInputEventData->transformedPoint));
+                protectedThis->sendWheelEventToFrameInMainThread(targetFrame->frameID(), WTF::move(eventInTargetFrame), { WheelEventProcessingSteps::SynchronousScrolling, WheelEventProcessingSteps::BlockingDOMEventDispatch }, { { frameID, WTF::move(wheelEvent) } });
+                return;
+            }
             protectedThis->wheelEventHandlingCompleted(handled);
         });
     } else {
@@ -5999,6 +6005,37 @@ void WebPageProxy::sendWheelEvent(WebCore::FrameIdentifier frameID, Ref<WebWheel
     // Manually ping the web process to check for responsiveness since our wheel
     // event will dispatch to a non-main thread, which always responds.
     process->isResponsiveWithLazyStop();
+}
+
+// For ports whose web processes scroll on their own: an event over a frame of another process goes to that process,
+// and comes back to the frame that contains it when there was nothing to scroll.
+void WebPageProxy::sendWheelEventToFrameInMainThread(FrameIdentifier frameID, Ref<WebWheelEvent>&& event, OptionSet<WheelEventProcessingSteps> processingSteps, Vector<std::pair<FrameIdentifier, Ref<WebWheelEvent>>>&& containingFrames)
+{
+    processContainingFrame(frameID)->isResponsiveWithLazyStop();
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::HandleWheelEvent(frameID, event.copyRef(), processingSteps, std::nullopt), [weakThis = WeakPtr { *this }, frameID, event = event->copy(), containingFrames = WTF::move(containingFrames)](IPC::Connection* connection, std::optional<ScrollingNodeID>, std::optional<WheelScrollGestureState>, bool handled, std::optional<RemoteUserInputEventData> remoteUserInputEventData) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis || protectedThis->isClosed())
+            return;
+
+        OptionSet<WheelEventProcessingSteps> steps { WheelEventProcessingSteps::SynchronousScrolling, WheelEventProcessingSteps::BlockingDOMEventDispatch };
+        if (RefPtr targetFrame = remoteUserInputEventData ? protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID) : nullptr) {
+            Ref eventInTargetFrame = event->copy();
+            eventInTargetFrame->setPosition(roundedIntPoint(remoteUserInputEventData->transformedPoint));
+            containingFrames.append({ frameID, WTF::move(event) });
+            protectedThis->sendWheelEventToFrameInMainThread(targetFrame->frameID(), WTF::move(eventInTargetFrame), steps, WTF::move(containingFrames));
+            return;
+        }
+
+        while (!handled && !containingFrames.isEmpty()) {
+            auto [containingFrameID, eventInContainingFrame] = containingFrames.takeLast();
+            if (!WebFrameProxy::webFrame(containingFrameID))
+                continue;
+            protectedThis->sendWheelEventToFrameInMainThread(containingFrameID, WTF::move(eventInContainingFrame), steps | WheelEventProcessingSteps::DoNotForwardToRemoteFrame, WTF::move(containingFrames));
+            return;
+        }
+
+        protectedThis->wheelEventHandlingCompleted(handled);
+    });
 }
 
 void WebPageProxy::handleWheelEventReply(IPC::Connection* connection, const WebWheelEvent& event, std::optional<FrameIdentifier> defaultHandlingFrameID, std::optional<ScrollingNodeID> nodeID, std::optional<WheelScrollGestureState> gestureState, bool wasHandledForScrolling, bool wasHandledByWebProcess)
@@ -20811,7 +20848,66 @@ void WebPageProxy::setFrameHasPDFPlugin(IPC::Connection& connection, FrameIdenti
 void WebPageProxy::drawPageToImageForPrinting(WebFrameProxy& frame, const PrintInfo& printInfo, uint32_t pageIndex, float scale, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&& callback)
 {
     auto frameID = frame.frameID();
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPageToImageForPrinting(frameID, printInfo, pageIndex, scale), WTF::move(callback));
+    withRemoteFrameImages(frameID, false, [weakThis = WeakPtr { *this }, frameID, printInfo, pageIndex, scale, callback = WTF::move(callback)](CompletionHandler<void()>&& done) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis) {
+            callback(std::nullopt);
+            return done();
+        }
+        protectedThis->sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPageToImageForPrinting(frameID, printInfo, pageIndex, scale), [callback = WTF::move(callback), done = WTF::move(done)](std::optional<ShareableBitmapHandle>&& image) mutable {
+            callback(WTF::move(image));
+            done();
+        });
+    });
+}
+
+void WebPageProxy::withRemoteFrameImages(std::optional<FrameIdentifier> rootFrameID, bool forScreen, CompletionHandler<void(CompletionHandler<void()>&&)>&& completionHandler)
+{
+    Vector<FrameIdentifier> frames;
+    if (protect(preferences())->siteIsolationEnabled()) {
+        RefPtr rootFrame = rootFrameID ? WebFrameProxy::webFrame(*rootFrameID) : m_mainFrame.get();
+        for (RefPtr frame = rootFrame ? rootFrame->traverseNext(rootFrame.get()) : nullptr; frame; frame = frame->traverseNext(rootFrame.get())) {
+            RefPtr parent = frame->parentFrame();
+            auto rect = frame->remoteFrameRect();
+            if (parent && &parent->process() != &frame->process() && rect && !rect->isEmpty())
+                frames.append(frame->frameID());
+        }
+    }
+    if (frames.isEmpty())
+        return completionHandler([] { });
+    // The last one has no others in it.
+    collectRemoteFrameImages(WTF::move(frames), forScreen, [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)]() mutable {
+        completionHandler([weakThis] {
+            if (RefPtr protectedThis = weakThis.get()) {
+                protectedThis->forEachWebContentProcess([](auto& process, auto pageID) {
+                    process.send(Messages::WebPage::ClearRemoteFrameImages(), pageID);
+                });
+            }
+        });
+    });
+}
+
+void WebPageProxy::collectRemoteFrameImages(Vector<FrameIdentifier>&& frames, bool forScreen, CompletionHandler<void()>&& completionHandler)
+{
+    if (frames.isEmpty())
+        return completionHandler();
+    auto frameID = frames.takeLast();
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!frame || frame->page() != this)
+        return collectRemoteFrameImages(WTF::move(frames), forScreen, WTF::move(completionHandler));
+    SnapshotOptions options { SnapshotOption::VisibleContentRect, SnapshotOption::ExcludeSelectionHighlighting };
+    if (forScreen)
+        options.add(SnapshotOption::ExcludeDeviceScaleFactor);
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::TakeSnapshot(frameID, { }, { }, options), [weakThis = WeakPtr { *this }, frameID, frames = WTF::move(frames), forScreen, completionHandler = WTF::move(completionHandler)](std::optional<ImageBufferBackendHandle>&& image, Headroom) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return completionHandler();
+        RefPtr frame = WebFrameProxy::webFrame(frameID);
+        RefPtr parent = frame ? frame->parentFrame() : nullptr;
+        if (parent && image && std::holds_alternative<ShareableBitmap::Handle>(*image))
+            protectedThis->sendToProcessContainingFrame(parent->frameID(), Messages::WebPage::SetRemoteFrameImage(frameID, std::make_optional(WTF::move(std::get<ShareableBitmap::Handle>(*image)))));
+        protectedThis->collectRemoteFrameImages(WTF::move(frames), forScreen, WTF::move(completionHandler));
+    });
 }
 
 void WebPageProxy::setVideoPictureInPictureWindow(uint64_t window, bool redraw)
@@ -21523,10 +21619,25 @@ void WebPageProxy::takeSnapshotLegacy(std::optional<FrameIdentifier> rootFrameID
 
     options.remove(SnapshotOption::Accelerated);
     options.remove(SnapshotOption::AllowHDR);
+#if PLATFORM(WIN)
+    withRemoteFrameImages(rootFrameID, options.contains(SnapshotOption::ExcludeDeviceScaleFactor), [weakThis = WeakPtr { *this }, rootFrameID, rect, bitmapSize, options, callback = WTF::move(callback)](CompletionHandler<void()>&& done) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis) {
+            callback(std::nullopt);
+            return done();
+        }
+        protectedThis->sendWithAsyncReplyToProcessContainingFrame(rootFrameID, Messages::WebPage::TakeSnapshot(rootFrameID, rect, bitmapSize, options), [callback = WTF::move(callback), done = WTF::move(done)](std::optional<ImageBufferBackendHandle>&& imageHandle, Headroom) mutable {
+            RELEASE_ASSERT(!imageHandle || std::holds_alternative<ShareableBitmap::Handle>(*imageHandle));
+            callback(imageHandle ? std::make_optional(std::get<ShareableBitmap::Handle>(*imageHandle)) : std::nullopt);
+            done();
+        });
+    });
+#else
     sendWithAsyncReplyToProcessContainingFrame(rootFrameID, Messages::WebPage::TakeSnapshot(rootFrameID, rect, bitmapSize, options), [callback = WTF::move(callback)](std::optional<ImageBufferBackendHandle>&& imageHandle, Headroom) mutable {
         RELEASE_ASSERT(!imageHandle || std::holds_alternative<ShareableBitmap::Handle>(*imageHandle));
         callback(imageHandle ? std::make_optional(std::get<ShareableBitmap::Handle>(*imageHandle)) : std::nullopt);
     });
+#endif
 }
 
 #if PLATFORM(COCOA)

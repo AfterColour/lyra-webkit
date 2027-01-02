@@ -250,8 +250,9 @@ inline WKProcessTerminationReason toAPI(ProcessTerminationReason reason)
     case ProcessTerminationReason::Crash:
     case ProcessTerminationReason::GPUProcessCrashedTooManyTimes:
     case ProcessTerminationReason::ModelProcessCrashedTooManyTimes:
-    case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
         return kWKProcessTerminationReasonCrash;
+    case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
+        return kWKProcessTerminationReasonSubframeCrash;
     }
 
     return kWKProcessTerminationReasonCrash;

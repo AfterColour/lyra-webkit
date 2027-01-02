@@ -1537,8 +1537,12 @@ void WebFrame::updateFrameRectFromRemote(WebCore::IntRect newRect)
         RefPtr remoteFrame = coreRemoteFrame();
         RefPtr remoteFrameView = remoteFrame->view();
 
-        if (remoteFrameView->frameRect() != newRect)
+        if (remoteFrameView && remoteFrameView->frameRect() != newRect)
             remoteFrameView->setFrameRectWithoutSync(newRect);
+
+        // It is being loaded here and takes the size over when it is committed.
+        if (RefPtr provisionalFrame = m_provisionalFrame.get())
+            updateLocalFrameRect(*provisionalFrame, newRect, consumeIsInitialFrameRect());
     }
 }
 

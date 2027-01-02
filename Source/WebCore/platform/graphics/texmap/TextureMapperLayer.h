@@ -124,6 +124,8 @@ public:
 
     FloatRect effectiveLayerRect() const;
 
+    const TextureMapperLayer& topmostLayer() const { return m_parent ? m_parent->topmostLayer() : *this; }
+
 private:
     TextureMapperLayer& backdropRootLayer() const
     {

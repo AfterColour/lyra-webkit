@@ -38,6 +38,7 @@ enum {
     kWKProcessTerminationReasonRequestedByClient,
     kWKProcessTerminationReasonCrash,
     kWKProcessTerminationReasonInvalidMessage,
+    kWKProcessTerminationReasonSubframeCrash, // With site isolation: the page lives on, frames in it are empty.
 };
 typedef uint32_t WKProcessTerminationReason;
 

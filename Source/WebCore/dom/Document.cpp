@@ -259,6 +259,8 @@
 #include "RTCNetworkManager.h"
 #include "Range.h"
 #include "RealtimeMediaSourceCenter.h"
+#include "RemoteFrame.h"
+#include "RemoteFrameLayoutInfo.h"
 #include "RenderBoxInlines.h"
 #include "RenderChildIterator.h"
 #include "RenderDescendantIterator.h"
@@ -11440,6 +11442,15 @@ void Document::updateRemoteIntersectionObservers()
     if (needsLayout || hasPendingStyleRecalc()) {
         scheduleRenderingUpdate(RenderingUpdateStep::IntersectionObservations);
         return;
+    }
+
+    // A frame whose parent is in another process learns where it is from that process, a little after it
+    // starts. Until then nothing in it would seem to intersect, and pages that go by the first notification
+    // would take themselves to be off screen. The update runs when the geometry arrives.
+    for (RefPtr<Frame> frame = this->frame(); frame; frame = frame->tree().parent()) {
+        RefPtr remoteParent = dynamicDowncast<RemoteFrame>(frame->tree().parent());
+        if (remoteParent && !remoteParent->frameTreeSyncData().frameGeometry.childrenFrameLayoutInfo.contains(frame->frameID()))
+            return;
     }
 
     updateAndNotifyIntersectionObservers(m_remoteIntersectionObservers, *mainFrame);

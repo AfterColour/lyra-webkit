@@ -7916,8 +7916,39 @@ float WebPage::totalScaleFactorForPrinting(PrintContext& printContext, const Pri
     return printContext.computeAutomaticScaleFactor(computedPageAreaSize(printContext, printInfo)) * printInfo.pageSetupScaleFactor;
 }
 
+#if PLATFORM(WIN)
+void WebPage::setRemoteFrameImage(FrameIdentifier frameID, std::optional<ShareableBitmapHandle>&& handle)
+{
+    m_remoteFrameImages.remove(frameID);
+    if (!handle)
+        return;
+    if (RefPtr bitmap = ShareableBitmap::create(WTF::move(*handle), SharedMemory::Protection::ReadOnly))
+        m_remoteFrameImages.add(frameID, bitmap.releaseNonNull());
+}
+
+void WebPage::clearRemoteFrameImages()
+{
+    m_remoteFrameImages.clear();
+}
+#endif
+
 void WebPage::paintRemoteFrameContents(FrameIdentifier frameID, const IntRect& rect, GraphicsContext& context)
 {
+#if PLATFORM(WIN)
+    if (RefPtr image = m_remoteFrameImages.get(frameID)) {
+        RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
+        RefPtr remoteFrame = webFrame ? webFrame->coreRemoteFrame() : nullptr;
+        RefPtr view = remoteFrame ? remoteFrame->view() : nullptr;
+        if (!view || view->width() <= 0)
+            return;
+        GraphicsContextStateSaver stateSaver(context);
+        context.translate(view->scrollPosition().x(), view->scrollPosition().y());
+        // The context may be one of the GPU process.
+        if (RefPtr nativeImage = NativeImage::create(image->createPlatformImage(CopyBackingStore)))
+            context.drawNativeImage(*nativeImage, FloatRect { { }, view->size() }, FloatRect { { }, image->size() });
+        return;
+    }
+#endif
 #if ENABLE(GPU_PROCESS)
     // Painting remote frames supported only for snapshot purposes.
     if (!m_remoteSnapshotState || m_remoteSnapshotState->recorder.ptr() != &context)

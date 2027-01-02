@@ -207,6 +207,7 @@ enum class WheelEventProcessingSteps : uint8_t {
     SynchronousScrolling                = 1 << 1, // Synchronous with painting and script.
     NonBlockingDOMEventDispatch         = 1 << 2,
     BlockingDOMEventDispatch            = 1 << 3,
+    DoNotForwardToRemoteFrame           = 1 << 4, // The frame of another process had nothing to scroll.
 };
 
 struct WheelEventHandlingResult {

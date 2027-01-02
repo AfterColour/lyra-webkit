@@ -29,9 +29,12 @@
 #include "DocumentSecurityOrigin.h"
 #include "DocumentView.h"
 #include "FloatRoundedRect.h"
+#include "FrameGeometrySyncData.h"
+#include "FrameLoader.h"
 #include "HTMLFrameOwnerElement.h"
 #include "HitTestResult.h"
 #include "LocalFrame.h"
+#include "LocalFrameLoaderClient.h"
 #include "MaskPainter.h"
 #include "NaturalDimensions.h"
 #include "RemoteFrame.h"
@@ -365,6 +368,11 @@ RenderWidget::ChildWidgetState RenderWidget::updateWidgetPosition()
     if (RefPtr frameView = dynamicDowncast<LocalFrameView>(*m_widget)) {
         // Check the frame's page to make sure that the frame isn't in the process of being destroyed.
         Ref localFrame = frameView->frame();
+        // A navigation may take the frame to another process, which is to know its size from the start.
+        if (widgetSizeChanged && settings().siteIsolationEnabled()) {
+            if (RefPtr parent = localFrame->tree().parent())
+                protect(localFrame->loader().client())->broadcastFrameRectAndZoomToOtherProcesses({ frameView->frameRect(), parent->frameOwnerZoomFactorForChild(localFrame) });
+        }
         if ((widgetSizeChanged || frameView->needsLayout())
             && localFrame->page()
             && localFrame->document())

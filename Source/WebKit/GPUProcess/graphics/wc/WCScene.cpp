@@ -110,7 +110,7 @@ public:
         if (contentBuffer)
             contentBuffer->setClient(nullptr);
         if (hostIdentifier)
-            WCRemoteFrameHostLayerManager::singleton().releaseRemoteFrameHostLayer(*hostIdentifier);
+            WCRemoteFrameHostLayerManager::singleton().releaseRemoteFrameHostLayer(*hostIdentifier, scene.m_sceneID);
     }
 
     // WCContentBuffer::Client
@@ -385,10 +385,12 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         }
         if (layerUpdate.changes & WCLayerChange::RemoteFrame) {
             if (layerUpdate.hostIdentifier) {
-                auto platformLayer = WCRemoteFrameHostLayerManager::singleton().acquireRemoteFrameHostLayer(*layerUpdate.hostIdentifier, m_webProcessIdentifier);
+                auto platformLayer = WCRemoteFrameHostLayerManager::singleton().acquireRemoteFrameHostLayer(*layerUpdate.hostIdentifier, m_webProcessIdentifier, m_sceneID);
                 layer->texmapLayer->setContentsLayer(platformLayer);
             } else if (layer->hostIdentifier)
-                WCRemoteFrameHostLayerManager::singleton().releaseRemoteFrameHostLayer(*layer->hostIdentifier);
+                layer->texmapLayer->setContentsLayer(nullptr);
+            if (layer->hostIdentifier)
+                WCRemoteFrameHostLayerManager::singleton().releaseRemoteFrameHostLayer(*layer->hostIdentifier, m_sceneID);
             layer->hostIdentifier = layerUpdate.hostIdentifier;
         }
     }
@@ -412,9 +414,14 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
     auto rootLayer = &rootLayerEntry->texmapLayer.get();
     rootLayer->applyAnimationsRecursively(MonotonicTime::now());
 
-    m_lastRootLayer = *update.rootLayer;
-    m_lastViewport = update.viewport;
-    m_canRecomposite = !update.remoteContextHostedIdentifier && !m_usesOffscreenRendering;
+    if (update.remoteContextHostedIdentifier)
+        m_hostedRoots.set(*update.remoteContextHostedIdentifier, HostedRoot { *update.rootLayer, update.viewport });
+    else {
+        m_lastRootLayer = *update.rootLayer;
+        m_lastViewport = update.viewport;
+        m_canRecomposite = !m_usesOffscreenRendering;
+        m_needsRecomposite = false; // this frame shows the newest video frames and scroll positions
+    }
 
     // Lyra: things that change the picture without a tile update rule out a partial repaint.
     if (damage) {
@@ -473,7 +480,6 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         }
     }
 
-    m_needsRecomposite = false; // this frame shows the newest video frames and scroll positions
     m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, surface);
     if (partialRect)
         m_textureMapper->beginClip(WebCore::TransformationMatrix(), WebCore::FloatRoundedRect(WebCore::FloatRect(*partialRect)));
@@ -488,7 +494,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
         m_textureMapper->endClip();
         showFPS = false;
     }
-    if (!m_usesOffscreenRendering && !update.remoteContextHostedIdentifier)
+    if (!m_usesOffscreenRendering)
         scheduleAnimationFrameIfNeeded();
     else
         WebCore::TextureMapperSparseBackingStore::takeAnimationFrameDelay();
@@ -503,7 +509,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
 
     std::optional<UpdateInfo> result;
     if (update.remoteContextHostedIdentifier)
-        WCRemoteFrameHostLayerManager::singleton().updateTexture(*update.remoteContextHostedIdentifier, m_webProcessIdentifier, WTF::move(texture));
+        showHostedTexture(*update.remoteContextHostedIdentifier, WTF::move(texture));
     else if (m_usesOffscreenRendering) {
         if (auto handle = bitmap->createHandle()) {
             result.emplace();
@@ -595,23 +601,99 @@ bool WCScene::ownsWindow() const
 
 bool WCScene::requestRecomposite()
 {
-    if (!m_canRecomposite || !m_lastRootLayer || !m_textureMapper || !ownsWindow())
-        return false;
-    m_needsRecomposite = true;
+    bool canPaint = canRecompositeWindow();
+    if (canPaint)
+        m_needsRecomposite = true;
+    if (m_textureMapper) {
+        for (auto& hostedRoot : m_hostedRoots.values()) {
+            hostedRoot.needsRecomposite = true;
+            canPaint = true;
+        }
+    }
+    if (canPaint)
+        scheduleRecomposite();
+    return canPaint;
+}
+
+bool WCScene::canRecompositeWindow() const
+{
+    return m_canRecomposite && m_lastRootLayer && m_textureMapper && ownsWindow();
+}
+
+void WCScene::scheduleRecomposite()
+{
     if (m_recompositeScheduled)
-        return true;
+        return;
     m_recompositeScheduled = true;
     remoteGraphicsStreamWorkQueue().dispatch([sceneID = m_sceneID] {
         auto* scene = liveScenes().get(sceneID);
         if (!scene)
             return;
         scene->m_recompositeScheduled = false;
+        // The frames first: the window may show them.
+        for (auto identifier : copyToVector(scene->m_hostedRoots.keys()))
+            scene->recompositeHostedRoot(identifier);
         if (!std::exchange(scene->m_needsRecomposite, false))
             return;
         MEDIA_TRACE_TIME("GPU: coalesced recomposite");
         scene->recomposite();
     });
-    return true;
+}
+
+void WCScene::recompositeHostedRoot(WebCore::LayerHostingContextIdentifier identifier)
+{
+    auto it = m_hostedRoots.find(identifier);
+    if (it == m_hostedRoots.end() || !std::exchange(it->value.needsRecomposite, false))
+        return;
+    auto* root = it->value.rootLayer ? m_layers.get(*it->value.rootLayer) : nullptr;
+    if (!root || it->value.viewport.isEmpty()) {
+        m_hostedRoots.remove(it);
+        return;
+    }
+    if (!m_context->makeContextCurrent())
+        return;
+    root->texmapLayer->applyAnimationsRecursively(MonotonicTime::now());
+    RefPtr texture = WebCore::BitmapTexturePool::singleton().acquireTexture(it->value.viewport, { WebCore::BitmapTexture::Flags::SupportsAlpha });
+    m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, texture.get());
+    root->texmapLayer->paint(*m_textureMapper);
+    scheduleAnimationFrameIfNeeded();
+    m_textureMapper->endPainting();
+    WebCore::BitmapTexturePool::singleton().releaseUnusedFramebuffers();
+    showHostedTexture(identifier, WTF::move(texture));
+}
+
+// The process around the frame does not know that the frame has a new picture, and may have nothing to paint itself.
+void WCScene::showHostedTexture(WebCore::LayerHostingContextIdentifier identifier, RefPtr<WebCore::BitmapTexture>&& texture)
+{
+    for (auto sceneID : WCRemoteFrameHostLayerManager::singleton().updateTexture(identifier, m_webProcessIdentifier, WTF::move(texture))) {
+        if (auto* scene = liveScenes().get(sceneID))
+            scene->hostedFrameDidChange(identifier);
+    }
+}
+
+void WCScene::hostedFrameDidChange(WebCore::LayerHostingContextIdentifier identifier)
+{
+    if (!m_textureMapper)
+        return;
+    bool needsPaint = false;
+    auto* windowRoot = m_lastRootLayer ? m_layers.get(*m_lastRootLayer) : nullptr;
+    for (auto& layer : m_layers.values()) {
+        if (layer->hostIdentifier != identifier)
+            continue;
+        auto* root = &layer->texmapLayer->topmostLayer();
+        if (windowRoot && root == &windowRoot->texmapLayer.get()) {
+            if (canRecompositeWindow())
+                m_needsRecomposite = needsPaint = true;
+            continue;
+        }
+        for (auto& hostedRoot : m_hostedRoots.values()) {
+            auto* hostedLayer = hostedRoot.rootLayer ? m_layers.get(*hostedRoot.rootLayer) : nullptr;
+            if (hostedLayer && root == &hostedLayer->texmapLayer.get())
+                hostedRoot.needsRecomposite = needsPaint = true;
+        }
+    }
+    if (needsPaint)
+        scheduleRecomposite();
 }
 
 // Lyra: the window's buffers keep earlier frames. Where no layer paints (tiles the main thread

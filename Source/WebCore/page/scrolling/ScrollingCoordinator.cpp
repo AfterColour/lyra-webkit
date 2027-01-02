@@ -41,6 +41,7 @@
 #include "RenderLayerScrollableArea.h"
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
+#include "RenderWidget.h"
 #include "ScrollAnimator.h"
 #include "Settings.h"
 #include <wtf/MainThread.h>
@@ -162,8 +163,12 @@ EventTrackingRegions ScrollingCoordinator::absoluteEventTrackingRegionsForFrame(
     // FIXME: if we've already accounted for this subframe as a scrollable area, we can avoid recursing into it here.
     for (RefPtr subframe = frame.tree().firstChild(); subframe; subframe = subframe->tree().nextSibling()) {
         auto* localSubframe = dynamicDowncast<LocalFrame>(subframe.get());
-        if (!localSubframe)
+        if (!localSubframe) {
+            // Only the main thread can tell that the event belongs to the process of this frame.
+            if (CheckedPtr renderer = subframe->ownerRenderer())
+                nonFastScrollableRegion.unite(renderer->absoluteBoundingBoxRect());
             continue;
+        }
         RefPtr subframeView = localSubframe->view();
         if (!subframeView)
             continue;

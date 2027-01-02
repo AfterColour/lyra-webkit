@@ -143,6 +143,8 @@ void NetworkSessionSoup::allowSpecificHTTPSCertificateForHost(const CertificateI
 
 void NetworkSessionSoup::setProxySettings(const SoupNetworkProxySettings& settings)
 {
+    // Names are then looked up by the proxy. Asking for them here would tell them to the name servers of the network.
+    m_hasOwnProxy = settings.mode == SoupNetworkProxySettings::Mode::Custom || settings.mode == SoupNetworkProxySettings::Mode::Auto;
     m_networkSession->setProxySettings(settings);
 }
 

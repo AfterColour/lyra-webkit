@@ -219,12 +219,12 @@ API::UserStyleSheet& webkitUserStyleSheetGetUserStyleSheet(WebKitUserStyleSheet*
  */
 
 struct _WebKitUserScript {
-    _WebKitUserScript(const gchar* source, WebKitUserContentInjectedFrames injectedFrames, WebKitUserScriptInjectionTime injectionTime, const gchar* const* allowList, const gchar* const* blockList, API::ContentWorld& world)
+    _WebKitUserScript(const gchar* source, WebKitUserContentInjectedFrames injectedFrames, WebKitUserScriptInjectionTime injectionTime, const gchar* const* allowList, const gchar* const* blockList, API::ContentWorld& world, UserContentMatchParentFrame matchParentFrame = UserContentMatchParentFrame::Never)
         : userScript(adoptRef(new API::UserScript(UserScript {
             String::fromUTF8(source), URL { },
             toStringVector(allowList), toStringVector(blockList),
             toUserScriptInjectionTime(injectionTime),
-            toUserContentInjectedFrames(injectedFrames) }, world)))
+            toUserContentInjectedFrames(injectedFrames), matchParentFrame }, world)))
         , referenceCount(1)
     {
     }
@@ -327,6 +327,31 @@ WebKitUserScript* webkit_user_script_new_for_world(const gchar* source, WebKitUs
 
     WebKitUserScript* userScript = static_cast<WebKitUserScript*>(fastMalloc(sizeof(WebKitUserScript)));
     new (userScript) WebKitUserScript(source, injectedFrames, injectionTime, allowList, blockList, webkitContentWorld(UTF8CStringView::unsafeFromUTF8(worldName)));
+    return userScript;
+}
+
+/**
+ * webkit_user_script_new_for_world_and_blank_frames: (constructor)
+ * @source: Source code of the user script.
+ * @injection_time: A #WebKitUserScriptInjectionTime value
+ * @world_name: the name of a #WebKitScriptWorld
+ * @allow_list: (array zero-terminated=1) (allow-none): An allow_list of URI patterns or %NULL
+ * @block_list: (array zero-terminated=1) (allow-none): A block_list of URI patterns or %NULL
+ *
+ * Creates a new user script for all frames and the script world with name @world_name. Frames that
+ * have no address of their own, such as about:blank, have it if that of the frame around them matches.
+ *
+ * See webkit_user_script_new() for a full description.
+ *
+ * Returns: A new #WebKitUserScript
+ */
+WebKitUserScript* webkit_user_script_new_for_world_and_blank_frames(const gchar* source, WebKitUserScriptInjectionTime injectionTime, const char* worldName, const gchar* const* allowList, const gchar* const* blockList)
+{
+    g_return_val_if_fail(source, nullptr);
+    g_return_val_if_fail(worldName, nullptr);
+
+    WebKitUserScript* userScript = static_cast<WebKitUserScript*>(fastMalloc(sizeof(WebKitUserScript)));
+    new (userScript) WebKitUserScript(source, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, injectionTime, allowList, blockList, webkitContentWorld(UTF8CStringView::unsafeFromUTF8(worldName)), UserContentMatchParentFrame::ForOpaqueOrigins);
     return userScript;
 }
 

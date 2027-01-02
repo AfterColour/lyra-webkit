@@ -573,6 +573,15 @@ webkit_web_view_add_user_style                       (WebKitWebView             
                                                       gboolean                   all_frames);
 
 WEBKIT_API void
+webkit_web_view_add_user_style_for_pattern           (WebKitWebView             *web_view,
+                                                      const gchar               *source,
+                                                      const gchar               *pattern);
+
+WEBKIT_API void
+webkit_web_view_remove_user_style                    (WebKitWebView             *web_view,
+                                                      const gchar               *source);
+
+WEBKIT_API void
 webkit_web_view_remove_added_user_styles             (WebKitWebView             *web_view);
 
 WEBKIT_API void

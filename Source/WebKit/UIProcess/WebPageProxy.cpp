@@ -19424,13 +19424,28 @@ void WebPageProxy::lyraResourceLoadEvent(LyraResourceLoadEvent&& event, LyraReso
     m_lyraResourceLoadEventHandler(WTF::move(event), WTF::move(decision));
 }
 
-void WebPageProxy::lyraInjectUserStyleSheet(const String& source, bool allFrames)
+void WebPageProxy::lyraInjectUserStyleSheet(const String& source, bool allFrames, const String& pattern)
 {
-    WebCore::UserStyleSheet sheet { source, URL { }, { }, { }, allFrames ? WebCore::UserContentInjectedFrames::InjectInAllFrames : WebCore::UserContentInjectedFrames::InjectInTopFrameOnly,
-        WebCore::UserContentMatchParentFrame::Never, WebCore::UserStyleLevel::User, webPageIDInMainFrameProcess(), false };
+    Vector<String> allowlist;
+    if (!pattern.isEmpty())
+        allowlist.append(pattern);
+    WebCore::UserStyleSheet sheet { source, URL { }, WTF::move(allowlist), { }, allFrames ? WebCore::UserContentInjectedFrames::InjectInAllFrames : WebCore::UserContentInjectedFrames::InjectInTopFrameOnly,
+        pattern.isEmpty() ? WebCore::UserContentMatchParentFrame::Never : WebCore::UserContentMatchParentFrame::ForOpaqueOrigins, WebCore::UserStyleLevel::User, webPageIDInMainFrameProcess(), false };
     Ref apiSheet = API::UserStyleSheet::create(WTF::move(sheet), API::ContentWorld::pageContentWorldSingleton());
     protect(userContentController())->addUserStyleSheet(apiSheet);
     m_lyraUserStyleSheets.append(WTF::move(apiSheet));
+}
+
+void WebPageProxy::lyraRemoveInjectedUserStyleSheet(const String& source)
+{
+    auto index = m_lyraUserStyleSheets.findIf([&](auto& sheet) {
+        return sheet->userStyleSheet().source() == source;
+    });
+    if (index == notFound)
+        return;
+    Ref sheet = m_lyraUserStyleSheets[index];
+    m_lyraUserStyleSheets.removeAt(index);
+    protect(userContentController())->removeUserStyleSheet(sheet);
 }
 
 void WebPageProxy::lyraRemoveInjectedUserStyleSheets()

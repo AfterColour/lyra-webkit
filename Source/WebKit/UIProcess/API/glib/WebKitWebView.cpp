@@ -3411,6 +3411,40 @@ void webkit_web_view_add_user_style(WebKitWebView* webView, const gchar* source,
 }
 
 /**
+ * webkit_web_view_add_user_style_for_pattern:
+ * @web_view: a #WebKitWebView
+ * @source: a style sheet
+ * @pattern: a pattern as webkit_user_style_sheet_new() takes it
+ *
+ * Add @source to the frames that are open in @web_view and whose addresses match @pattern, and to
+ * the frames in them that have no address of their own, with the priority of the user's styles.
+ */
+void webkit_web_view_add_user_style_for_pattern(WebKitWebView* webView, const gchar* source, const gchar* pattern)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    g_return_if_fail(source);
+    g_return_if_fail(pattern);
+
+    getPage(webView).lyraInjectUserStyleSheet(String::fromUTF8(source), true, String::fromUTF8(pattern));
+}
+
+/**
+ * webkit_web_view_remove_user_style:
+ * @web_view: a #WebKitWebView
+ * @source: a style sheet
+ *
+ * Remove a style sheet that webkit_web_view_add_user_style() or
+ * webkit_web_view_add_user_style_for_pattern() added.
+ */
+void webkit_web_view_remove_user_style(WebKitWebView* webView, const gchar* source)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    g_return_if_fail(source);
+
+    getPage(webView).lyraRemoveInjectedUserStyleSheet(String::fromUTF8(source));
+}
+
+/**
  * webkit_web_view_remove_added_user_styles:
  * @web_view: a #WebKitWebView
  *

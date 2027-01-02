@@ -2376,7 +2376,8 @@ public:
     struct LyraResourceLoadRequest { uint64_t loadID { 0 }; uint64_t frameID { 0 }; bool mainFrame { false }; URL url; String method, type, initiator; Vector<String> headerNames, headerValues; };
     using LyraResourceLoadDecision = CompletionHandler<void(uint8_t action, String&& redirectURL, Vector<String>&& headerNames, Vector<String>&& headerValues, String&& bodyBase64)>;
     // Lyra: style sheets of the user's level (extensions' insertCSS with cssOrigin "user") for this page only.
-    void lyraInjectUserStyleSheet(const String& source, bool allFrames);
+    void lyraInjectUserStyleSheet(const String& source, bool allFrames, const String& pattern = { });
+    void lyraRemoveInjectedUserStyleSheet(const String& source);
     void lyraRemoveInjectedUserStyleSheets();
     Vector<Ref<API::UserStyleSheet>> m_lyraUserStyleSheets;
     void setLyraResourceLoadDecider(Function<void(LyraResourceLoadRequest&&, LyraResourceLoadDecision&&)>&&);

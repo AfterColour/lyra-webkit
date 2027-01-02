@@ -329,6 +329,13 @@ void EventDispatcher::touchEvent(PageIdentifier pageID, FrameIdentifier frameID,
         trackingType = TrackingType::Asynchronous;
 
     if (trackingType == TrackingType::NotTracking) {
+        // The page does not hear of this touch, but what it remembers of the one before must not decide about the tap that follows.
+        if (touchEvent->type() == WebEventType::TouchStart) {
+            RunLoop::mainSingleton().dispatch([pageID] {
+                if (RefPtr webPage = WebProcess::singleton().webPage(pageID))
+                    webPage->forgetTouchPressElements();
+            });
+        }
         completionHandler(touchEvent->type(), false, touchActions);
         return;
     }

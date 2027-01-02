@@ -383,6 +383,9 @@ public:
 
 #if ENABLE(TOUCH_EVENTS)
     WEBCORE_EXPORT std::expected<bool, RemoteFrameGeometryTransformer> handleTouchEvent(const PlatformTouchEvent&);
+#if !ENABLE(IOS_TOUCH_EVENTS)
+    WEBCORE_EXPORT void forgetTouchPressElement();
+#endif
 #endif
 
     bool useHandCursor(Node*, bool isOverLink, bool shiftKey);

@@ -5024,6 +5024,14 @@ void WebPage::touchEvent(Ref<WebTouchEvent>&& touchEventRef, CompletionHandler<v
 #endif
 
 #if ENABLE(COORDINATED_TOUCH_EVENTS)
+void WebPage::forgetTouchPressElements()
+{
+    for (RefPtr<Frame> frame = m_page->mainFrame(); frame; frame = frame->tree().traverseNext()) {
+        if (RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame))
+            localFrame->eventHandler().forgetTouchPressElement();
+    }
+}
+
 bool WebPage::dispatchTouchEvent(Ref<WebTouchEvent>&& event)
 {
     bool result = false;

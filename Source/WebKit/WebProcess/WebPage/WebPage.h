@@ -1758,6 +1758,7 @@ public:
     std::expected<bool, WebCore::RemoteFrameGeometryTransformer> dispatchTouchEvent(WebCore::FrameIdentifier, const WebTouchEvent&);
 #elif ENABLE(COORDINATED_TOUCH_EVENTS)
     bool dispatchTouchEvent(Ref<WebTouchEvent>&&);
+    void forgetTouchPressElements();
 #endif
 
     bool shouldUseCustomContentProviderForResponse(const WebCore::ResourceResponse&);

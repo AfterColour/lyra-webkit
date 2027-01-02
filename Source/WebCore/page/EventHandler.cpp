@@ -517,6 +517,14 @@ void EventHandler::clear()
     m_didStartDrag = false;
 }
 
+#if ENABLE(TOUCH_EVENTS) && !ENABLE(IOS_TOUCH_EVENTS)
+void EventHandler::forgetTouchPressElement()
+{
+    m_touchPressElement = nullptr;
+    m_touchPressElementWasRemoved = false;
+}
+#endif
+
 void EventHandler::nodeWillBeRemoved(Node& nodeToBeRemoved)
 {
     if (nodeToBeRemoved.isShadowIncludingInclusiveAncestorOf(m_clickNode.get()))

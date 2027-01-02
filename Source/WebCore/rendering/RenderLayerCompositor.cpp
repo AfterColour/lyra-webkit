@@ -4767,7 +4767,11 @@ bool RenderLayerCompositor::fixedLayerIntersectsViewport(const RenderLayer& laye
 
 bool RenderLayerCompositor::useCoordinatedScrollingForLayer(const RenderLayer& layer) const
 {
-    if (layer.isRenderViewLayer() && hasCoordinatedScrolling())
+    // In a frame that isn't coordinated, nothing gets a scrolling tree node (see updateScrollCoordinationForLayer()).
+    if (!hasCoordinatedScrolling())
+        return false;
+
+    if (layer.isRenderViewLayer())
         return true;
 
     if (RefPtr scrollingCoordinator = this->scrollingCoordinator())

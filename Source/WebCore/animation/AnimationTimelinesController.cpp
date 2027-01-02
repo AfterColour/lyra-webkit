@@ -33,11 +33,13 @@
 #include "CSSTransition.h"
 #include "ContainerNodeInlines.h"
 #include "CustomEffect.h"
+#include "DOMPromiseProxy.h"
 #include "DocumentPage.h"
 #include "DocumentTimeline.h"
 #include "DocumentWindow.h"
 #include "ElementInlines.h"
 #include "GraphicsLayer.h"
+#include "JSWebAnimation.h"
 #include "KeyframeEffect.h"
 #include "KeyframeEffectStack.h"
 #include "LocalDOMWindow.h"
@@ -208,7 +210,11 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
                 auto shouldUpdate = m_frameRateAligner.updateFrameRate(*animationFrameRate);
                 // Even if we're told not to update, any newly-added animation should fire right away,
                 // it will align with other animations of that frame rate at the next opportunity.
-                if (shouldUpdate == FrameRateAligner::ShouldUpdate::No && !animation->pending())
+                // An animation that has finished since its last tick has to fire now as well: it no longer
+                // asks for a tick of its own (see timeToNextTick()), so skipping it here would leave it in
+                // its last frame, without its "finish" event, for as long as nothing else ticks it.
+                bool hasJustFinished = animation->playState() == WebAnimation::PlayState::Finished && !animation->finished().isFulfilled();
+                if (shouldUpdate == FrameRateAligner::ShouldUpdate::No && !animation->pending() && !hasJustFinished)
                     continue;
             }
 

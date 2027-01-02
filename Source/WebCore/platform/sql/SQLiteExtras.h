@@ -84,6 +84,18 @@ inline std::span<const T> sqliteColumnBlob(sqlite3_stmt* statement, int index)
 
 inline int sqliteOpen(UTF8CStringView filename, sqlite3** database, int flags, UTF8CStringView vfs = nullptr)
 {
+#if OS(WINDOWS)
+    // With this prefix Windows takes paths of more than 259 characters. SQLite adds the names of its other files to it.
+    auto path = filename.span();
+    if (path.size() > 220 && isASCIIAlpha(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+        Vector<char> longPath;
+        longPath.append("\\\\?\\"_span);
+        for (auto character : path)
+            longPath.append(character == '/' ? '\\' : byteCast<char>(character));
+        longPath.append('\0');
+        return sqlite3_open_v2(longPath.span().data(), database, flags, vfs.utf8()); // NOLINT
+    }
+#endif
     return sqlite3_open_v2(filename.utf8(), database, flags, vfs.utf8()); // NOLINT
 }
 

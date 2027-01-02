@@ -498,7 +498,8 @@ void ScriptElement::executeClassicScript(const ScriptSourceCode& sourceCode)
 
     Ref element = this->element();
     Ref document = element->document();
-    if (!m_isExternalScript) {
+    // Scripts of isolated worlds may add scripts that the policy of the page does not allow.
+    if (!m_isExternalScript && !document->shouldBypassMainWorldContentSecurityPolicy()) {
         ASSERT(document->contentSecurityPolicy());
         CheckedRef contentSecurityPolicy = *document->contentSecurityPolicy();
         if (!contentSecurityPolicy->allowScriptForStrictDynamic(URL(), document->url(), m_startPosition.m_line, element->nonce(), emptyString(), sourceCode.source(), m_parserInserted))
@@ -538,7 +539,8 @@ void ScriptElement::registerImportMap(const ScriptSourceCode& sourceCode)
         return;
     }
 
-    if (!m_isExternalScript) {
+    // Scripts of isolated worlds may add scripts that the policy of the page does not allow.
+    if (!m_isExternalScript && !document->shouldBypassMainWorldContentSecurityPolicy()) {
         ASSERT(document->contentSecurityPolicy());
         CheckedRef contentSecurityPolicy = *document->contentSecurityPolicy();
         if (!contentSecurityPolicy->allowScriptForStrictDynamic(URL(), document->url(), m_startPosition.m_line, element->nonce(), emptyString(), sourceCode.source(), m_parserInserted))

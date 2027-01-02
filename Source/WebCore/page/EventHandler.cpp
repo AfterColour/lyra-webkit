@@ -128,6 +128,7 @@
 #include "ScrollAnimator.h"
 #include "ScrollLatchingController.h"
 #include "Scrollbar.h"
+#include "ScrollbarThemeAdwaita.h"
 #include "ScrollingCoordinator.h"
 #include "ScrollingEffectsController.h"
 #include "SelectionRestorationMode.h"
@@ -2054,8 +2055,29 @@ NODELETE static LastKnownMousePositionSource mousePositionSource(const PlatformM
     return event.syntheticClickType() == SyntheticClickType::NoTap ? Mouse : Touch;
 }
 
+#if USE(THEME_ADWAITA)
+static void setPointerIsTouch(LocalFrame& frame, bool isTouch)
+{
+    if (ScrollbarThemeAdwaita::pointerIsTouch() == isTouch)
+        return;
+    ScrollbarThemeAdwaita::setPointerIsTouch(isTouch);
+
+    // The clip rects for hit testing leave out the scrollbars that take part in it.
+    if (RefPtr page = frame.page()) {
+        page->forEachDocument([](Document& document) {
+            if (CheckedPtr view = document.renderView(); view && view->layer())
+                view->layer()->clearClipRectsIncludingDescendants();
+        });
+    }
+}
+#endif
+
 HandleUserInputEventResult EventHandler::handleMousePressEvent(const PlatformMouseEvent& platformMouseEvent, OptionSet<HitTestRequest::Type> additionalHitTestTypes)
 {
+#if USE(THEME_ADWAITA)
+    setPointerIsTouch(m_frame.get(), platformMouseEvent.syntheticClickType() != SyntheticClickType::NoTap);
+#endif
+
     Ref frame = m_frame.get();
     RefPtr protectedView { frame->view() };
 
@@ -5739,6 +5761,10 @@ static HitTestResult hitTestResultInFrame(LocalFrame* frame, const LayoutPoint& 
 std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEvent(const PlatformTouchEvent& event)
 {
     Ref frame = m_frame.get();
+
+#if USE(THEME_ADWAITA)
+    setPointerIsTouch(frame, true);
+#endif
 
     // First build up the lists to use for the 'touches', 'targetTouches' and 'changedTouches' attributes
     // in the JS event. See https://www.sitepen.com/blog/touching-and-gesturing-on-the-iphone/

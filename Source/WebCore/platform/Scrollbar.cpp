@@ -36,6 +36,7 @@
 #include "ScrollableArea.h"
 #include "ScrollbarInlines.h"
 #include "ScrollbarTheme.h"
+#include "ScrollbarThemeAdwaita.h"
 #include "ScrollbarsController.h"
 #include <algorithm>
 
@@ -505,6 +506,10 @@ bool Scrollbar::shouldParticipateInHitTesting()
     // Non-overlay scrollbars should always participate in hit testing.
     if (!isOverlayScrollbar())
         return true;
+#if USE(THEME_ADWAITA)
+    if (ScrollbarThemeAdwaita::pointerIsTouch())
+        return false;
+#endif
     return protect(scrollableArea())->scrollbarsController().shouldScrollbarParticipateInHitTesting(this);
 }
 

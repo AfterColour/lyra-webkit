@@ -56,6 +56,22 @@ void ScrollbarThemeAdwaita::updateScrollbarOverlayStyle(Scrollbar& scrollbar)
     scrollbar.invalidate();
 }
 
+#if OS(ANDROID)
+static bool s_pointerIsTouch { true };
+#else
+static bool s_pointerIsTouch { false };
+#endif
+
+void ScrollbarThemeAdwaita::setPointerIsTouch(bool isTouch)
+{
+    s_pointerIsTouch = isTouch;
+}
+
+bool ScrollbarThemeAdwaita::pointerIsTouch()
+{
+    return s_pointerIsTouch;
+}
+
 bool ScrollbarThemeAdwaita::usesOverlayScrollbars() const
 {
 #if PLATFORM(GTK) && !USE(GTK4)

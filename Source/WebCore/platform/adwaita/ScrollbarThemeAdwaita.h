@@ -36,6 +36,10 @@ public:
     ScrollbarThemeAdwaita() = default;
     virtual ~ScrollbarThemeAdwaita() = default;
 
+    // Fingers do not use overlay scrollbars, which are in the way of what lies under them.
+    static void setPointerIsTouch(bool);
+    static bool pointerIsTouch();
+
 #if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
     ScrollerImpAdwaita* scrollerImpForScrollbar(Scrollbar&);
 #endif

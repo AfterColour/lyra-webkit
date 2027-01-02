@@ -139,8 +139,14 @@ void AutoscrollController::stopAutoscrollTimer(bool rendererIsBeingDestroyed)
     m_autoscrollTimer.stop();
     m_autoscrollRenderer = nullptr;
 
-    if (!scrollable)
+    if (!scrollable) {
+#if ENABLE(PAN_SCROLLING)
+        // The main frame, told about a pan scroll in one of its subframes (see startPanScrolling()).
+        if (panScrollInProgress())
+            m_autoscrollType = AutoscrollType::None;
+#endif
         return;
+    }
 
     RefPtr frame = scrollable->document().frame();
     if (autoscrollInProgress() && frame && frame->eventHandler().mouseDownWasInSubframe()) {
@@ -281,6 +287,9 @@ void AutoscrollController::startPanScrolling(RenderBox& scrollable, const IntPoi
         view->addPanScrollIcon(lastKnownMousePosition);
 
     protect(scrollable.frame())->eventHandler().didPanScrollStart();
+    // The main frame gets the mouse and key events that end the scrolling.
+    if (RefPtr mainFrame = getMainFrame(protect(scrollable.frame()).ptr()); mainFrame && mainFrame != &scrollable.frame())
+        mainFrame->eventHandler().didPanScrollStart();
     startAutoscrollTimer();
 }
 #else
